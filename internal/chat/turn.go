@@ -39,9 +39,13 @@ func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assig
 			return nil, false, err
 		}
 		if !recognized {
-			// Chat turns must never fall back to the ordinary task objective
-			// ("Reply to the owner's latest message") without the message itself.
-			return nil, false, fmt.Errorf("chat task %s has no owner message or summary/fork source", t.ID)
+			// A normal reply turn must not fall back to its generic objective
+			// without the owner's message. Other tasks owned by chat (such as
+			// delegated helpers) legitimately use the ordinary task opening.
+			if t.Title == "Reply in conversation" {
+				return nil, false, fmt.Errorf("chat turn %s has no owner message", t.ID)
+			}
+			return nil, false, nil
 		}
 		return opening, true, nil
 	}
