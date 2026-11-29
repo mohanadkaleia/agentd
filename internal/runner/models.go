@@ -318,7 +318,8 @@ func (r *Runner) escalate(ctx context.Context, taskID string, p policy.Policy) e
 // SetTaskModel records the owner's choice of model for a task (an id, alias, tier, or
 // "auto" to clear it). The choice is checked against the configured models and the
 // assignment's model limits now; the message says when it takes effect and warns when the
-// task's content would leave this machine.
+// task's content would leave this machine. A task that keeps the model its run opened on
+// is told the choice does not move it.
 func (r *Runner) SetTaskModel(ctx context.Context, taskID, value, by string) (string, error) {
 	choice, err := r.Choice(value)
 	if err != nil {
@@ -346,6 +347,11 @@ func (r *Runner) SetTaskModel(ctx context.Context, taskID, value, by string) (st
 			warning = fmt.Sprintf(" This sends the task's content to %s instead of keeping it on this machine.", provider(c.ID))
 		}
 	}
+	msgs, _ := r.Transcript(ctx, taskID)
+	fixed, err := r.keepsModel(ctx, taskID, msgs)
+	if err != nil {
+		return "", err
+	}
 	now := r.Now()
 	tx, err := r.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -364,10 +370,12 @@ func (r *Runner) SetTaskModel(ctx context.Context, taskID, value, by string) (st
 	if choice == "" {
 		return "The task's model is automatic again." + warning, nil
 	}
-	msgs, _ := r.Transcript(ctx, taskID)
 	when := "It applies from the task's next step."
-	if carriesNative(msgs) {
+	switch {
+	case carriesNative(msgs):
 		when = "The task's current run holds provider-private data, so it finishes on its model; the choice applies from its next run."
+	case fixed:
+		return fmt.Sprintf("The choice is recorded, but task %s keeps the model its run opened on and is never moved to another, so the choice does not move it.", taskID), nil
 	}
 	return fmt.Sprintf("Task %s will use %s. %s%s", taskID, choice, when, warning), nil
 }

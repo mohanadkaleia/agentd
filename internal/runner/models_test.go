@@ -202,3 +202,48 @@ func TestARunThatKeepsItsModelIsBlockedNeverMoved(t *testing.T) {
 		})
 	}
 }
+
+func TestChoosingAModelForATaskThatKeepsItsModelSaysItWillNotMove(t *testing.T) {
+	down := errors.New("database is locked")
+	for _, tc := range []struct {
+		name    string
+		chooser runner.ModelChooser
+		err     error
+		want    []string
+		not     []string
+	}{
+		{"a task that keeps its model", keeper{}, nil, []string{"keeps the model"}, []string{"will use", "This sends"}},
+		{"an ordinary task", nil, nil, []string{"will use claude", "This sends the task's content to anthropic"}, []string{"keeps the model"}},
+		{"the chooser cannot tell", keeper{err: down}, down, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCatalogue(t)
+			c.app.Runner.Chooser = tc.chooser
+			task, err := c.app.Tasks.Create(c.ctx, tasks.NewTask{AssignmentID: c.project(policy.Policy{}), Title: "t", Objective: "o"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg, err := c.app.Runner.SetTaskModel(c.ctx, task, "claude", "owner")
+			if !errors.Is(err, tc.err) || (tc.err != nil && msg != "") {
+				t.Fatalf("SetTaskModel = %q, %v; want error %v", msg, err, tc.err)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(msg, want) {
+					t.Errorf("message = %q, want it to contain %q", msg, want)
+				}
+			}
+			for _, not := range tc.not {
+				if strings.Contains(msg, not) {
+					t.Errorf("message = %q, want it without %q", msg, not)
+				}
+			}
+			var override *string
+			if err := c.app.DB.QueryRow(`SELECT model_override FROM tasks WHERE id = ?`, task).Scan(&override); err != nil {
+				t.Fatal(err)
+			}
+			if recorded := override != nil && *override == "claude"; recorded != (tc.err == nil) {
+				t.Fatalf("model_override = %v, want it recorded only when the call succeeds", override)
+			}
+		})
+	}
+}

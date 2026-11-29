@@ -624,6 +624,15 @@ func TestForkNeverMovesToAnotherModelAfterItsRunOpens(t *testing.T) {
 			w.t.Fatalf("chat = %s (paused by %q), want it paused by its budget", a.Status, a.PausedBy)
 		}
 	}
+	// damaged spoils the get_task call the fork was started by, then allows only the cloud model.
+	const forkCall = ` WHERE tool_name = 'get_task' AND task_id = (SELECT parent_task_id FROM tasks WHERE id = ?)`
+	damaged := func(change string) func(*world) {
+		return func(w *world) {
+			w.t.Helper()
+			w.exec(change+forkCall, w.fork())
+			policyEdit(w, "cloud")
+		}
+	}
 	for _, tc := range []struct {
 		name string
 		// release makes the fork's first attempt end with its run open and the fork ready again.
@@ -655,6 +664,12 @@ func TestForkNeverMovesToAnotherModelAfterItsRunOpens(t *testing.T) {
 			w.app.Runner.Fallbacks = nil
 			policyEdit(w)
 		}, `"withheld":"details withheld: this assignment keeps its data on this machine`},
+		// The fork's own record is damaged, so nothing says what it copies; it still keeps its
+		// model. The turn's call is the damaged row: malformed, it fails on its own arguments.
+		{"budget pause, the fork's get_task call deleted, then a cloud-only policy", budgetPause,
+			damaged(`DELETE FROM actions`), `{"error":"the read-only copy could not answer: ` + pinnedError},
+		{"budget pause, the fork's get_task arguments malformed, then a cloud-only policy", budgetPause,
+			damaged(`UPDATE actions SET arguments_json = '{'`), `{"error":"unexpected end of JSON input"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)
