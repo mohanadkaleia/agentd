@@ -362,7 +362,8 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   12 KB, every result carries the time it was read, and a turn may make at most 20 read calls.
   When a question needs the task's whole context at once ("given everything you saw, why this
   flight?"), `get_task` with `ask` starts a **fork**: a read-only copy of the task's session that
-  answers one question and is then discarded. A fork is a child task of the chat, created by that
+  answers one question and is then not reused; its task, run and copied transcript stay in the
+  database under the chat. A fork is a child task of the chat, created by that
   tool call, whose opening messages are the stored messages of the task's latest run up to its
   last finished step (an agent message whose tool calls are not all answered is left out), then
   the question, framed by code. It has an empty tool allowlist, so it is offered no tool and the
@@ -374,10 +375,16 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   the amounts, if it would use up the chat's budget. The copy is replayed unchanged, with what
   the provider keeps for itself, so a fork runs only on the model of the run it copies
   (invariant 29): if that model is no longer configured or the chat's `models` policy forbids
-  it, the fork is refused, never moved to another model. A local-only task is therefore forked
-  only on its local model, and a turn on a cloud model gets the withheld note and no fork.
+  it, the fork is refused, never moved to another model, when its run opens and at every later
+  step (after a pause, a policy change or a restart): the engine asks at each model step whether
+  the task keeps its model, and a fork's run is then blocked instead of repinned, re-chosen or
+  sent to a fallback. A local-only task is therefore forked only on its local model: the
+  question is refused before a fork exists when the task's assignment is local-only and the
+  model of its run is not local, and again when the fork's run opens. A turn on a cloud model
+  gets the withheld note and no fork.
   The turn waits for the fork holding no lease, as a task waits for `ask_owner`, and the fork's
-  end wakes it; one call makes at most one fork across crashes, a turn at most two, and stopping
+  end wakes it; the fork is an interactive task, so the worker that runs turns runs it too and
+  the reply does not wait behind background work. One call makes at most one fork across crashes, a turn at most two, and stopping
   the turn stops its fork. The answer comes back only as that call's tool result: redacted like
   other reads, cut at about 12 KB, labelled as untrusted data, with the task, the model, the time
   of the last copied message and the time it was read. It is never posted as a message and never
@@ -386,8 +393,8 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
 - **Local-only work** is withheld rather than forcing the chat local: when the turn's model is
   not local, an assignment with `models.local_only` appears only by name and status, in the
   situation block and in every read tool.
-- **Responsiveness.** Turns run at a higher priority, and `serve` runs one extra worker that takes
-  only interactive tasks, so a turn never waits behind long work. A message posted in the same
+- **Responsiveness.** Turns, and the forks they wait for, run at a higher priority, and `serve`
+  runs one extra worker that takes only interactive tasks, so a turn never waits behind long work. A message posted in the same
   process wakes it at once; one written by another process is picked up within 200 ms.
 - While the emergency stop is on, or the chat is paused or out of budget, messages are still
   stored, no model is called, and the conversation gets one notice saying why and what to run.
@@ -474,6 +481,11 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   size, so a local server may silently drop the start of a long transcript; the 360 KB cap is
   the only guard. A turn waiting for a fork holds the conversation's next turn until the fork
   ends or the owner stops the turn. A task whose model is no longer configured cannot be forked.
+  A turn cancelled with `agentd cancel` rather than Stop leaves its fork to finish at most one
+  model call, charged to the chat, with nobody to read the answer. A fork never leaves the model
+  its run opened on, but a chat turn has no such rule: a turn opened on a local model that holds
+  local-only details can still be moved to a cloud model by a model change, a policy edit or a
+  fallback. That exists without forks, is not changed by them, and is tracked as a separate issue.
   A fork offers no tools, so its request does not share a provider's prompt cache with the
   task's own calls. For Anthropic, a history with tool calls and no tools is sent with one
   placeholder tool and `tool_choice: none`; this request shape is tested only against a fake

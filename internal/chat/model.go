@@ -13,7 +13,7 @@ import (
 
 // ConversationModel is the owner's choice of model for the conversation a turn belongs to.
 // For a fork it is the model of the run the fork copies, chosen by code: a transcript is
-// replayed only on the model that wrote it. It implements runner.ModelChooser.
+// replayed only on the model that wrote it. With KeepsModel it implements runner.ModelChooser.
 func (s *Service) ConversationModel(ctx context.Context, taskID string) string {
 	var model string
 	// "" means automatic choice, which is also the safe answer when the read fails.
@@ -27,6 +27,16 @@ func (s *Service) ConversationModel(ctx context.Context, taskID string) string {
 		_ = s.DB.QueryRowContext(ctx, latestRunModel, source).Scan(&model)
 	}
 	return model
+}
+
+// KeepsModel reports that a fork's run stays on the model it opened on: the engine blocks
+// it rather than move the copied transcript to another model.
+func (s *Service) KeepsModel(ctx context.Context, taskID string) (bool, error) {
+	_, _, isFork, err := forkSource(ctx, s.DB, taskID)
+	if isFork {
+		return true, nil
+	}
+	return false, err
 }
 
 // SetConversationModel records the owner's choice of model for a conversation, from its

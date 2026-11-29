@@ -2,7 +2,10 @@ package runner_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -115,4 +118,87 @@ func (n *native) Complete(ctx context.Context, req llm.Request) (llm.Response, e
 	resp, err := n.inner.Complete(ctx, req)
 	resp.Message.Native = &llm.Native{Provider: "test", Payload: []byte(`{}`)}
 	return resp, err
+}
+
+// keeper is a chooser whose tasks keep the model their run opened on.
+type keeper struct{ err error }
+
+func (keeper) ConversationModel(context.Context, string) string { return "" }
+
+func (k keeper) KeepsModel(context.Context, string) (bool, error) { return k.err == nil, k.err }
+
+func TestARunThatKeepsItsModelIsBlockedNeverMoved(t *testing.T) {
+	toolCall := llm.Message{ToolCalls: []llm.ToolCall{{ID: "x", Name: "update_state", Arguments: json.RawMessage(`{"state":{}}`)}}}
+	for _, tc := range []struct {
+		name string
+		keep keeper
+		// reply answers each call to the model the run opened on; step counts from 1.
+		reply  func(c *catalogue, project, task string, step int) llm.Message
+		status string
+		result string
+		steps  int
+	}{
+		{"pinned model no longer allowed", keeper{}, func(c *catalogue, project, _ string, _ int) llm.Message {
+			a, _ := c.app.Assignments.Get(c.ctx, project)
+			a.Policy.Models.Allowed = []string{"ollama/big", "anthropic/claude"}
+			if _, err := c.app.Assignments.SetPolicy(c.ctx, project, a.Policy, "owner"); err != nil {
+				c.t.Error(err)
+			}
+			return toolCall
+		}, tasks.Blocked, `this run is pinned to model \"ollama/small\", which is no longer configured or allowed, and its conversation cannot be replayed on another model`, 1},
+		{"owner override mid-run", keeper{}, func(c *catalogue, _, task string, step int) llm.Message {
+			if step > 1 {
+				return llm.Message{Content: "done"}
+			}
+			if _, err := c.app.Runner.SetTaskModel(c.ctx, task, "big", "owner"); err != nil {
+				c.t.Error(err)
+			}
+			return toolCall
+		}, tasks.Completed, "done", 2},
+		{"provider error before the first reply", keeper{}, func(*catalogue, string, string, int) llm.Message {
+			return llm.Message{Content: "FAIL"}
+		}, tasks.Blocked, "model: overloaded", 3},
+		{"the chooser cannot tell", keeper{err: errors.New("database is locked")}, func(*catalogue, string, string, int) llm.Message {
+			return llm.Message{Content: "done"}
+		}, tasks.Blocked, "database is locked", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCatalogue(t)
+			c.app.Runner.Chooser = tc.keep
+			project := c.project(policy.Policy{Tools: map[string]policy.Rule{"update_state": {Mode: policy.Allow}}})
+			task, err := c.app.Tasks.Create(c.ctx, tasks.NewTask{AssignmentID: project, Title: "t", Objective: "o"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			steps := 0
+			c.app.Runner.Model = scriptedNative(func() llm.Message {
+				steps++
+				return tc.reply(c, project, task, steps)
+			})
+			c.drain(task)
+
+			got, err := c.app.Tasks.Get(c.ctx, task)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Status != tc.status || !strings.Contains(string(got.Result), tc.result) {
+				t.Fatalf("task = %s %s, want %s with %q", got.Status, got.Result, tc.status, tc.result)
+			}
+			c.mu.Lock()
+			others := slices.Clone(c.used)
+			c.mu.Unlock()
+			if steps != tc.steps || len(others) != 0 {
+				t.Fatalf("calls: %d to the run's model, %v to other models; want %d and none", steps, others, tc.steps)
+			}
+			var model string
+			var switched int
+			if err := c.app.DB.QueryRow(`SELECT (SELECT model_id FROM runs WHERE task_id = ?),
+				(SELECT COUNT(*) FROM audit_log WHERE operation = 'run.model_switched')`, task).Scan(&model, &switched); err != nil {
+				t.Fatal(err)
+			}
+			if model != "ollama/small" || switched != 0 {
+				t.Fatalf("run model = %s after %d switches, want it left on ollama/small", model, switched)
+			}
+		})
+	}
 }

@@ -168,6 +168,8 @@ type fixedChooser struct{ model string }
 
 func (f fixedChooser) ConversationModel(context.Context, string) string { return f.model }
 
+func (f fixedChooser) KeepsModel(context.Context, string) (bool, error) { return false, nil }
+
 func TestForbiddenChoicesAreSkippedWithAReason(t *testing.T) {
 	c := newCatalogue(t)
 	p := c.project(policy.Policy{Models: policy.ModelPolicy{LocalOnly: true, Prefer: []string{"claude"}, Tier: "strong"}})

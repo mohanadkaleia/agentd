@@ -36,6 +36,10 @@ const (
 
 const latestRunModel = `SELECT model_id FROM runs WHERE task_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1`
 
+func errNotLocal(task, model string) error {
+	return fmt.Errorf("task %s keeps its data on this machine and %s is not a local model", task, model)
+}
+
 var errForkTooLong = errors.New("this task's transcript is too long to ask about in one piece; use get_task's search to find the passages instead")
 
 // forkSource reports whether a task is a fork and, if so, the task it copies and the
@@ -156,7 +160,7 @@ func (s *Service) forkOpening(ctx context.Context, t tasks.Task, a assignments.A
 		return nil, false, fmt.Errorf("task %s cannot be asked about", source)
 	}
 	if owner.Policy.Models.LocalOnly && !s.Runner.IsLocal(model) {
-		return nil, false, fmt.Errorf("task %s keeps its data on this machine and %s is not a local model", source, model)
+		return nil, false, errNotLocal(source, model)
 	}
 	c, err := forkMessages(ctx, s.Runner, source)
 	if err != nil {
@@ -229,7 +233,7 @@ func (r *Reads) ask(ctx context.Context, v view, source tasks.Task, question str
 		"note": "The answer below was written by a model reading a read-only copy of this task's transcript; " +
 			"it may repeat what the task read. It is " + untrustedNote,
 		"question": question, "answer": excerpt(scrubText(res.Summary), pageBytes),
-		"model": started.Model, "transcript_through": started.Through, "fork_task_id": fork.ID,
+		"model": started.Model, "transcript_through": started.Through,
 	}}, nil
 }
 
@@ -257,6 +261,13 @@ func (r *Reads) startFork(ctx context.Context, v view, source tasks.Task, questi
 	if provider == nil {
 		return "", fmt.Errorf("this task ran on model %q, which is not configured now; its transcript is not replayed on another model", c.model)
 	}
+	owner, err := r.Runner.Assignments.Get(ctx, source.AssignmentID)
+	if err != nil {
+		return "", err
+	}
+	if owner.Policy.Models.LocalOnly && !r.Runner.IsLocal(c.model) {
+		return "", errNotLocal(source.ID, c.model)
+	}
 	chatAsg, err := r.Runner.Assignments.Get(ctx, v.call.AssignmentID)
 	if err != nil {
 		return "", err
@@ -270,7 +281,7 @@ func (r *Reads) startFork(ctx context.Context, v view, source tasks.Task, questi
 		estimate = max(e.MaxCostMicros(llm.Request{Messages: append(c.msgs, forkQuestion(question))}), 0)
 	}
 	if b.LimitMicros > 0 && b.SpentMicros+b.ReservedMicros+estimate >= b.LimitMicros {
-		return "", fmt.Errorf("asking this could cost up to $%.4f, and the chat has $%.4f left of its $%.2f budget (spent $%.4f, held $%.4f); "+
+		return "", fmt.Errorf("asking this could cost up to $%.4f, which would use up the chat's budget: it has $%.4f left of its $%.2f budget (spent $%.4f, held $%.4f); "+
 			"the owner can raise limits.max_llm_spend_usd with: agentd policy %s <policy.json>. Use get_task's search instead",
 			float64(estimate)/1e6, float64(max(b.LimitMicros-b.SpentMicros-b.ReservedMicros, 0))/1e6, float64(b.LimitMicros)/1e6,
 			float64(b.SpentMicros)/1e6, float64(b.ReservedMicros)/1e6, chatAsg.ID)
@@ -282,7 +293,8 @@ func (r *Reads) startFork(ctx context.Context, v view, source tasks.Task, questi
 		// No tools: the gateway denies any call outside this empty allowlist. One attempt, so a
 		// failure is one clear error; two steps, so a model that tried a tool can still answer.
 		AllowedTools: []string{}, MaxSteps: 2, MaxAttempts: 1,
-		// Just below interactive: the fork is never streamed and never takes the worker that turns use.
-		Priority: tasks.PriorityInteractive - 1,
+		// Interactive, because the owner's turn waits for it: the worker that runs turns runs it
+		// too. It is not streamed, because it has a parent.
+		Priority: tasks.PriorityInteractive,
 	})
 }

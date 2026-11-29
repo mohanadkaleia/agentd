@@ -25,6 +25,9 @@ type Candidate struct {
 // task's session (a fork) copies.
 type ModelChooser interface {
 	ConversationModel(ctx context.Context, taskID string) string
+	// KeepsModel reports whether the task's run must stay on the model it opened on,
+	// whatever its transcript holds. Such a run is blocked, never moved to another model.
+	KeepsModel(ctx context.Context, taskID string) (bool, error)
 }
 
 var errNoModel = errors.New("no configured model is allowed by this assignment's model policy")
@@ -161,7 +164,19 @@ func (r *Runner) resolveModel(ctx context.Context, t tasks.Task, p policy.Policy
 // nextTier is the tier a failed run escalates to.
 var nextTier = map[string]string{"fast": "default", "default": "strong", "strong": "strong"}
 
-func (r *Runner) pinned(ctx context.Context, rn *run, assignmentID string, p policy.Policy, msgs []llm.Message) (llm.Provider, error) {
+// keepsModel reports whether a run may only continue on its own model: its transcript
+// holds its provider's private data, or the chooser says the task keeps its model.
+func (r *Runner) keepsModel(ctx context.Context, taskID string, msgs []llm.Message) (bool, error) {
+	if carriesNative(msgs) {
+		return true, nil
+	}
+	if r.Chooser == nil {
+		return false, nil
+	}
+	return r.Chooser.KeepsModel(ctx, taskID)
+}
+
+func (r *Runner) pinned(ctx context.Context, rn *run, assignmentID string, p policy.Policy, fixed bool) (llm.Provider, error) {
 	cands := r.candidates(p)
 	for _, c := range cands {
 		if c.ID == rn.Model {
@@ -171,8 +186,8 @@ func (r *Runner) pinned(ctx context.Context, rn *run, assignmentID string, p pol
 	if len(cands) == 0 {
 		return nil, errNoModel
 	}
-	if carriesNative(msgs) {
-		return nil, fmt.Errorf("this run is pinned to model %q, which is no longer configured or allowed, and its conversation holds that provider's private data", rn.Model)
+	if fixed {
+		return nil, fmt.Errorf("this run is pinned to model %q, which is no longer configured or allowed, and its conversation cannot be replayed on another model", rn.Model)
 	}
 	if err := r.repin(ctx, rn, assignmentID, cands[0].ID, "pinned model no longer configured or allowed"); err != nil {
 		return nil, err
@@ -180,7 +195,10 @@ func (r *Runner) pinned(ctx context.Context, rn *run, assignmentID string, p pol
 	return cands[0].Provider, nil
 }
 
-func (r *Runner) fallback(ctx context.Context, rn *run, assignmentID string, p policy.Policy, msgs []llm.Message, cause error) (bool, error) {
+func (r *Runner) fallback(ctx context.Context, rn *run, assignmentID string, p policy.Policy, msgs []llm.Message, fixed bool, cause error) (bool, error) {
+	if fixed {
+		return false, nil
+	}
 	for _, m := range msgs {
 		if m.Role == llm.RoleAssistant {
 			return false, nil
@@ -226,9 +244,9 @@ func carriesNative(msgs []llm.Message) bool {
 }
 
 // rechoose applies, at a step boundary, a choice of model made since the run's model was
-// resolved (an owner's override or an escalation). A transcript holding provider-private
-// data stays on its model; the change then takes effect on the task's next run.
-func (r *Runner) rechoose(ctx context.Context, lease tasks.Lease, taskID string, rn *run, p policy.Policy, msgs []llm.Message) error {
+// resolved (an owner's override or an escalation). A run that keeps its model (fixed)
+// stays on it; the change then takes effect on the task's next run.
+func (r *Runner) rechoose(ctx context.Context, lease tasks.Lease, taskID string, rn *run, p policy.Policy, fixed bool) error {
 	t, err := r.Tasks.Get(ctx, taskID)
 	if err != nil {
 		return err
@@ -237,7 +255,7 @@ func (r *Runner) rechoose(ctx context.Context, lease tasks.Lease, taskID string,
 	if err != nil || choice.Model == rn.Requested {
 		return nil
 	}
-	if carriesNative(msgs) && choice.Model != rn.Model {
+	if fixed && choice.Model != rn.Model {
 		return nil
 	}
 	now := r.Now()
