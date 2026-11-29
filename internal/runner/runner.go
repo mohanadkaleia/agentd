@@ -262,10 +262,14 @@ func (r *Runner) execute(parent context.Context, lease tasks.Lease) error {
 		if err != nil {
 			return r.fail(ctx, lease, task, err)
 		}
-		if err := r.rechoose(ctx, lease, task.ID, &rn, a.Policy, fixed); err != nil {
+		limited, err := r.limits(ctx, task.ID, a.Policy)
+		if err != nil {
 			return r.fail(ctx, lease, task, err)
 		}
-		provider, err := r.pinned(ctx, &rn, task.AssignmentID, a.Policy, fixed)
+		if err := r.rechoose(ctx, lease, task.ID, &rn, limited, fixed); err != nil {
+			return r.fail(ctx, lease, task, err)
+		}
+		provider, err := r.pinned(ctx, &rn, task.AssignmentID, limited, fixed)
 		if err != nil {
 			return r.block(ctx, lease, rn.ID, map[string]string{"error": err.Error()})
 		}
@@ -292,7 +296,7 @@ func (r *Runner) execute(parent context.Context, lease tasks.Lease) error {
 				err = errors.Join(err, merr)
 			}
 			if ctx.Err() == nil && !streamed {
-				switched, ferr := r.fallback(ctx, &rn, task.AssignmentID, a.Policy, msgs, fixed, err)
+				switched, ferr := r.fallback(ctx, &rn, task.AssignmentID, limited, msgs, fixed, err)
 				if ferr != nil {
 					return r.fail(ctx, lease, task, ferr)
 				}

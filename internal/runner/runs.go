@@ -51,7 +51,11 @@ func (r *Runner) openRun(ctx context.Context, t tasks.Task) (run, error) {
 	if err != nil {
 		return rn, err
 	}
-	choice, err := r.resolveModel(ctx, t, p.Policy)
+	limited, err := r.limits(ctx, t.ID, p.Policy)
+	if err != nil {
+		return rn, err
+	}
+	choice, err := r.resolveModel(ctx, t, limited)
 	if err != nil {
 		return rn, err
 	}

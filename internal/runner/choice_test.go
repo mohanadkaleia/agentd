@@ -170,6 +170,8 @@ func (f fixedChooser) ConversationModel(context.Context, string) string { return
 
 func (f fixedChooser) KeepsModel(context.Context, string) (bool, error) { return false, nil }
 
+func (f fixedChooser) LocalOnly(context.Context, string) (bool, error) { return false, nil }
+
 func TestForbiddenChoicesAreSkippedWithAReason(t *testing.T) {
 	c := newCatalogue(t)
 	p := c.project(policy.Policy{Models: policy.ModelPolicy{LocalOnly: true, Prefer: []string{"claude"}, Tier: "strong"}})

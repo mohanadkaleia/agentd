@@ -257,7 +257,17 @@ func (s *Service) Released(ctx context.Context, tx *sql.Tx, r tasks.Released) er
 		m.Author, m.Kind, m.Body = System, KindNotice, body("Stopped. Your messages are kept; send another when you are ready.")
 		operation = "chat.turn_cancelled"
 	default:
-		m.Author, m.Kind, m.Body = System, KindError, body(explain(r))
+		text := explain(r)
+		if text == noModelAllowed {
+			held, err := s.localOnly(ctx, tx, r.TaskID)
+			if err != nil {
+				return err
+			}
+			if held {
+				text = heldBlocked
+			}
+		}
+		m.Author, m.Kind, m.Body = System, KindError, body(text)
 		operation = "chat.turn_failed"
 	}
 	if _, err := insert(ctx, tx, m); err != nil {
@@ -328,6 +338,8 @@ func (s *Service) startNext(ctx context.Context, tx *sql.Tx, conv string) error 
 	return err
 }
 
+const noModelAllowed = "No configured model is allowed for this conversation by the chat's model policy. Change it with agentd policy."
+
 func explain(r tasks.Released) string {
 	var res struct {
 		Error string `json:"error"`
@@ -341,7 +353,7 @@ func explain(r tasks.Released) string {
 	case strings.HasPrefix(cause, "model"):
 		return modelTrouble(strings.TrimPrefix(cause, "model: ")) + " " + retry
 	case strings.Contains(cause, "model policy"):
-		return "No configured model is allowed for this conversation by the chat's model policy. Change it with agentd policy."
+		return noModelAllowed
 	case cause == "":
 		return "This turn stopped without a reply. " + retry
 	}

@@ -118,10 +118,16 @@ email or a web page and expect it to be treated as data.
   the conversation to it first (`/model`). A conversation on a local model cannot ask a task that
   ran on a cloud model, because the question itself would leave this machine; the same refusal
   applies when the model the turn ran on has since been removed from the configuration; start a new
-  conversation (`/new`) and choose that model there with `/model` to ask; switching this
-  conversation instead would send its earlier messages to that model. The answer has
+  conversation (`/new`) and choose that model there with `/model` to ask; this conversation
+  stays on local models (see below). The answer has
   secret-looking values redacted, but this is best effort: the copy reads everything the task
   read and may restate a secret in another form. Interrupting the turn (**Esc**) stops the question too.
+- A conversation that has run on a local model stays on local models while any of your jobs keeps
+  its data on this machine (`"models": {"local_only": true}`): its replies may repeat what that job
+  holds. `/model <cloud model>` is then refused, an automatic choice or a fallback picks only among
+  local models, and when none is available the reply is "This conversation stays on local models
+  and none is available now." Bring the local model back, or start a new conversation with `/new`
+  and choose the model there. `/model` shows when a conversation is held.
 - `/tell <task or assignment> <text>` sends your words to running work; `agentd tell` does the same
   from the shell. When a task asks you something, a QUESTION card appears: answer with
   `/answer <n> <text>`, or `agentd answer <question-id> "text"`.

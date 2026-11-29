@@ -54,7 +54,7 @@ func localTurn(r *runner.Runner, asker, task, fork string) error {
 	}
 	return fmt.Errorf("%s and task %s ran on the cloud model %s: a question written here is not sent to a cloud model. "+
 		"To ask it, the owner can start a new conversation with /new and choose that model there with /model %s; "+
-		"switching this conversation instead would send its earlier messages to that model. get_task's search still works from here", turn, task, fork, fork)
+		"this conversation stays on local models. get_task's search still works from here", turn, task, fork, fork)
 }
 
 var errForkTooLong = errors.New("this task's transcript is too long to ask about in one piece; use get_task's search to find the passages instead")

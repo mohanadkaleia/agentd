@@ -28,6 +28,26 @@ type ModelChooser interface {
 	// KeepsModel reports whether the task's run must stay on the model it opened on,
 	// whatever its transcript holds. Such a run is blocked, never moved to another model.
 	KeepsModel(ctx context.Context, taskID string) (bool, error)
+	// LocalOnly reports whether the task may hold details of local-only work and so runs
+	// only on local models, whatever its assignment's policy allows.
+	LocalOnly(ctx context.Context, taskID string) (bool, error)
+}
+
+// limits is an assignment's policy as it applies to one task: a task the chooser holds on
+// local models gets the limit a local-only assignment has. An error means the answer is
+// not known, and the caller makes no model call.
+func (r *Runner) limits(ctx context.Context, taskID string, p policy.Policy) (policy.Policy, error) {
+	if r.Chooser == nil {
+		return p, nil
+	}
+	held, err := r.Chooser.LocalOnly(ctx, taskID)
+	if err != nil {
+		return p, fmt.Errorf("whether task %s stays on local models: %w", taskID, err)
+	}
+	if held {
+		p.Models.LocalOnly = true
+	}
+	return p, nil
 }
 
 var errNoModel = errors.New("no configured model is allowed by this assignment's model policy")
@@ -330,8 +350,8 @@ func (r *Runner) escalate(ctx context.Context, taskID string, p policy.Policy) e
 }
 
 // SetTaskModel records the owner's choice of model for a task (an id, alias, tier, or
-// "auto" to clear it). The choice is checked against the configured models and the
-// assignment's model limits now; the message says when it takes effect and warns when the
+// "auto" to clear it). The choice is checked against the configured models, the
+// assignment's model limits and the task's hold on local models now; the message says when it takes effect and warns when the
 // task's content would leave this machine. A task that keeps the model its run opened on
 // is told the choice does not move it.
 func (r *Runner) SetTaskModel(ctx context.Context, taskID, value, by string) (string, error) {
@@ -347,7 +367,11 @@ func (r *Runner) SetTaskModel(ctx context.Context, taskID, value, by string) (st
 	if err != nil {
 		return "", err
 	}
-	current, _ := r.resolveModel(ctx, t, a.Policy)
+	limited, err := r.limits(ctx, taskID, a.Policy)
+	if err != nil {
+		return "", err
+	}
+	current, _ := r.resolveModel(ctx, t, limited)
 	warning := ""
 	if choice != "" {
 		c, ok := r.expand(choice)
@@ -356,6 +380,9 @@ func (r *Runner) SetTaskModel(ctx context.Context, taskID, value, by string) (st
 		}
 		if !permitted(a.Policy, c) {
 			return "", fmt.Errorf("%s is not allowed by this assignment's models policy", c.ID)
+		}
+		if !permitted(limited, c) {
+			return "", fmt.Errorf("task %s may hold details of work that keeps its data on this machine, so it runs only on local models, and %s is not a local model", taskID, c.ID)
 		}
 		if !c.Local && r.local(current.Model) {
 			warning = fmt.Sprintf(" This sends the task's content to %s instead of keeping it on this machine.", provider(c.ID))
