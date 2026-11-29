@@ -85,7 +85,7 @@ func New(db *sql.DB, provider llm.Provider, modelID string, registry tools.Regis
 		MaxRejectedCompletions: 2,
 	}
 	conversations := &chat.Service{DB: db, Tasks: t, Assignments: a, Runner: rt, Now: now, Wake: rt.Wake}
-	reads := &chat.Reads{DB: db, Runner: rt, Now: now}
+	reads := &chat.Reads{DB: db, Runner: rt, Now: now, Chat: conversations}
 	for _, tool := range append(reads.Tools(), conversations.Forward()) {
 		all[tool.Definition().Name] = tool
 	}

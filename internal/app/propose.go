@@ -144,7 +144,16 @@ func (p *pauser) Execute(ctx context.Context, call tools.Invocation) (tools.Resu
 	if err := json.Unmarshal(call.Arguments, &in); err != nil {
 		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
-	reason := strings.TrimSpace("paused from chat: " + in.Reason)
+	// The reason is read by every view of the assignment, with no link back to its writer,
+	// so the reason a turn that stays on local models wrote is not stored.
+	held, err := p.app.Chat.LocalOnly(ctx, call.TaskID)
+	if err != nil {
+		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
+	}
+	reason := "paused from chat"
+	if !held && strings.TrimSpace(in.Reason) != "" {
+		reason += ": " + strings.TrimSpace(in.Reason)
+	}
 	if err := p.app.Assignments.Pause(ctx, in.AssignmentID, assignments.PausedByUser, reason, "chat"); err != nil {
 		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
@@ -356,7 +365,7 @@ func (a *App) proposals() []tools.Tool {
 					Schedule ScheduleSpec `json:"schedule"`
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
-				return "New schedule on " + a.nameOf(in.AssignmentID), fmt.Sprintf("Every %s: %s\nInstruction (written by the agent): %s",
+				return "New schedule on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID) + fmt.Sprintf("Every %s: %s\nInstruction (written by the agent): %s",
 					shortDuration(in.Schedule.Every.Duration), in.Schedule.Title, in.Schedule.Objective)
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
@@ -397,7 +406,7 @@ func (a *App) proposals() []tools.Tool {
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				match, _ := json.Marshal(in.Route.Match)
-				return "New route on " + a.nameOf(in.AssignmentID), fmt.Sprintf("On %s/%s events matching %s: %s\nInstruction (written by the agent): %s",
+				return "New route on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID) + fmt.Sprintf("On %s/%s events matching %s: %s\nInstruction (written by the agent): %s",
 					in.Route.Source, in.Route.Kind, match, in.Route.Title, in.Route.Objective)
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
@@ -436,7 +445,7 @@ func (a *App) proposals() []tools.Tool {
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				return "New task in " + a.nameOf(in.AssignmentID) + ": " + in.Title,
-					"Instruction (written by the agent; it becomes the task's objective): " + in.Objective
+					a.modelOf(in.AssignmentID) + "Instruction (written by the agent; it becomes the task's objective): " + in.Objective
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, origin string) (string, error) {
 				var in struct {
@@ -473,6 +482,62 @@ func (a *App) proposals() []tools.Tool {
 			}},
 		&pauser{app: a},
 	}
+}
+
+// modelToday is the card line that says where work under a policy would run now, ending
+// in a line break; empty when no model is configured. tiers are the tiers that parts of
+// the job ask for themselves (a schedule, a route, an obligation): each wins over the
+// policy's tier for the tasks it makes, so each model they resolve to is named. Only a
+// job whose every model is local is said to run on this machine, and only one that is
+// local-only is said to keep its data here.
+func (a *App) modelToday(p policy.Policy, tiers ...string) string {
+	if a.Runner.ModelID == "" {
+		return ""
+	}
+	ctx := context.Background()
+	res, err := a.Runner.Preview(ctx, p, "")
+	if err != nil {
+		return "Model today: none allowed by its models policy\n"
+	}
+	where := func(model string) string {
+		if a.Runner.IsLocal(model) {
+			return ", on this machine"
+		}
+		return ", in the cloud: its content goes to " + strings.SplitN(model, "/", 2)[0]
+	}
+	line := "Model today: " + res.Model + where(res.Model)
+	models := []string{res.Model}
+	for _, tier := range tiers {
+		// A tier that resolves to no model is refused when its task starts; the card names what would run.
+		r, err := a.Runner.Preview(ctx, p, tier)
+		if tier == "" || err != nil || slices.Contains(models, r.Model) {
+			continue
+		}
+		models = append(models, r.Model)
+		line += fmt.Sprintf("; %s for the %s tier%s", r.Model, tier, where(r.Model))
+	}
+	line += "."
+	switch {
+	case slices.ContainsFunc(models, func(m string) bool { return !a.Runner.IsLocal(m) }):
+	case p.Models.LocalOnly:
+		line += " This job keeps its data on this machine."
+	default:
+		line += " This job is not local-only: cloud conversations can read its tasks, and it may move to a cloud model."
+	}
+	return line + "\n"
+}
+
+// modelOf is modelToday for the assignment a draft adds work to; empty when the
+// assignment cannot be read, which check has already refused. A card's text starts with
+// it: a line code wrote comes before any text the drafting model wrote, which could
+// otherwise imitate it. A drafted schedule or route is stored without a tier of its own
+// (see their apply), so none is previewed.
+func (a *App) modelOf(id string) string {
+	got, err := a.Assignments.Get(context.Background(), id)
+	if err != nil {
+		return ""
+	}
+	return a.modelToday(got.Policy)
 }
 
 func (a *App) nameOf(id string) string {
@@ -585,6 +650,18 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 	in, _ := decodeAssignment(args)
 	s := in.Spec
 	var b strings.Builder
+	// First, before any text the drafting model wrote: that text cannot imitate this line.
+	var tiers []string
+	for _, sc := range s.Schedules {
+		tiers = append(tiers, sc.Tier)
+	}
+	for _, r := range s.Routes {
+		tiers = append(tiers, r.Tier)
+	}
+	for _, o := range s.Obligations {
+		tiers = append(tiers, o.Tier)
+	}
+	b.WriteString(a.modelToday(s.Policy, tiers...))
 	fmt.Fprintf(&b, "Objective: %s\n", s.Objective)
 	free, ask := rules(s.Policy)
 	fmt.Fprintf(&b, "May do without asking: %s\n", list(free))
@@ -620,17 +697,6 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 		runs = append(runs, "on "+r.Source+"/"+r.Kind+": "+r.Title)
 	}
 	fmt.Fprintf(&b, "Runs: %s\n", list(runs))
-	if a.Runner.ModelID != "" {
-		if res, err := a.Runner.Preview(context.Background(), s.Policy, ""); err == nil {
-			where := "in the cloud: its content goes to " + strings.SplitN(res.Model, "/", 2)[0]
-			if a.Runner.IsLocal(res.Model) {
-				where = "on this machine"
-			}
-			fmt.Fprintf(&b, "Model today: %s, %s\n", res.Model, where)
-		} else {
-			fmt.Fprintf(&b, "Model today: none allowed by its models policy\n")
-		}
-	}
 	if in.FirstTask != nil {
 		fmt.Fprintf(&b, "First task instruction (written by the agent): %s\n", in.FirstTask.Objective)
 	}
