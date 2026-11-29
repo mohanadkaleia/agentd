@@ -392,3 +392,239 @@ func TestProposalCardShowsAJobFileThatCanBeEdited(t *testing.T) {
 		t.Fatalf("the edited job kept %d first tasks, want the draft's first task", tasks)
 	}
 }
+
+func budgetPolicy(localOnly bool, usd float64) policy.Policy {
+	return policy.Policy{Models: policy.ModelPolicy{LocalOnly: localOnly}, Limits: policy.Limits{MaxLLMSpendUSD: usd}}
+}
+
+// draftPolicy makes a pending propose_policy draft and returns its action and approval.
+func (w *world) draftPolicy(assignment string, p policy.Policy) (action, approval string) {
+	w.t.Helper()
+	w.propose("change the policy", "propose_policy", map[string]any{"assignment_id": assignment, "policy": p})
+	if err := w.app.DB.QueryRow(`SELECT a.id, ap.id FROM actions a JOIN approvals ap ON ap.action_id = a.id
+		WHERE a.tool_name = 'propose_policy' AND ap.status = 'pending' ORDER BY a.rowid DESC LIMIT 1`).Scan(&action, &approval); err != nil {
+		w.t.Fatalf("no pending policy draft: %v", err)
+	}
+	return action, approval
+}
+
+// ownerSets changes a policy the way `agentd policy` does.
+func (w *world) ownerSets(assignment string, p policy.Policy) {
+	w.t.Helper()
+	if _, err := w.app.Assignments.SetPolicy(w.ctx, assignment, p, "cli"); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) assignment(id string) assignments.Assignment {
+	w.t.Helper()
+	a, err := w.app.Assignments.Get(w.ctx, id)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return a
+}
+
+func (w *world) outcome(action string) (status, result string) {
+	w.t.Helper()
+	if err := w.app.DB.QueryRow(`SELECT status, COALESCE(result_json, '') FROM actions WHERE id = ?`, action).Scan(&status, &result); err != nil {
+		w.t.Fatal(err)
+	}
+	return status, result
+}
+
+// approve approves one item in the conversation the test talks in and runs what follows.
+func (w *world) approve(item string) {
+	w.t.Helper()
+	if r := w.command("/approve " + item); w.failed(r) {
+		w.t.Fatal(r.Text())
+	}
+	w.drain()
+	w.project_()
+}
+
+const draftIsStale = "changed after this draft was written"
+
+func (w *world) refusedAsStale(action string) {
+	w.t.Helper()
+	if status, result := w.outcome(action); status != "failed" || !strings.Contains(result, draftIsStale) {
+		w.t.Fatalf("action %s %s; want it failed because the policy %s", status, result, draftIsStale)
+	}
+}
+
+// A policy card shows what the draft changes against the policy the job had when it was
+// drafted, and approving applies the whole drafted policy. When the owner changes the
+// policy in between, approving would undo that change without the card showing it, so the
+// approval is refused and nothing is applied.
+func TestPolicyDraftIsRefusedWhenThePolicyChangedAfterIt(t *testing.T) {
+	w := newCardWorld(t)
+	clinic := w.project("clinic", budgetPolicy(false, 0.1))
+	action, _ := w.draftPolicy(clinic, budgetPolicy(false, 0.5))
+	cards := w.by(chat.System, chat.KindProposal)
+	if len(cards) != 1 || cards[0].Card().Text != "WIDENS  ~ budget: $0.10 -> $0.50" {
+		t.Fatalf("proposal cards = %+v; want one card with the budget line only", cards)
+	}
+	w.ownerSets(clinic, budgetPolicy(true, 0.1))
+	before := w.assignment(clinic)
+	w.approve("1")
+	after := w.assignment(clinic)
+	if !after.Policy.Models.LocalOnly || after.Policy.Limits.MaxLLMSpendUSD != 0.1 || after.PolicyVersion != before.PolicyVersion {
+		t.Fatalf("after approving a draft older than the owner's change: local_only %v, budget %v, policy version %d (was %d); want the owner's policy untouched",
+			after.Policy.Models.LocalOnly, after.Policy.Limits.MaxLLMSpendUSD, after.PolicyVersion, before.PolicyVersion)
+	}
+	w.refusedAsStale(action)
+	told := false
+	for _, m := range w.by(chat.System, chat.KindNotice) {
+		told = told || strings.Contains(m.Text(), draftIsStale)
+	}
+	if !told {
+		t.Fatalf("no notice in the thread says the policy %s: %+v", draftIsStale, w.by(chat.System, chat.KindNotice))
+	}
+}
+
+// Two drafts for one job were each compared with the same policy. Whichever is approved
+// first changes it, so the other is refused.
+func TestSecondOfTwoPolicyDraftsForOneJobIsRefused(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		localThen bool
+		local     bool
+		budget    float64
+	}{
+		{"local_only draft then budget draft", true, true, 0.1},
+		{"budget draft then local_only draft", false, false, 0.5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newCardWorld(t)
+			clinic := w.project("clinic", budgetPolicy(false, 0.1))
+			first := w.conv
+			budgetAction, budgetApproval := w.draftPolicy(clinic, budgetPolicy(false, 0.5))
+			w.startNew()
+			second := w.conv
+			localAction, localApproval := w.draftPolicy(clinic, budgetPolicy(true, 0.1))
+			if budgetAction == localAction {
+				t.Fatal("the two drafts are one action")
+			}
+			approveBudget := func() { w.conv = first; w.approve(budgetApproval) }
+			approveLocal := func() { w.conv = second; w.approve(localApproval) }
+			applied, refused := budgetAction, localAction
+			if c.localThen {
+				approveLocal()
+				approveBudget()
+				applied, refused = localAction, budgetAction
+			} else {
+				approveBudget()
+				approveLocal()
+			}
+			if status, result := w.outcome(applied); status != "succeeded" {
+				t.Fatalf("the draft approved first is %s %s, want succeeded", status, result)
+			}
+			w.refusedAsStale(refused)
+			if got := w.assignment(clinic).Policy; got.Models.LocalOnly != c.local || got.Limits.MaxLLMSpendUSD != c.budget {
+				t.Fatalf("policy = local_only %v, budget %v; want only the draft approved first: local_only %v, budget %v",
+					got.Models.LocalOnly, got.Limits.MaxLLMSpendUSD, c.local, c.budget)
+			}
+		})
+	}
+}
+
+// Only a change after the draft refuses it: the card of a draft made after the owner's
+// change already compares with that change.
+func TestPolicyDraftAppliesWhenNothingChangedSinceIt(t *testing.T) {
+	w := newCardWorld(t)
+	clinic := w.project("clinic", budgetPolicy(false, 0.1))
+	w.ownerSets(clinic, budgetPolicy(true, 0.2))
+	action, _ := w.draftPolicy(clinic, budgetPolicy(true, 0.5))
+	w.approve("1")
+	if status, result := w.outcome(action); status != "succeeded" {
+		t.Fatalf("action %s %s, want succeeded", status, result)
+	}
+	if got := w.assignment(clinic).Policy; !got.Models.LocalOnly || got.Limits.MaxLLMSpendUSD != 0.5 {
+		t.Fatalf("policy = local_only %v, budget %v; want the draft applied", got.Models.LocalOnly, got.Limits.MaxLLMSpendUSD)
+	}
+}
+
+// Applying a policy draft changes the policy, which must not refuse a replay of the same
+// action after a crash.
+func TestApplyingAPolicyDraftTwiceAppliesOnce(t *testing.T) {
+	w := newCardWorld(t)
+	clinic := w.project("clinic", budgetPolicy(false, 0.1))
+	w.draftPolicy(clinic, budgetPolicy(false, 0.5))
+	var call tools.Invocation
+	var args string
+	if err := w.app.DB.QueryRow(`SELECT id, run_id, task_id, idempotency_key, arguments_json FROM actions WHERE tool_name = 'propose_policy'`).
+		Scan(&call.ActionID, &call.RunID, &call.TaskID, &call.IdempotencyKey, &args); err != nil {
+		t.Fatal(err)
+	}
+	call.Arguments = json.RawMessage(args)
+	tool := w.app.Runner.Tools["propose_policy"]
+	before := w.assignment(clinic).PolicyVersion
+	for range 2 {
+		if _, err := tool.Execute(w.ctx, call); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := w.assignment(clinic)
+	if after.PolicyVersion != before+1 || after.Policy.Limits.MaxLLMSpendUSD != 0.5 {
+		t.Fatalf("two executions of one action: policy version %d (was %d), budget %v; want it applied once",
+			after.PolicyVersion, before, after.Policy.Limits.MaxLLMSpendUSD)
+	}
+	if _, finding, err := tool.Reconcile(w.ctx, call); err != nil || finding != tools.Happened {
+		t.Fatalf("after applying: %v %v", finding, err)
+	}
+}
+
+// An edit is the owner's own policy, written after whatever changed, so it applies as
+// `agentd policy` would.
+func TestEditedPolicyDraftAppliesAfterThePolicyChanged(t *testing.T) {
+	w := newCardWorld(t)
+	clinic := w.project("clinic", budgetPolicy(false, 0.1))
+	w.draftPolicy(clinic, budgetPolicy(false, 0.5))
+	w.ownerSets(clinic, budgetPolicy(true, 0.1))
+	b, _ := json.Marshal(map[string]any{"assignment_id": clinic, "policy": budgetPolicy(true, 0.3)})
+	if r := w.command("/edit 1 " + string(b)); w.failed(r) {
+		t.Fatalf("/edit = %s", r.Text())
+	}
+	if got := w.assignment(clinic).Policy; !got.Models.LocalOnly || got.Limits.MaxLLMSpendUSD != 0.3 {
+		t.Fatalf("policy = local_only %v, budget %v; want the owner's edit applied", got.Models.LocalOnly, got.Limits.MaxLLMSpendUSD)
+	}
+}
+
+// Without the record of when the draft was made, nothing shows which policy its card was
+// compared with, so any earlier policy change refuses it.
+func TestPolicyDraftWithNoRecordOfWhenItWasMadeIsRefused(t *testing.T) {
+	w := newCardWorld(t)
+	clinic := w.project("clinic", budgetPolicy(false, 0.1))
+	w.ownerSets(clinic, budgetPolicy(true, 0.2))
+	action, _ := w.draftPolicy(clinic, budgetPolicy(true, 0.5))
+	w.exec(`DELETE FROM audit_log WHERE object_id = ? AND operation = 'action.prepared'`, action)
+	w.approve("1")
+	w.refusedAsStale(action)
+	if got := w.assignment(clinic).Policy; got.Limits.MaxLLMSpendUSD != 0.2 {
+		t.Fatalf("budget = %v, want the draft not applied", got.Limits.MaxLLMSpendUSD)
+	}
+}
+
+// A draft whose model id or resource holds a line break fails before the owner is asked,
+// and an edit holding one is refused too, so no card or reply carries the made-up lines.
+func TestPolicyDraftWithALineBreakReachesNoCard(t *testing.T) {
+	w := newCardWorld(t)
+	clinic := w.project("clinic", budgetPolicy(false, 0.1))
+	forged := budgetPolicy(false, 0.5)
+	forged.Models.Allowed = []string{"local\nWIDENS  ~ nothing: this line is made up"}
+	w.propose("change the policy", "propose_policy", map[string]any{"assignment_id": clinic, "policy": forged})
+	if status, result := w.action("propose_policy"); status != "failed" || !strings.Contains(result, "a model id cannot contain a line break") {
+		t.Fatalf("action %s %s, want a tool error", status, result)
+	}
+	if n, cards := w.count(`SELECT COUNT(*) FROM approvals`), w.by(chat.System, chat.KindProposal); n != 0 || len(cards) != 0 {
+		t.Fatalf("approvals = %d, cards = %+v; want none", n, cards)
+	}
+	w.draftPolicy(clinic, budgetPolicy(false, 0.5))
+	b, _ := json.Marshal(map[string]any{"assignment_id": clinic, "policy": forged})
+	if r := w.command("/edit 1 " + string(b)); !w.failed(r) || !strings.Contains(r.Text(), "a model id cannot contain a line break") {
+		t.Fatalf("/edit = %s, want it refused", r.Text())
+	}
+	if got := w.assignment(clinic); got.Policy.Limits.MaxLLMSpendUSD != 0.1 || len(got.Policy.Models.Allowed) != 0 {
+		t.Fatalf("policy after a refused edit = %+v, want it unchanged", got.Policy)
+	}
+}

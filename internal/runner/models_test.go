@@ -2,6 +2,7 @@ package runner_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -148,6 +149,210 @@ type keeper struct{ err error }
 func (keeper) ConversationModel(context.Context, string) string { return "" }
 
 func (k keeper) KeepsModel(context.Context, string) (bool, error) { return k.err == nil, k.err }
+
+func (keeper) LocalOnly(context.Context, string) (bool, error) { return false, nil }
+
+// holder is a chooser whose tasks run only on local models. It may also name a
+// conversation's model, and may fail to tell.
+type holder struct {
+	conversation string
+	err          error
+}
+
+func (h holder) ConversationModel(context.Context, string) string { return h.conversation }
+
+func (holder) KeepsModel(context.Context, string) (bool, error) { return false, nil }
+
+func (h holder) LocalOnly(context.Context, string) (bool, error) { return h.err == nil, h.err }
+
+// A task held on local models is resolved, moved and repinned like any other, but only
+// among local models, and is blocked when there is none. The cloud model is never called.
+func TestATaskHeldLocalNeverReachesTheCloud(t *testing.T) {
+	toolCall := llm.Message{ToolCalls: []llm.ToolCall{{ID: "x", Name: "update_state", Arguments: json.RawMessage(`{"state":{}}`)}}}
+	tools := map[string]policy.Rule{"update_state": {Mode: policy.Allow}}
+	// cloudFirst makes the cloud model the default, the conversation's choice, the
+	// assignment's preference and every tier, and keeps this many local models after it.
+	cloudFirst := func(c *catalogue, locals int) policy.Policy {
+		rt := c.app.Runner
+		small := runner.Candidate{ID: rt.ModelID, Alias: rt.ModelAlias, Provider: rt.Model, Local: true}
+		big, claude := rt.Fallbacks[0], rt.Fallbacks[1]
+		rt.Model, rt.ModelID, rt.ModelAlias, rt.ModelLocal = claude.Provider, claude.ID, claude.Alias, false
+		rt.Fallbacks = []runner.Candidate{small, big}[:locals]
+		rt.Tiers = map[string]string{"fast": "claude", "default": "claude", "strong": "claude"}
+		rt.Chooser = holder{conversation: "claude"}
+		return policy.Policy{Tools: tools, Models: policy.ModelPolicy{Prefer: []string{"claude"}, Tier: "strong"}}
+	}
+	// state is what a subtest checks: the task, the models called in order, and its run's model.
+	state := func(c *catalogue, task string) (tasks.Task, string, string) {
+		c.t.Helper()
+		got, err := c.app.Tasks.Get(c.ctx, task)
+		if err != nil {
+			c.t.Fatal(err)
+		}
+		c.mu.Lock()
+		used := strings.Join(c.used, ",")
+		c.mu.Unlock()
+		var model sql.NullString
+		if err := c.app.DB.QueryRow(`SELECT (SELECT model_id FROM runs WHERE task_id = ?)`, task).Scan(&model); err != nil {
+			c.t.Fatal(err)
+		}
+		return got, used, model.String
+	}
+
+	t.Run("at open, a cloud choice, preference, tier and default are skipped", func(t *testing.T) {
+		c := newCatalogue(t)
+		p := cloudFirst(c, 2)
+		task, err := c.app.Tasks.Create(c.ctx, tasks.NewTask{AssignmentID: c.project(p), Title: "t", Objective: "o"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// An owner's choice recorded before the task was held.
+		if _, err := c.app.DB.Exec(`UPDATE tasks SET model_override = 'claude' WHERE id = ?`, task); err != nil {
+			t.Fatal(err)
+		}
+		chosen := c.drain(task)
+		got, used, model := state(c, task)
+		if got.Status != tasks.Completed || used != "ollama/small" || model != "ollama/small" {
+			t.Fatalf("task = %s on %q, calls to %q; want it completed on ollama/small only", got.Status, model, used)
+		}
+		for _, want := range []string{`"source":"default"`, "task_override anthropic/claude: not allowed", "conversation anthropic/claude: not allowed",
+			"assignment_prefer anthropic/claude: not allowed", "tier:strong anthropic/claude: not allowed"} {
+			if !strings.Contains(chosen, want) {
+				t.Errorf("selection = %s, want it to contain %q", chosen, want)
+			}
+		}
+	})
+
+	t.Run("with no local model the task is blocked before any call", func(t *testing.T) {
+		c := newCatalogue(t)
+		p := cloudFirst(c, 0)
+		task, _ := c.run(c.project(p), tasks.NewTask{})
+		got, used, model := state(c, task)
+		if got.Status != tasks.Blocked || used != "" || model != "" || !strings.Contains(string(got.Result), "model policy") {
+			t.Fatalf("task = %s %s with run model %q, calls to %q; want it blocked with no run and no call", got.Status, got.Result, model, used)
+		}
+	})
+
+	t.Run("an error before the first reply falls back to the next local model", func(t *testing.T) {
+		c := newCatalogue(t)
+		rt := c.app.Runner
+		rt.Fallbacks[0], rt.Fallbacks[1] = rt.Fallbacks[1], rt.Fallbacks[0] // small, claude, big
+		rt.Chooser = holder{}
+		c.fail = 1
+		task, _ := c.run(c.project(policy.Policy{}), tasks.NewTask{})
+		got, used, model := state(c, task)
+		if got.Status != tasks.Completed || used != "ollama/small,ollama/big" || model != "ollama/big" {
+			t.Fatalf("task = %s on %q, calls to %q; want small to fail and big to answer", got.Status, model, used)
+		}
+	})
+
+	t.Run("an error with no other local model fails every attempt on the local one", func(t *testing.T) {
+		c := newCatalogue(t)
+		rt := c.app.Runner
+		rt.Fallbacks = rt.Fallbacks[1:] // small, claude
+		rt.Chooser = holder{}
+		c.fail = 100
+		task, _ := c.run(c.project(policy.Policy{}), tasks.NewTask{})
+		got, used, model := state(c, task)
+		if got.Status != tasks.Blocked || strings.Contains(used, "claude") || used == "" || model != "ollama/small" || got.ModelTier != "strong" {
+			t.Fatalf("task = %s tier %q on %q, calls to %q; want it blocked on ollama/small after escalating, with no cloud call",
+				got.Status, got.ModelTier, model, used)
+		}
+	})
+
+	for _, tc := range []struct {
+		name    string
+		allowed []string
+		status  string
+		model   string
+		used    string
+	}{
+		{"a policy edit mid-run repins to a local model", []string{"anthropic/claude", "ollama/big"}, tasks.Completed, "ollama/big", "ollama/big"},
+		{"a policy edit mid-run that leaves only the cloud model blocks", []string{"anthropic/claude"}, tasks.Blocked, "ollama/small", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCatalogue(t)
+			rt := c.app.Runner
+			rt.Fallbacks[0], rt.Fallbacks[1] = rt.Fallbacks[1], rt.Fallbacks[0] // small, claude, big
+			rt.Chooser = holder{}
+			project := c.project(policy.Policy{Tools: tools})
+			rt.Model = scriptedNative(func() llm.Message {
+				a, _ := c.app.Assignments.Get(c.ctx, project)
+				a.Policy.Models.Allowed = tc.allowed
+				if _, err := c.app.Assignments.SetPolicy(c.ctx, project, a.Policy, "owner"); err != nil {
+					t.Error(err)
+				}
+				return toolCall
+			})
+			task, _ := c.run(project, tasks.NewTask{})
+			got, used, model := state(c, task)
+			if got.Status != tc.status || used != tc.used || model != tc.model {
+				t.Fatalf("task = %s %s on %q, later calls to %q; want %s on %q with calls to %q", got.Status, got.Result, model, used, tc.status, tc.model, tc.used)
+			}
+		})
+	}
+
+	t.Run("the owner cannot choose a cloud model for the task", func(t *testing.T) {
+		c := newCatalogue(t)
+		c.app.Runner.Chooser = holder{}
+		task, err := c.app.Tasks.Create(c.ctx, tasks.NewTask{AssignmentID: c.project(policy.Policy{}), Title: "t", Objective: "o"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, err := c.app.Runner.SetTaskModel(c.ctx, task, "claude", "owner")
+		if err == nil || !strings.Contains(err.Error(), "runs only on local models") || !strings.Contains(err.Error(), "anthropic/claude is not a local model") {
+			t.Fatalf("SetTaskModel(claude) = %q, %v; want it refused because the task stays on local models", msg, err)
+		}
+		if got, _, _ := state(c, task); got.ModelOverride != "" {
+			t.Fatalf("model_override = %q, want nothing recorded", got.ModelOverride)
+		}
+		if msg, err := c.app.Runner.SetTaskModel(c.ctx, task, "big", "owner"); err != nil || !strings.Contains(msg, "will use big") {
+			t.Fatalf("SetTaskModel(big) = %q, %v; want a local choice accepted", msg, err)
+		}
+		c.drain(task)
+		if _, used, model := state(c, task); used != "ollama/big" || model != "ollama/big" {
+			t.Fatalf("run on %q, calls to %q; want the local choice used", model, used)
+		}
+	})
+
+	down := errors.New("database is locked")
+	for _, tc := range []struct {
+		name string
+		// before runs the task as far as its first tool call, or not at all.
+		before bool
+	}{{"when the hold cannot be read at open, no model is called", false}, {"when the hold cannot be read mid-run, no model is called", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCatalogue(t)
+			rt := c.app.Runner
+			project := c.project(policy.Policy{Tools: tools})
+			task, err := c.app.Tasks.Create(c.ctx, tasks.NewTask{AssignmentID: project, Title: "t", Objective: "o"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			steps := 0
+			rt.Model = scriptedNative(func() llm.Message {
+				steps++
+				rt.Chooser = holder{err: down}
+				return toolCall
+			})
+			if !tc.before {
+				rt.Chooser = holder{err: down}
+			}
+			c.drain(task)
+			got, used, _ := state(c, task)
+			want := 0
+			if tc.before {
+				want = 1
+			}
+			if got.Status != tasks.Blocked || !strings.Contains(string(got.Result), down.Error()) || steps != want || used != "" {
+				t.Fatalf("task = %s %s after %d calls to its model and calls to %q; want it blocked after %d calls", got.Status, got.Result, steps, used, want)
+			}
+			if _, err := rt.SetTaskModel(c.ctx, task, "big", "owner"); !errors.Is(err, down) {
+				t.Fatalf("SetTaskModel = %v, want the error", err)
+			}
+		})
+	}
+}
 
 func TestARunThatKeepsItsModelIsBlockedNeverMoved(t *testing.T) {
 	toolCall := llm.Message{ToolCalls: []llm.ToolCall{{ID: "x", Name: "update_state", Arguments: json.RawMessage(`{"state":{}}`)}}}

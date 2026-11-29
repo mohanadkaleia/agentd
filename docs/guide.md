@@ -50,6 +50,13 @@ change applies from the task's next step, or from its next run when its transcri
 provider's private data (Claude's thinking). Moving work from a local model to a cloud one says so
 when you choose it. `/usage` shows spend per model.
 
+A conversation that has run on a local model stays on local models while any job has
+`"models": {"local_only": true}`, because its messages may repeat that job's data: `/model` with a
+cloud model is refused, and its replies and summaries fall back only to other local models or
+wait. To use a cloud model, start a new conversation with `/new` and choose the model there.
+Removing `local_only` from your last such job ends this for every conversation; their earlier
+messages can then go to a cloud model.
+
 ## Job files
 
 A job is a Markdown file: a header between two `---` lines, then the objective in plain words.

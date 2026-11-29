@@ -663,13 +663,7 @@ func TestLocalTurnNeverAsksACloudFork(t *testing.T) {
 		// The remedy the refusal names: in a new conversation on the cloud model the
 		// local-only task is withheld and the question is answered. Nothing of the first
 		// conversation, whose reply quoted the local-only task, goes with it.
-		first := w.conv
-		if r := w.command("/new"); w.failed(r) {
-			t.Fatal(r.Text())
-		}
-		if err := w.app.DB.QueryRow(`SELECT id FROM conversations WHERE id != ?`, first).Scan(&w.conv); err != nil {
-			t.Fatal(err)
-		}
+		w.startNew()
 		if r := w.command("/model cloud"); w.failed(r) {
 			t.Fatal(r.Text())
 		}
@@ -746,13 +740,14 @@ func TestForkNeverMovesToAnotherModelAfterItsRunOpens(t *testing.T) {
 			w.t.Fatalf("chat = %s (paused by %q), want it paused by its budget", a.Status, a.PausedBy)
 		}
 	}
-	// damaged spoils the get_task call the fork was started by, then allows only the cloud model.
+	// damaged spoils the get_task call the fork was started by, then allows only the cloud
+	// model and another local one.
 	const forkCall = ` WHERE tool_name = 'get_task' AND task_id = (SELECT parent_task_id FROM tasks WHERE id = ?)`
 	damaged := func(change string) func(*world) {
 		return func(w *world) {
 			w.t.Helper()
 			w.exec(change+forkCall, w.fork())
-			policyEdit(w, "cloud")
+			policyEdit(w, "cloud", "local2")
 		}
 	}
 	for _, tc := range []struct {
@@ -764,7 +759,7 @@ func TestForkNeverMovesToAnotherModelAfterItsRunOpens(t *testing.T) {
 		// result is what the turn's call returns once the fork is blocked.
 		result string
 	}{
-		{"budget pause, then a policy that allows only the cloud model", budgetPause, func(w *world) { policyEdit(w, "cloud") },
+		{"budget pause, then a policy that allows only the cloud model and another local one", budgetPause, func(w *world) { policyEdit(w, "cloud", "local2") },
 			`{"error":"the read-only copy could not answer: ` + pinnedError},
 		{"graceful stop inside the model call, then the same policy", func(w *world, answer *func(llm.Request) (llm.Message, error)) {
 			w.t.Helper()
@@ -779,23 +774,27 @@ func TestForkNeverMovesToAnotherModelAfterItsRunOpens(t *testing.T) {
 				w.t.Fatalf("stopped attempt: worked = %v, err = %v", worked, err)
 			}
 			*answer = answered
-		}, func(w *world) { policyEdit(w, "cloud") }, `{"error":"the read-only copy could not answer: ` + pinnedError},
-		// With no local model configured the turn itself now runs on the cloud model, so the
-		// call it repeats is told nothing about the local-only task, not even the fork's error.
-		{"budget pause, then a restart without the local model", budgetPause, func(w *world) {
-			w.app.Runner.Fallbacks = nil
+		}, func(w *world) { policyEdit(w, "cloud", "local2") }, `{"error":"the read-only copy could not answer: ` + pinnedError},
+		// The turn stays on local models, so it moves to the other local one. The call it
+		// repeats is handled first, while its run still names the model that is gone: it is
+		// told nothing about the local-only task, not even the fork's error.
+		{"budget pause, then a restart without the fork's local model", budgetPause, func(w *world) {
+			w.app.Runner.Fallbacks = w.app.Runner.Fallbacks[1:]
 			policyEdit(w)
 		}, `"withheld":"details withheld: this assignment keeps its data on this machine`},
 		// The fork's own record is damaged, so nothing says what it copies; it still keeps its
 		// model. The turn's call is the damaged row: malformed, it fails on its own arguments.
-		{"budget pause, the fork's get_task call deleted, then a cloud-only policy", budgetPause,
+		{"budget pause, the fork's get_task call deleted, then the same policy", budgetPause,
 			damaged(`DELETE FROM actions`), `{"error":"the read-only copy could not answer: ` + pinnedError},
-		{"budget pause, the fork's get_task arguments malformed, then a cloud-only policy", budgetPause,
+		{"budget pause, the fork's get_task arguments malformed, then the same policy", budgetPause,
 			damaged(`UPDATE actions SET arguments_json = '{'`), `{"error":"unexpected end of JSON input"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newWorld(t)
 			local := w.withLocal()
+			// A second local model: the turn that asked stays on local models and moves to
+			// it when the first is no longer allowed, while the fork keeps its model.
+			w.app.Runner.Fallbacks = append(w.app.Runner.Fallbacks, runner.Candidate{ID: "local2", Provider: local, Local: true})
 			_, task := w.flight(policy.Policy{Models: policy.ModelPolicy{LocalOnly: true}}, "local")
 			if r := w.command("/model local"); w.failed(r) {
 				t.Fatal(r.Text())
@@ -837,6 +836,9 @@ func TestForkNeverMovesToAnotherModelAfterItsRunOpens(t *testing.T) {
 				t.Fatalf("the fork's run switched model %d times", n)
 			}
 			w.cloudSaw("KL1234", forkMarker)
+			if n := w.model.count(); n != 0 {
+				t.Fatalf("the cloud model was called %d times, want the turn and its fork kept off it", n)
+			}
 			if len(got.results) != 1 || !strings.Contains(got.results[0], tc.result) {
 				t.Fatalf("results = %v, want %s", got.results, tc.result)
 			}
