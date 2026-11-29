@@ -100,6 +100,9 @@ email or a web page and expect it to be treated as data.
   proposal card: what it may do without asking, what needs your approval, its budget, and when it is
   done. Nothing exists until you approve that exact draft. `e` opens the draft in `$EDITOR`; saving
   replaces the draft with your version, which takes effect at once.
+- Ask why a task did something ("why did you email them again?"). The agent writes one short line
+  with each step saying what it is about to do and why, and the chat answers from those lines;
+  `agentd show <task-id>` prints them. A step the agent did not explain has no line.
 - `/tell <task or assignment> <text>` sends your words to running work; `agentd tell` does the same
   from the shell. When a task asks you something, a QUESTION card appears: answer with
   `/answer <n> <text>`, or `agentd answer <question-id> "text"`.

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -111,6 +112,36 @@ func chatTurn(owner string, req llm.Request) llm.Message {
 	return llm.Message{Content: "Noted."}
 }
 
+const secondEmailReason = "Writing to the desk again because the owner added a reference and declined the voucher."
+
+// whyTurn answers "why?" about one task from the note its agent wrote with the last email.
+func whyTurn(task string, req llm.Request) llm.Message {
+	result, afterTool := chattest.LastTool(req)
+	if !afterTool {
+		return chattest.Call("w", "get_task", map[string]string{"id": task})
+	}
+	var out struct {
+		Result struct {
+			StepNotes struct {
+				Notes []struct {
+					Tools []string `json:"tools"`
+					Text  string   `json:"text"`
+				} `json:"notes"`
+			} `json:"step_notes"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(result), &out); err != nil {
+		return llm.Message{Content: "unreadable tool result: " + err.Error()}
+	}
+	why := "I do not know; the task's notes do not say."
+	for _, n := range out.Result.StepNotes.Notes {
+		if slices.Contains(n.Tools, "send_email") {
+			why = "The task's note for that email says: " + n.Text
+		}
+	}
+	return llm.Message{Content: why}
+}
+
 // the refund task: email, ask about a voucher, follow up with what the owner added, wait.
 func refundTask(req llm.Request) llm.Message {
 	done := called(req)
@@ -121,8 +152,10 @@ func refundTask(req llm.Request) llm.Message {
 	case sends == 1 && !strings.Contains(strings.Join(done, ","), ask.Name):
 		return chattest.Call("q1", ask.Name, map[string]any{"question": "The airline may offer a voucher. Accept a voucher instead of a refund?", "choices": []string{"Yes", "No"}})
 	case sends == 1 && seen(req, "booking reference XY123"):
-		return chattest.Call("e2", "send_email", map[string]string{"to": refunds, "subject": "Re: Refund for LH123",
+		m := chattest.Call("e2", "send_email", map[string]string{"to": refunds, "subject": "Re: Refund for LH123",
 			"body": "Booking reference XY123. I do not accept a voucher; please refund to my card."})
+		m.Content = secondEmailReason
+		return m
 	}
 	return llm.Message{Content: "Asked for the refund twice; waiting for the airline."}
 }
@@ -231,6 +264,24 @@ func TestAWeekOfWorkingTogetherThroughChat(t *testing.T) {
 		t.Fatal(out)
 	}
 	w.Settle()
+
+	// Why the second email? The reply comes from the note the task wrote with that step.
+	var refundTaskID string
+	if err := w.App.DB.QueryRow(`SELECT id FROM tasks WHERE assignment_id = ?`, project).Scan(&refundTaskID); err != nil {
+		t.Fatal(err)
+	}
+	w.Agent.Turn = func(owner string, req llm.Request) llm.Message {
+		if strings.Contains(owner, "why did you email them again") {
+			return whyTurn(refundTaskID, req)
+		}
+		return chatTurn(owner, req)
+	}
+	w.Say("One question: why did you email them again?")
+	w.Settle()
+	replies = w.Replies()
+	if last := replies[len(replies)-1]; !strings.Contains(last, secondEmailReason) {
+		t.Fatalf("reply to why = %q, want the reason from the task's step note", last)
+	}
 
 	// Mid-week: the emergency stop through the thread.
 	w.Advance(48 * time.Hour)
