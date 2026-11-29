@@ -9,11 +9,13 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"agentd/internal/app"
 	"agentd/internal/assignments"
 	"agentd/internal/llm"
 	"agentd/internal/llm/scripted"
+	"agentd/internal/policy"
 	"agentd/internal/runner/skills"
 	"agentd/internal/testutil"
 	"agentd/internal/tools"
@@ -77,8 +79,15 @@ func TestEveryExampleCreates(t *testing.T) {
 func TestExportThenCreateGivesTheSameAssignment(t *testing.T) {
 	a := newApp(t)
 	ctx := context.Background()
+	halfHourly := parse(t, "first-job.md")
+	halfHourly.Name = "half-hourly"
+	halfHourly.Schedules = []app.ScheduleSpec{{Every: policy.Duration{Duration: 30 * time.Minute}, Title: "Look", Objective: "Look again."}}
+	specs := map[string]app.Spec{"half-hourly": halfHourly}
 	for _, name := range []string{"portfolio-intelligence.json", "airline-refund.md", "first-job.md"} {
-		id, err := a.Create(ctx, parse(t, name))
+		specs[name] = parse(t, name)
+	}
+	for name, spec := range specs {
+		id, err := a.Create(ctx, spec)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -99,6 +108,9 @@ func TestExportThenCreateGivesTheSameAssignment(t *testing.T) {
 			t.Fatal(err)
 		}
 		second, _ := a.Export(ctx, id2)
+		if name == "half-hourly" && (len(second.Schedules) != 1 || second.Schedules[0].Every.Duration != 30*time.Minute) {
+			t.Errorf("re-created from its exported file, the schedule is %+v, want every 30m:\n%s", second.Schedules, md)
+		}
 		if !reflect.DeepEqual(first, second) {
 			x, _ := json.Marshal(first)
 			y, _ := json.Marshal(second)
@@ -197,4 +209,19 @@ func FuzzParseMarkdown(f *testing.F) {
 			t.Fatalf("render changed the spec:\n%s\n%s", x, y)
 		}
 	})
+}
+
+// Cards and job files write an interval the short way, and a job file reads it back as the
+// same interval.
+func TestIntervalsAreWrittenTheShortWay(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		0: "0s", 50 * time.Second: "50s", 10 * time.Minute: "10m", 30 * time.Minute: "30m", 90 * time.Minute: "1h30m",
+		time.Hour: "1h", 24 * time.Hour: "24h", 720 * time.Hour: "720h", time.Hour + 5*time.Second: "1h0m5s",
+		100 * time.Minute: "1h40m", 10 * time.Hour: "10h",
+	} {
+		got := app.ShortDuration(d)
+		if back, err := time.ParseDuration(got); got != want || err != nil || back != d {
+			t.Errorf("%v is written as %q (read back as %v, %v), want %q", d, got, back, err, want)
+		}
+	}
 }
