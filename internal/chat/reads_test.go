@@ -289,7 +289,7 @@ func TestReadsNeverShowSecrets(t *testing.T) {
 	refund := w.project("refund", policy.Policy{})
 	task, _ := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: refund, Title: "t", Objective: "o"})
 	now := w.clock.Now().UnixMilli()
-	args := `{"to":"refunds@airline.example","api_key":"sk-live-SECRET1","auth":{"keychain":"agentd/SECRET2"},"headers":{"Authorization":"Bearer SECRET3"}}`
+	args := `{"to":"refunds@airline.example","api_key":"sk-live-SECRET1","auth":{"keychain":"agentd/SECRET2"},"headers":{"Authorization":"Bearer SECRET3"},"order_id":12345678901234567890,"weight":1e400}`
 	w.exec(`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run-s', ?, 'cloud', 'running', ?)`, task, now)
 	w.exec(`INSERT INTO actions (id, run_id, task_id, assignment_id, tool_name, arguments_json, arguments_hash, policy_version,
 		status, idempotency_key, result_json, created_at, updated_at) VALUES ('act-s', 'run-s', ?, ?, 'send', ?, 'h', 1,
@@ -321,6 +321,9 @@ func TestReadsNeverShowSecrets(t *testing.T) {
 	all := strings.Join(got, "\n")
 	if strings.Contains(all, "SECRET") || !strings.Contains(all, "[redacted]") || !strings.Contains(all, "refunds@airline.example") {
 		t.Fatalf("results leak a secret or hide everything:\n%s", all)
+	}
+	if !strings.Contains(all, `"order_id":12345678901234567890,`) || !strings.Contains(all, `"weight":1e400`) {
+		t.Fatalf("numbers in an action's arguments should read as they were written:\n%s", all)
 	}
 	// The closing quote of the JSON string shows that nothing follows the marker.
 	if !strings.Contains(all, `Sending with api_key=[redacted] and the header Authorization: [redacted]"`) {
@@ -592,6 +595,10 @@ func TestSearchIsBoundedAndPaged(t *testing.T) {
 	if want := "01 02 03 04 05 06 07 08 09 10 11 12"; strings.Join(seen, " ") != want {
 		t.Fatalf("paging returned matches %v, want each of the 12 once and in order", seen)
 	}
+	below := decodeSearch(t, w.ask("find", call("get_task", map[string]any{"id": task, "search": "needle", "search_offset": -3}))[0])
+	if below.Total != 12 || len(below.Passages) != 5 || below.Next != 5 || !strings.Contains(below.Passages[0].Text, "needle 01") {
+		t.Fatalf("search from a negative offset = %+v, want the first page", below)
+	}
 	past := decodeSearch(t, w.ask("find", call("get_task", map[string]any{"id": task, "search": "needle", "search_offset": 40}))[0])
 	if past.Total != 12 || len(past.Passages) != 0 || past.Truncated {
 		t.Fatalf("search past the end = %+v, want nothing more", past)
@@ -642,6 +649,9 @@ func TestSearchNeverShowsSecretsOrProviderData(t *testing.T) {
 			Native: &llm.Native{Provider: "anthropic", Payload: json.RawMessage(`[{"type":"thinking","thinking":"PRIVATE musing about the claim desk"}]`)}},
 		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: string(result)},
 		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: "claim desk said: Set-Cookie: sid=SECRET9\nand a second line"},
+		// A number no float64 holds, and JSON that does not decode: neither may be read as plain text.
+		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: `{"auth":{"keychain":"agentd/SECRET10"},"n":1e400,"note":"ledger closed"}`},
+		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: `{"auth":{"keychain":"agentd/SECRET11"},"note":"broken ledger"} {"more":1}`},
 	)
 	search := func(query string) (searchResult, string) {
 		raw := w.ask("find", call("get_task", map[string]string{"id": task, "search": query}))[0]
@@ -654,6 +664,7 @@ func TestSearchNeverShowsSecretsOrProviderData(t *testing.T) {
 		"waypoint":    {"password: [redacted] waypoint reached"},
 		"second line": {"and a second line"},
 		"[redacted]":  {"[redacted]"},
+		"ledger":      {`{"auth":"[secret reference]","n":1e400,"note":"ledger closed"}`},
 	} {
 		got, raw := search(query)
 		if strings.Contains(raw, "SECRET") || strings.Contains(raw, "PRIVATE") || strings.Contains(raw, "musing") || got.Total == 0 {
@@ -670,9 +681,41 @@ func TestSearchNeverShowsSecretsOrProviderData(t *testing.T) {
 		}
 	}
 	for _, query := range []string{"SECRET1", "agentd/SECRET2", "SECRET3", "SECRET4", "SECRET5", "SECRET6", "SECRET7", "SECRET8", "SECRET9",
-		"sid=", "PRIVATE", "musing", "thinking", "ARGSECRET", "anthropic"} {
+		"agentd/SECRET10", "agentd/SECRET11", "broken ledger", "sid=", "PRIVATE", "musing", "thinking", "ARGSECRET", "anthropic"} {
 		if got, raw := search(query); got.Total != 0 || len(got.Passages) != 0 {
 			t.Errorf("search for %q = %s, want no passage: a query must not confirm what is hidden", query, raw)
 		}
+	}
+}
+
+func TestSearchQuotesExactlyWhatTheResultSays(t *testing.T) {
+	w := newWorld(t)
+	task, _ := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: w.project("refund", policy.Policy{}), Title: "t", Objective: "o"})
+	numbers := `{"amount":240.50,"big":100000000000000000000000,"html":"<b>Fees & taxes</b>","order_id":1234567890123456789,"ref":12345678901234567890}`
+	near := "marker one, " + strings.Repeat("x", 100) + " marker two"
+	w.stored("run-e", task,
+		llm.Message{Role: llm.RoleSystem, Content: "s"}, llm.Message{Role: llm.RoleUser, Content: "o"},
+		llm.Message{Role: llm.RoleAssistant, Content: "Reading.", ToolCalls: reads("fetch_url")},
+		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: numbers},
+		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: near},
+		// The 150 bytes before the match and the 600 bytes of the passage both end inside a Ü.
+		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: strings.Repeat("Ü", 200) + " waypoint" + strings.Repeat("Ü", 400)},
+	)
+	for _, tc := range []struct{ name, query, text string }{
+		{"a 19-digit id", "1234567890123456789,", numbers},
+		{"a 20-digit id", "12345678901234567890", numbers},
+		{"a decimal as written", "240.50", numbers},
+		{"a number too long for a float", "100000000000000000000000", numbers},
+		{"HTML characters", "<b>fees & taxes</b>", numbers},
+		{"two matches in one passage", "marker", near},
+		{"a cut inside a character", "waypoint", "…" + strings.Repeat("Ü", 74) + " waypoint" + strings.Repeat("Ü", 221) + "…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := w.ask("find", call("get_task", map[string]string{"id": task, "search": tc.query}))[0]
+			got := decodeSearch(t, raw)
+			if got.Total != 1 || len(got.Passages) != 1 || got.Passages[0].Text != tc.text {
+				t.Fatalf("search = %s, want one passage saying %q", raw, tc.text)
+			}
+		})
 	}
 }

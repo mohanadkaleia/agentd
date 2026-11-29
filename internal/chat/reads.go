@@ -1,11 +1,13 @@
 package chat
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"sort"
 	"strings"
@@ -480,10 +482,18 @@ func (r *Reads) search(ctx context.Context, taskID, query string, offset int) (a
 }
 
 // searchable is the redacted text of a message's content. Nothing else of a message is
-// read: not tool-call arguments and not what the provider keeps for itself.
+// read: not tool-call arguments and not what the provider keeps for itself. A tool result
+// that looks like JSON but does not decode is not searched: without its structure the
+// rules that go by key cannot be applied.
 func searchable(m llm.Message) string {
-	var v any
-	if m.Role != llm.RoleTool || json.Unmarshal([]byte(m.Content), &v) != nil {
+	if m.Role != llm.RoleTool {
+		return scrubText(m.Content)
+	}
+	v, ok := decodeJSON([]byte(m.Content))
+	if !ok {
+		if c := strings.TrimSpace(m.Content); strings.HasPrefix(c, "{") || strings.HasPrefix(c, "[") {
+			return ""
+		}
 		return scrubText(m.Content)
 	}
 	// Strings are scrubbed before encoding, so a header's value ends at a real line end
@@ -492,9 +502,24 @@ func searchable(m llm.Message) string {
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(scrubLeaves(scrub(v))); err != nil {
-		return scrubText(m.Content)
+		return ""
 	}
 	return strings.TrimSuffix(b.String(), "\n")
+}
+
+// decodeJSON decodes text that is exactly one JSON value. Numbers stay as written: a
+// float64 would change a long id and fail on a number it cannot hold.
+func decodeJSON(raw []byte) (any, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil {
+		return nil, false
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, false
+	}
+	return v, true
 }
 
 // scrubLeaves applies scrubText to every string value of decoded JSON.
@@ -806,8 +831,8 @@ func scrubText(s string) string {
 // redact replaces values under secret-looking keys and secret references with a marker,
 // and caps the result.
 func redact(raw json.RawMessage, limit int) json.RawMessage {
-	var v any
-	if json.Unmarshal(raw, &v) != nil {
+	v, ok := decodeJSON(raw)
+	if !ok {
 		return raw
 	}
 	b, _ := json.Marshal(scrub(v))
