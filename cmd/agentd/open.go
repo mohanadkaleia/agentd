@@ -14,7 +14,9 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
+	"unicode"
 
 	"agentd/internal/system"
 )
@@ -50,7 +52,7 @@ func openCommand(ctx context.Context, db *sql.DB, out io.Writer, launch func(str
 	url := base + "/#login=" + code
 	if launch != nil {
 		if err := launch(url); err == nil {
-			fmt.Fprintf(out, "Opened %s in your browser (sign-in link works once, for 1 minute).\n", base)
+			fmt.Fprintf(out, "Opened the sign-in page for %s (it works once, for 1 minute). If your browser did not show it, open %s and paste the API token.\n", base, base)
 			return nil
 		}
 	}
@@ -105,37 +107,48 @@ func apiToken(l system.Liveness) string {
 	return strings.TrimSpace(string(body))
 }
 
-// browser is the command that opens a URL in the default browser on goos, or nil.
-func browser(goos string) []string {
-	switch goos {
-	case "darwin":
-		return []string{"/usr/bin/open"}
-	case "linux":
-		return []string{"xdg-open"}
-	}
-	return nil
-}
-
 // launchBrowser opens a URL in the default browser of this system, or is nil when it has none.
-// The URL goes into a private redirect file, so the login code is never on a command line.
 func launchBrowser() func(string) error {
-	argv := browser(runtime.GOOS)
-	if argv == nil {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		return nil
 	}
 	return func(url string) error {
-		path, err := redirectFile(url)
+		cmd, err := browserCommand(runtime.GOOS, url)
 		if err != nil {
 			return err
 		}
-		return runOpener(argv[0], path, 3*time.Second)
+		return runOpener(cmd, 3*time.Second)
 	}
 }
 
-// redirectFile writes an owner-only HTML file that redirects to url and returns its path.
-// It exists to keep the one-time login code out of argv, where any local user could read it
-// with ps. Known limit: on Linux a sandboxed (snap/flatpak) browser cannot read the host's
-// temporary directory; the owner then runs `agentd open` again or pastes the token.
+// browserCommand is the command that opens url in the default browser on goos. The URL carries a
+// one-time login code, so it never goes on a command line, where any local user could read it with
+// ps: on macOS osascript reads `open location` (the default http handler) from stdin; on Linux
+// xdg-open opens a private redirect file.
+func browserCommand(goos, url string) (*exec.Cmd, error) {
+	switch goos {
+	case "darwin":
+		if strings.ContainsAny(url, `"\`) || strings.ContainsFunc(url, unicode.IsControl) {
+			return nil, fmt.Errorf("the web app address cannot be passed to the browser") // never echo url: it holds the code
+		}
+		cmd := exec.CommandContext(context.Background(), "/usr/bin/osascript", "-")
+		cmd.Stdin = strings.NewReader(`open location "` + url + `"`)
+		return cmd, nil
+	case "linux":
+		path, err := redirectFile(url)
+		if err != nil {
+			return nil, err
+		}
+		return exec.CommandContext(context.Background(), "xdg-open", path), nil //nolint:gosec // G204: fixed opener, a file path as its one argument, no shell
+	}
+	return nil, fmt.Errorf("no browser opener on %s", goos)
+}
+
+// redirectFile writes an owner-only HTML file that redirects to url and returns its path. It is
+// used on Linux, to keep the one-time login code out of argv, where any local user could read it
+// with ps. Known limit: xdg-open opens it with the default app for HTML files, normally the
+// browser, and a sandboxed (snap/flatpak) browser cannot read the host's temporary directory; the
+// owner then runs `agentd open` again or pastes the token.
 func redirectFile(url string) (string, error) {
 	stale, _ := filepath.Glob(filepath.Join(os.TempDir(), "agentd-open-*")) // the pattern is fixed and valid
 	for _, old := range stale {
@@ -156,11 +169,28 @@ func redirectFile(url string) (string, error) {
 	return path, nil
 }
 
-// runOpener starts name with arg and waits up to wait for it to finish. An opener still running
-// after that is showing the browser in the foreground, so it is left running and counts as success.
-// It uses a context that is never cancelled, so Ctrl-C on agentd does not close the browser.
-func runOpener(name, arg string, wait time.Duration) error {
-	cmd := exec.CommandContext(context.Background(), name, arg) //nolint:gosec // G204: a fixed browser opener with a file path as its one argument, no shell
+// openerEnv is environ without agentd's own settings and the model API key, so the browser and
+// anything it starts never see a token. It is not an allowlist because xdg-open and browsers need
+// the desktop session's variables (DISPLAY, WAYLAND_DISPLAY, DBUS_SESSION_BUS_ADDRESS, XDG_*).
+func openerEnv(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		if strings.HasPrefix(kv, "AGENTD_") || strings.HasPrefix(kv, "ANTHROPIC_API_KEY=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// runOpener starts cmd and waits up to wait for it to finish. An opener still running after that
+// is the browser itself in the foreground (xdg-open can exec it), so it is left running and counts
+// as success; a failure after that point goes unreported. It runs in its own process group, so
+// Ctrl-C on agentd does not reach it, and without agentd's tokens in its environment.
+func runOpener(cmd *exec.Cmd, wait time.Duration) error {
+	cmd.Env = openerEnv(os.Environ())
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	name := filepath.Base(cmd.Path)
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", name, err)
 	}

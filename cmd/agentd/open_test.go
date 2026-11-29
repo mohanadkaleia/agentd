@@ -3,13 +3,16 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -62,7 +65,7 @@ func TestOpenLaunchesASignedInURL(t *testing.T) {
 	if want := "http://" + l.Listen + "/#login=" + openCode; opened != want {
 		t.Fatalf("opened %q, want %q", opened, want)
 	}
-	if !strings.Contains(out.String(), "Opened http://"+l.Listen) {
+	if !strings.Contains(out.String(), "Opened the sign-in page for http://"+l.Listen) || !strings.Contains(out.String(), "paste the API token") {
 		t.Fatalf("output: %q", out.String())
 	}
 	for _, secret := range []string{openToken, openCode} {
@@ -131,21 +134,64 @@ func TestOpenExplainsWhyItCannot(t *testing.T) {
 	})
 }
 
-func TestBrowserCommandPerOS(t *testing.T) {
-	cases := []struct {
-		goos string
-		want []string
-	}{
-		{"darwin", []string{"/usr/bin/open"}},
-		{"linux", []string{"xdg-open"}},
-		{"windows", nil},
-		{"plan9", nil},
-	}
-	for _, tc := range cases {
-		if got := browser(tc.goos); !slices.Equal(got, tc.want) {
-			t.Errorf("browser(%q) = %v, want %v", tc.goos, got, tc.want)
+func TestBrowserCommand(t *testing.T) {
+	url := "http://127.0.0.1:7777/#login=" + openCode
+	noCodeInArgs := func(t *testing.T, args []string) {
+		t.Helper()
+		for _, a := range args {
+			if strings.Contains(a, "login=") {
+				t.Errorf("argument %q carries the login code", a)
+			}
 		}
 	}
+	t.Run("darwin", func(t *testing.T) {
+		cmd, err := browserCommand("darwin", url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cmd.Path != "/usr/bin/osascript" || !slices.Equal(cmd.Args, []string{"/usr/bin/osascript", "-"}) {
+			t.Fatalf("command %s %v", cmd.Path, cmd.Args)
+		}
+		script, err := io.ReadAll(cmd.Stdin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `open location "` + url + `"`; string(script) != want {
+			t.Errorf("script %q, want %q", script, want)
+		}
+		noCodeInArgs(t, cmd.Args)
+	})
+	t.Run("darwin refuses a quote", func(t *testing.T) {
+		bad := url + `" & do shell script "id`
+		_, err := browserCommand("darwin", bad)
+		if err == nil || strings.Contains(err.Error(), bad) || strings.Contains(err.Error(), openCode) {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("linux", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("TMPDIR", tmp)
+		cmd, err := browserCommand("linux", url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cmd.Args) != 2 || cmd.Args[0] != "xdg-open" || !strings.HasPrefix(cmd.Args[1], tmp+string(filepath.Separator)) {
+			t.Fatalf("args %v", cmd.Args)
+		}
+		body, err := os.ReadFile(cmd.Args[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), url) {
+			t.Errorf("redirect file lacks the URL:\n%s", body)
+		}
+		noCodeInArgs(t, cmd.Args)
+	})
+	t.Run("windows", func(t *testing.T) {
+		if _, err := browserCommand("windows", url); err == nil {
+			t.Fatal("want an error")
+		}
+	})
 }
 
 func TestRedirectFileIsPrivate(t *testing.T) {
@@ -218,21 +264,68 @@ func TestRedirectFileRemovesStaleOnes(t *testing.T) {
 }
 
 func TestRunOpener(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("needs true, false and sleep")
-	}
-	if err := runOpener("true", "x", time.Second); err != nil {
+	if err := runOpener(exec.Command("true"), time.Second); err != nil {
 		t.Errorf("true: %v", err)
 	}
-	if err := runOpener("false", "x", time.Second); err == nil {
+	if err := runOpener(exec.Command("false"), time.Second); err == nil {
 		t.Error("false: want an error")
 	}
 	t.Cleanup(func() { time.Sleep(time.Second) }) // let the sleep child exit and be reaped
 	start := time.Now()
-	if err := runOpener("sleep", "1", 50*time.Millisecond); err != nil {
+	if err := runOpener(exec.Command("sleep", "1"), 50*time.Millisecond); err != nil {
 		t.Errorf("sleep: %v", err)
 	}
 	if d := time.Since(start); d > 500*time.Millisecond {
 		t.Errorf("runOpener waited %v for a long-running opener", d)
+	}
+}
+
+func TestRunOpenerHidesTokens(t *testing.T) {
+	token := strings.Repeat("a", 32)
+	t.Setenv("AGENTD_API_TOKEN", token)
+	t.Setenv("ANTHROPIC_API_KEY", "k")
+	var out bytes.Buffer
+	cmd := exec.Command("env")
+	cmd.Stdout = &out
+	if err := runOpener(cmd, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	env := out.String()
+	if strings.Contains(env, token) || strings.Contains(env, "ANTHROPIC_API_KEY=") {
+		t.Errorf("the opener sees a token:\n%s", env)
+	}
+	if !strings.Contains(env, "PATH=") {
+		t.Errorf("the opener lost PATH:\n%s", env)
+	}
+}
+
+func TestOpenerEnv(t *testing.T) {
+	cases := []struct {
+		in   []string
+		want []string
+	}{
+		{nil, []string{}},
+		{
+			[]string{"PATH=/bin", "AGENTD_API_TOKEN=x", "AGENTD_DB=y", "ANTHROPIC_API_KEY=k", "DISPLAY=:0", "XAGENTD=z"},
+			[]string{"PATH=/bin", "DISPLAY=:0", "XAGENTD=z"},
+		},
+	}
+	for _, tc := range cases {
+		if got := openerEnv(tc.in); !slices.Equal(got, tc.want) {
+			t.Errorf("openerEnv(%v) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestRunOpenerOwnProcessGroup(t *testing.T) {
+	var out bytes.Buffer
+	cmd := exec.Command("sh", "-c", "ps -o pgid= -p $$")
+	cmd.Stdout = &out
+	if err := runOpener(cmd, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.TrimSpace(out.String())
+	if got == "" || got == strconv.Itoa(syscall.Getpgrp()) {
+		t.Fatalf("opener process group %q, agentd's is %d", got, syscall.Getpgrp())
 	}
 }
