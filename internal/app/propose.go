@@ -542,7 +542,9 @@ func (a *App) modelToday(p policy.Policy, tiers ...string) string {
 	line := "Model today: " + res.Model + where(res.Model)
 	models := []string{res.Model}
 	for _, tier := range tiers {
-		// A tier that resolves to no model is refused when its task starts; the card names what would run.
+		// A tier the policy forbids, or that a preference outranks, resolves to another
+		// model, and the card names the model that would run; one that resolves to none
+		// at all is refused when its task starts.
 		r, err := a.Runner.Preview(ctx, p, tier)
 		if tier == "" || err != nil || slices.Contains(models, r.Model) {
 			continue
@@ -576,12 +578,13 @@ func (a *App) modelOf(id string, tiers ...string) string {
 // tierSchema is the schema of a tier a drafted schedule or route may ask for.
 const tierSchema = `{"type":"string","enum":["fast","default","strong"]}`
 
-// onTier names the tier a drafted schedule or route asks for, on its card line.
+// onTier names the tier a drafted schedule or route asks for, on its card line. It is a
+// request: the Model today line names the model it resolves to.
 func onTier(tier string) string {
 	if tier == "" {
 		return ""
 	}
-	return ", on the " + tier + " tier"
+	return " (asks for the " + tier + " tier)"
 }
 
 func (a *App) nameOf(id string) string {

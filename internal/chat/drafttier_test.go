@@ -73,7 +73,7 @@ func TestDraftedScheduleKeepsItsTier(t *testing.T) {
 			}
 			text := h.draftCard("propose_schedule", map[string]any{"assignment_id": refund, "schedule": schedule})
 			first, _, _ := strings.Cut(text, "\n")
-			if named := strings.Contains(first, strongTier) && strings.Contains(text, "on the strong tier"); named != (tier != "") {
+			if named := strings.Contains(first, strongTier) && strings.Contains(text, "(asks for the strong tier)"); named != (tier != "") {
 				t.Fatalf("card text:\n%s\nwant the strong tier and its model named: %v", text, tier != "")
 			}
 			h.approve("1")
@@ -102,7 +102,7 @@ func TestDraftedRouteKeepsItsTier(t *testing.T) {
 			}
 			text := h.draftCard("propose_route", map[string]any{"assignment_id": refund, "route": route})
 			first, _, _ := strings.Cut(text, "\n")
-			if named := strings.Contains(first, strongTier) && strings.Contains(text, "on the strong tier"); named != (tier != "") {
+			if named := strings.Contains(first, strongTier) && strings.Contains(text, "(asks for the strong tier)"); named != (tier != "") {
 				t.Fatalf("card text:\n%s\nwant the strong tier and its model named: %v", text, tier != "")
 			}
 			h.approve("1")
