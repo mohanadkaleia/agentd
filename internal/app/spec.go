@@ -70,6 +70,9 @@ func (s Spec) validate() error {
 	if s.Name == "" || s.Objective == "" {
 		return fmt.Errorf("%w: name and objective are required", assignments.ErrInvalid)
 	}
+	if err := s.oneLineFields(); err != nil {
+		return fmt.Errorf("%w: %w", assignments.ErrInvalid, err)
+	}
 	for _, r := range s.Routes {
 		if r.Source == "" || r.Kind == "" || r.Title == "" || r.Objective == "" {
 			return fmt.Errorf("%w: every route needs source, kind, title and objective", assignments.ErrInvalid)
@@ -89,6 +92,48 @@ func (s Spec) validate() error {
 	for _, o := range s.Obligations {
 		if !policy.ValidTier(o.Tier) {
 			return fmt.Errorf("%w: obligation tier %q is not one of fast, default, strong", assignments.ErrInvalid, o.Tier)
+		}
+	}
+	return nil
+}
+
+// oneLineFields refuses a field that is one line by nature but could add or reorder a line
+// where it is shown. Names, ids, sources and kinds are printed unquoted, as identifiers, so
+// they must also be bare; an objective may hold line breaks and is always shown quoted.
+func (s Spec) oneLineFields() error {
+	type field struct {
+		name, value string
+		ident       bool
+	}
+	fields := []field{{"name", s.Name, true}}
+	for i, r := range s.Routes {
+		n := fmt.Sprintf("route %d", i+1)
+		fields = append(fields, field{n + " source", r.Source, true}, field{n + " kind", r.Kind, true},
+			field{n + " coalesce_field", r.CoalesceField, true}, field{n + " title", r.Title, false})
+	}
+	for i, sc := range s.Schedules {
+		fields = append(fields, field{fmt.Sprintf("schedule %d title", i+1), sc.Title, false})
+	}
+	for i, c := range s.Completion.Criteria {
+		n := fmt.Sprintf("completion criterion %d", i+1)
+		fields = append(fields, field{n + " id", c.ID, true}, field{n + " description", c.Description, false})
+		if c.Event != nil {
+			fields = append(fields, field{n + " event source", c.Event.Source, true}, field{n + " event kind", c.Event.Kind, true})
+		}
+	}
+	for i, o := range s.Obligations {
+		n := fmt.Sprintf("obligation %d", i+1)
+		fields = append(fields, field{n + " description", o.Description, false})
+		if o.Evidence.Event != nil {
+			fields = append(fields, field{n + " event source", o.Evidence.Event.Source, true}, field{n + " event kind", o.Evidence.Event.Kind, true})
+		}
+	}
+	for _, f := range fields {
+		if f.ident && !bare(f.value) {
+			return fmt.Errorf("%s %s", f.name, notBare)
+		}
+		if err := oneLine(f.name, f.value); err != nil {
+			return err
 		}
 	}
 	return nil

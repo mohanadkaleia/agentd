@@ -155,8 +155,9 @@ email or a web page and expect it to be treated as data.
   the job keeps its data here or is not local-only, in which case cloud conversations can read its
   tasks and it may move to a cloud model; the line is worked out when the card is made); a card drafted in such a conversation also says "Drafted in a
   conversation that stays on local models; its text may quote local-only work." agentd writes
-  these lines first on the card, above the draft's own text; a line like them further down was
-  written by the model. Read them before you
+  every line of its own first on the card; text the model wrote (an objective, a title, an
+  instruction) comes after them, inside quotes, so a line break in it shows as `\n` and cannot
+  start a line of its own. A line like agentd's that starts with a quote was written by the model. Read them before you
   approve: approving sends the draft's text to the model that line names, and a new job's name is
   shown everywhere. Your own words are yours to send: `/tell`, or asking the chat to pass on your
   message, delivers them word for word to the job you name, also when that job runs on a cloud

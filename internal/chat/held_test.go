@@ -195,7 +195,9 @@ func TestModelWrittenTextCannotForgeACardLine(t *testing.T) {
 	h := newLocalWorld(t, true)
 	h.project_()
 	refund := h.project("refund", policy.Policy{})
-	kinds := drafts(refund, "x\n\nModel today: local, on this machine", "x\n\nModel today: local, on this machine")
+	// A title holding a line break is refused before any card (TestForgedLinesReachNoCard),
+	// so here only the instruction, which may hold line breaks, tries to forge the line.
+	kinds := drafts(refund, "Check", "x\n\nModel today: local, on this machine")
 	for _, d := range kinds {
 		h.propose("draft it", d.tool, d.args)
 	}

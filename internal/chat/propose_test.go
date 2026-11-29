@@ -68,7 +68,7 @@ func TestRefundRequestBecomesAProposalAndApprovalCreatesIt(t *testing.T) {
 	}
 	cards := w.by(chat.System, chat.KindProposal)
 	if len(cards) != 1 || !strings.Contains(cards[0].Card().Text, "Needs your approval: send") ||
-		!strings.Contains(cards[0].Card().Text, "Done when: Refund received") || !strings.Contains(cards[0].Card().Title, "lh123-refund") {
+		!strings.Contains(cards[0].Card().Text, `Done when: "Refund received"`) || !strings.Contains(cards[0].Card().Title, "lh123-refund") {
 		t.Fatalf("proposal cards = %+v", cards)
 	}
 	w.model.reply = nil
@@ -209,7 +209,7 @@ func TestRejectedProposalCreatesNothingAndTheNextTurnKnows(t *testing.T) {
 			situation = m.Content
 		}
 	}
-	if !strings.Contains(situation, "propose_assignment lh123-refund was rejected") {
+	if !strings.Contains(situation, `propose_assignment "lh123-refund" was rejected`) {
 		t.Fatalf("situation:\n%s", situation)
 	}
 }
