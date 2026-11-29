@@ -923,12 +923,29 @@ func policyChanges(before, after policy.Policy) []string {
 		case !has:
 			lines = append(lines, fmt.Sprintf("%s- %s (removed)", unmarked, n))
 		case b.Mode != a.Mode || !slices.Equal(b.Resources, a.Resources) || b.Otherwise != a.Otherwise:
-			wider := rank[a.Mode] > rank[b.Mode] || rank[a.Otherwise] > rank[b.Otherwise] ||
-				(len(b.Resources) > 0 && len(a.Resources) == 0) || slices.ContainsFunc(a.Resources, func(r string) bool { return !slices.Contains(b.Resources, r) })
+			// Every resource either list names, and one stand-in for any other resource
+			// ("\x00", which a resource cannot be: bare refuses it).
+			wider := slices.ContainsFunc(append(slices.Concat(b.Resources, a.Resources), "\x00"), func(r string) bool {
+				return rank[effective(a, r)] > rank[effective(b, r)]
+			})
 			lines = append(lines, fmt.Sprintf("%s~ %s: %s%s -> %s%s", mark(wider), n, b.Mode, resources(b), a.Mode, resources(a)))
 		}
 	}
 	return lines
+}
+
+// effective is the mode a rule gives a resource, as policy.Evaluate decides it: the rule's
+// mode when it names no resources or names this one, otherwise its otherwise mode; no mode
+// is deny.
+func effective(r policy.Rule, resource string) policy.Mode {
+	mode := r.Mode
+	if len(r.Resources) > 0 && !slices.Contains(r.Resources, resource) {
+		mode = r.Otherwise
+	}
+	if mode == "" {
+		return policy.Deny
+	}
+	return mode
 }
 
 func sortedKeys[V any](maps ...map[string]V) []string {
@@ -948,7 +965,7 @@ func period(d time.Duration) string {
 	if d == 0 {
 		return "none"
 	}
-	return d.String()
+	return shortDuration(d)
 }
 
 func orNone(s string) string {
@@ -959,7 +976,7 @@ func orNone(s string) string {
 }
 
 func rate(r policy.RateLimit) string {
-	return fmt.Sprintf("%d per %s", r.Max, r.Per.Duration)
+	return fmt.Sprintf("%d per %s", r.Max, shortDuration(r.Per.Duration))
 }
 
 // policyChangedSince reads an assignment's name and whether its policy was set after an

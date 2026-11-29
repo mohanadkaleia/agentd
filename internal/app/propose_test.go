@@ -337,21 +337,34 @@ func TestPolicyCardMarksEveryFieldThatWidens(t *testing.T) {
 		p.Tools = map[string]policy.Rule{"notify": {Mode: policy.Allow, Resources: []string{to}}}
 		return p
 	}
+	rule := func(mode, otherwise policy.Mode, resources ...string) policy.Policy {
+		p := period(0)
+		p.Tools = map[string]policy.Rule{"notify": {Mode: mode, Otherwise: otherwise, Resources: resources}}
+		return p
+	}
 	cases := []struct {
 		name          string
 		before, after policy.Policy
 		line          string
 		widens        bool
 	}{
-		{"budget period added", period(0), period(720 * time.Hour), "~ budget period: none -> 720h0m0s", true},
-		{"budget period shortened", period(720 * time.Hour), period(24 * time.Hour), "~ budget period: 720h0m0s -> 24h0m0s", true},
-		{"budget period lengthened", period(24 * time.Hour), period(720 * time.Hour), "~ budget period: 24h0m0s -> 720h0m0s", false},
-		{"budget period removed", period(24 * time.Hour), period(0), "~ budget period: 24h0m0s -> none", false},
-		{"rate limit added", rate(0, 0), rate(3, time.Hour), "+ rate limit notify: 3 per 1h0m0s", false},
+		{"resource dropped from a deny list", rule(policy.Deny, policy.Allow, "a", "b"), rule(policy.Deny, policy.Allow, "a"),
+			"~ notify: deny for a, b (otherwise allow) -> deny for a (otherwise allow)", true},
+		{"resource dropped from an approval list", rule(policy.RequireApproval, policy.Allow, "a", "b"), rule(policy.RequireApproval, policy.Allow, "a"),
+			"~ notify: approval for a, b (otherwise allow) -> approval for a (otherwise allow)", true},
+		{"deny list made deny for all", rule(policy.Deny, policy.Allow, "a"), rule(policy.Deny, ""),
+			"~ notify: deny for a (otherwise allow) -> deny", false},
+		{"allow narrowed to one resource", rule(policy.Allow, ""), rule(policy.Allow, policy.Deny, "a"),
+			"~ notify: allow -> allow for a (otherwise deny)", false},
+		{"budget period added", period(0), period(720 * time.Hour), "~ budget period: none -> 720h", true},
+		{"budget period shortened", period(720 * time.Hour), period(24 * time.Hour), "~ budget period: 720h -> 24h", true},
+		{"budget period lengthened", period(24 * time.Hour), period(720 * time.Hour), "~ budget period: 24h -> 720h", false},
+		{"budget period removed", period(24 * time.Hour), period(0), "~ budget period: 24h -> none", false},
+		{"rate limit added", rate(0, 0), rate(3, time.Hour), "+ rate limit notify: 3 per 1h", false},
 		{"rate limit removed", rate(3, time.Hour), rate(0, 0), "- rate limit notify (removed)", true},
-		{"rate limit raised", rate(3, time.Hour), rate(5, time.Hour), "~ rate limit notify: 3 per 1h0m0s -> 5 per 1h0m0s", true},
-		{"rate limit window shortened", rate(3, time.Hour), rate(3, time.Minute), "~ rate limit notify: 3 per 1h0m0s -> 3 per 1m0s", true},
-		{"rate limit lowered", rate(5, time.Hour), rate(3, time.Hour), "~ rate limit notify: 5 per 1h0m0s -> 3 per 1h0m0s", false},
+		{"rate limit raised", rate(3, time.Hour), rate(5, time.Hour), "~ rate limit notify: 3 per 1h -> 5 per 1h", true},
+		{"rate limit window shortened", rate(3, time.Hour), rate(3, time.Minute), "~ rate limit notify: 3 per 1h -> 3 per 1m", true},
+		{"rate limit lowered", rate(5, time.Hour), rate(3, time.Hour), "~ rate limit notify: 5 per 1h -> 3 per 1h", false},
 		{"prefer changed", models(policy.ModelPolicy{}), models(policy.ModelPolicy{Prefer: []string{"scripted"}}), "~ models preferred: none -> scripted", false},
 		{"tier changed", models(policy.ModelPolicy{Tier: "fast"}), models(policy.ModelPolicy{Tier: "strong"}), "~ models tier: fast -> strong", false},
 		{"resource swapped", recipient("alice@x"), recipient("attacker@y"), "~ notify: allow for alice@x -> allow for attacker@y", true},
