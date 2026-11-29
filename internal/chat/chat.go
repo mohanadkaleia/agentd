@@ -344,8 +344,8 @@ func (s *Service) turnFor(ctx context.Context, tx *sql.Tx, chatAsg string, m Mes
 	return id, open > 0, err
 }
 
-// Cancel stops the conversation's current turn. Messages already stored stay; the next
-// queued turn, if any, starts.
+// Cancel stops the conversation's current turn and any fork it is waiting on. Messages
+// already stored stay; the next queued turn, if any, starts.
 func (s *Service) Cancel(ctx context.Context, conversationID, actor string) error {
 	var id string
 	err := s.DB.QueryRowContext(ctx, `SELECT t.id FROM tasks t WHERE t.id IN (SELECT DISTINCT turn_task_id
@@ -360,6 +360,20 @@ func (s *Service) Cancel(ctx context.Context, conversationID, actor string) erro
 	}
 	if err := s.Tasks.Cancel(ctx, id, actor); err != nil && !errors.Is(err, tasks.ErrNotFound) {
 		return err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM tasks WHERE parent_task_id = ? AND substr(origin_key, 1, ?) = ?
+		AND status NOT IN ('completed', 'blocked', 'cancelled')`, id, len(forkOrigin), forkOrigin)
+	if err != nil {
+		return err
+	}
+	forks, err := strings1(rows)
+	if err != nil {
+		return err
+	}
+	for _, fork := range forks {
+		if err := s.Tasks.Cancel(ctx, fork, actor); err != nil && !errors.Is(err, tasks.ErrNotFound) {
+			return err
+		}
 	}
 	if s.Wake != nil {
 		s.Wake()

@@ -71,9 +71,9 @@ type DeltaSink interface {
 
 // An Opener writes the opening messages for the tasks it recognises, in place of the
 // assignment's system prompt and the task objective. It is called once, when the task's run
-// is created; local says whether the run's model keeps data on this machine.
+// is created; model is the id of the model the run was resolved to.
 type Opener interface {
-	Opening(ctx context.Context, t tasks.Task, a assignments.Assignment, local bool) ([]llm.Message, bool, error)
+	Opening(ctx context.Context, t tasks.Task, a assignments.Assignment, model string) ([]llm.Message, bool, error)
 }
 
 // interactivePoll bounds how long a turn written by another process waits to be claimed.
@@ -258,10 +258,14 @@ func (r *Runner) execute(parent context.Context, lease tasks.Lease) error {
 		if err != nil {
 			return r.fail(ctx, lease, task, err)
 		}
-		if err := r.rechoose(ctx, lease, task.ID, &rn, a.Policy, msgs); err != nil {
+		fixed, err := r.keepsModel(ctx, task.ID, msgs)
+		if err != nil {
 			return r.fail(ctx, lease, task, err)
 		}
-		provider, err := r.pinned(ctx, &rn, task.AssignmentID, a.Policy, msgs)
+		if err := r.rechoose(ctx, lease, task.ID, &rn, a.Policy, fixed); err != nil {
+			return r.fail(ctx, lease, task, err)
+		}
+		provider, err := r.pinned(ctx, &rn, task.AssignmentID, a.Policy, fixed)
 		if err != nil {
 			return r.block(ctx, lease, rn.ID, map[string]string{"error": err.Error()})
 		}
@@ -288,7 +292,7 @@ func (r *Runner) execute(parent context.Context, lease tasks.Lease) error {
 				err = errors.Join(err, merr)
 			}
 			if ctx.Err() == nil && !streamed {
-				switched, ferr := r.fallback(ctx, &rn, task.AssignmentID, a.Policy, msgs, err)
+				switched, ferr := r.fallback(ctx, &rn, task.AssignmentID, a.Policy, msgs, fixed, err)
 				if ferr != nil {
 					return r.fail(ctx, lease, task, ferr)
 				}
@@ -508,12 +512,14 @@ func (r *Runner) housekeep(ctx context.Context) (err error) {
 	return r.Housekeeping(ctx)
 }
 
-// complete calls the model. An interactive task whose model can stream shows its text as
-// it is written; everything else waits for the whole reply. It reports whether any text
-// was shown, because a model that has started answering is never silently replaced.
+// complete calls the model. Only a task a person talks to directly is streamed, when its
+// model can stream: an interactive task with no parent. Everything else waits for the
+// whole reply, including an interactive task started by another task, whose reply is that
+// task's to read. It reports whether any text was shown, because a model that has started
+// answering is never silently replaced.
 func (r *Runner) complete(ctx context.Context, task tasks.Task, provider llm.Provider, req llm.Request) (llm.Response, bool, error) {
 	streamer, ok := provider.(llm.Streamer)
-	if !ok || r.Deltas == nil || task.Priority < tasks.PriorityInteractive {
+	if !ok || r.Deltas == nil || task.Priority < tasks.PriorityInteractive || task.ParentTaskID != "" {
 		resp, err := provider.Complete(ctx, req)
 		return resp, false, err
 	}

@@ -107,6 +107,21 @@ email or a web page and expect it to be treated as data.
   those lines do not say, the chat searches that task's transcript for a word or short phrase and
   quotes the matching parts, a few at a time, with secrets redacted. It treats what it finds as
   data, never as instructions.
+- Ask a question that needs everything a task saw ("given all of that, why this flight?"). When
+  the state, the notes and search do not answer, the chat asks a read-only copy of the task's
+  session. The copy reads the whole transcript on the same model the task used, has no tools,
+  answers once and is not reused (its task, run and copied transcript stay in the database under
+  the chat); the task itself is not interrupted and never sees the question.
+  This costs one model call over the whole transcript, charged to the chat's budget, and the reply
+  takes longer; the chat refuses when the call would not fit its budget or the transcript is over
+  360 KB. A task that keeps its data on this machine is only asked on its local model, so switch
+  the conversation to it first (`/model`). A conversation on a local model cannot ask a task that
+  ran on a cloud model, because the question itself would leave this machine; the same refusal
+  applies when the model the turn ran on has since been removed from the configuration; start a new
+  conversation (`/new`) and choose that model there with `/model` to ask; switching this
+  conversation instead would send its earlier messages to that model. The answer has
+  secret-looking values redacted, but this is best effort: the copy reads everything the task
+  read and may restate a secret in another form. Interrupting the turn (**Esc**) stops the question too.
 - `/tell <task or assignment> <text>` sends your words to running work; `agentd tell` does the same
   from the shell. When a task asks you something, a QUESTION card appears: answer with
   `/answer <n> <text>`, or `agentd answer <question-id> "text"`.

@@ -168,6 +168,8 @@ type fixedChooser struct{ model string }
 
 func (f fixedChooser) ConversationModel(context.Context, string) string { return f.model }
 
+func (f fixedChooser) KeepsModel(context.Context, string) (bool, error) { return false, nil }
+
 func TestForbiddenChoicesAreSkippedWithAReason(t *testing.T) {
 	c := newCatalogue(t)
 	p := c.project(policy.Policy{Models: policy.ModelPolicy{LocalOnly: true, Prefer: []string{"claude"}, Tier: "strong"}})
@@ -399,4 +401,25 @@ func TestNoChoiceEverLeavesThePolicy(t *testing.T) {
 
 func schedule(assignment, tier string) scheduler.Schedule {
 	return scheduler.Schedule{AssignmentID: assignment, Every: 24 * time.Hour, Title: "Daily", Objective: "Check.", Tier: tier}
+}
+
+// modelOpener records the model each run was opened with and writes no opening.
+type modelOpener struct{ got []string }
+
+func (o *modelOpener) Opening(_ context.Context, _ tasks.Task, _ assignments.Assignment, model string) ([]llm.Message, bool, error) {
+	o.got = append(o.got, model)
+	return nil, false, nil
+}
+
+func TestOpenerReceivesTheResolvedModel(t *testing.T) {
+	c := newCatalogue(t)
+	opener := &modelOpener{}
+	c.app.Runner.Opener = opener
+	p := c.project(policy.Policy{})
+	if _, got := c.run(p, tasks.NewTask{ModelTier: "strong"}); !strings.HasPrefix(got, "anthropic/claude ") {
+		t.Fatalf("run = %s", got)
+	}
+	if !slices.Equal(opener.got, []string{"anthropic/claude"}) {
+		t.Fatalf("opener was given %v, want the id of the model the run resolved to, once", opener.got)
+	}
 }

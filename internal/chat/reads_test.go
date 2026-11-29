@@ -531,7 +531,7 @@ func TestSearchFindsTextInAToolResultAndAnAgentMessage(t *testing.T) {
 		})
 	}
 	raw := w.ask("both", call("get_task", map[string]string{"id": task, "search": "refund", "action_id": "act"}))[0]
-	if !strings.Contains(raw, "pass action_id or search, not both") {
+	if !strings.Contains(raw, "pass at most one of action_id, search and ask") {
 		t.Fatalf("action_id with search = %s, want an error", raw)
 	}
 }

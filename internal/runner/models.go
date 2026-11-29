@@ -20,10 +20,14 @@ type Candidate struct {
 	Local    bool
 }
 
-// A ModelChooser holds owner choices of model kept outside the task: the conversation a
-// turn belongs to.
+// A ModelChooser holds choices of model kept outside the task: the owner's choice for the
+// conversation a turn belongs to, and the model of the run that a read-only copy of a
+// task's session (a fork) copies.
 type ModelChooser interface {
 	ConversationModel(ctx context.Context, taskID string) string
+	// KeepsModel reports whether the task's run must stay on the model it opened on,
+	// whatever its transcript holds. Such a run is blocked, never moved to another model.
+	KeepsModel(ctx context.Context, taskID string) (bool, error)
 }
 
 var errNoModel = errors.New("no configured model is allowed by this assignment's model policy")
@@ -38,18 +42,32 @@ func (r *Runner) candidates(p policy.Policy) []Candidate {
 	return out
 }
 
-// IsLocal reports whether a configured model keeps data on this machine.
+// IsLocal reports whether a configured model keeps data on this machine. A model that is
+// not configured now is not local: it answers whether a model may be shown local-only data.
 func (r *Runner) IsLocal(id string) bool {
 	return r.local(id)
 }
 
 func (r *Runner) local(id string) bool {
+	c, ok := r.configured(id)
+	return ok && c.Local
+}
+
+// MayBeLocal reports whether text a model wrote may hold local-only data: true for a local
+// model and for a model that is not configured now, which may have been one. It answers
+// whether what a model wrote may leave this machine, where IsLocal's answer would be unsafe.
+func (r *Runner) MayBeLocal(id string) bool {
+	c, ok := r.configured(id)
+	return !ok || c.Local
+}
+
+func (r *Runner) configured(id string) (Candidate, bool) {
 	for _, c := range r.Catalogue() {
 		if c.ID == id {
-			return c.Local
+			return c, true
 		}
 	}
-	return false
+	return Candidate{}, false
 }
 
 // Catalogue is every configured model, the default first.
@@ -160,7 +178,19 @@ func (r *Runner) resolveModel(ctx context.Context, t tasks.Task, p policy.Policy
 // nextTier is the tier a failed run escalates to.
 var nextTier = map[string]string{"fast": "default", "default": "strong", "strong": "strong"}
 
-func (r *Runner) pinned(ctx context.Context, rn *run, assignmentID string, p policy.Policy, msgs []llm.Message) (llm.Provider, error) {
+// keepsModel reports whether a run may only continue on its own model: its transcript
+// holds its provider's private data, or the chooser says the task keeps its model.
+func (r *Runner) keepsModel(ctx context.Context, taskID string, msgs []llm.Message) (bool, error) {
+	if carriesNative(msgs) {
+		return true, nil
+	}
+	if r.Chooser == nil {
+		return false, nil
+	}
+	return r.Chooser.KeepsModel(ctx, taskID)
+}
+
+func (r *Runner) pinned(ctx context.Context, rn *run, assignmentID string, p policy.Policy, fixed bool) (llm.Provider, error) {
 	cands := r.candidates(p)
 	for _, c := range cands {
 		if c.ID == rn.Model {
@@ -170,8 +200,8 @@ func (r *Runner) pinned(ctx context.Context, rn *run, assignmentID string, p pol
 	if len(cands) == 0 {
 		return nil, errNoModel
 	}
-	if carriesNative(msgs) {
-		return nil, fmt.Errorf("this run is pinned to model %q, which is no longer configured or allowed, and its conversation holds that provider's private data", rn.Model)
+	if fixed {
+		return nil, fmt.Errorf("this run is pinned to model %q, which is no longer configured or allowed, and its conversation cannot be replayed on another model", rn.Model)
 	}
 	if err := r.repin(ctx, rn, assignmentID, cands[0].ID, "pinned model no longer configured or allowed"); err != nil {
 		return nil, err
@@ -179,7 +209,10 @@ func (r *Runner) pinned(ctx context.Context, rn *run, assignmentID string, p pol
 	return cands[0].Provider, nil
 }
 
-func (r *Runner) fallback(ctx context.Context, rn *run, assignmentID string, p policy.Policy, msgs []llm.Message, cause error) (bool, error) {
+func (r *Runner) fallback(ctx context.Context, rn *run, assignmentID string, p policy.Policy, msgs []llm.Message, fixed bool, cause error) (bool, error) {
+	if fixed {
+		return false, nil
+	}
 	for _, m := range msgs {
 		if m.Role == llm.RoleAssistant {
 			return false, nil
@@ -225,9 +258,9 @@ func carriesNative(msgs []llm.Message) bool {
 }
 
 // rechoose applies, at a step boundary, a choice of model made since the run's model was
-// resolved (an owner's override or an escalation). A transcript holding provider-private
-// data stays on its model; the change then takes effect on the task's next run.
-func (r *Runner) rechoose(ctx context.Context, lease tasks.Lease, taskID string, rn *run, p policy.Policy, msgs []llm.Message) error {
+// resolved (an owner's override or an escalation). A run that keeps its model (fixed)
+// stays on it; the change then takes effect on the task's next run.
+func (r *Runner) rechoose(ctx context.Context, lease tasks.Lease, taskID string, rn *run, p policy.Policy, fixed bool) error {
 	t, err := r.Tasks.Get(ctx, taskID)
 	if err != nil {
 		return err
@@ -236,7 +269,7 @@ func (r *Runner) rechoose(ctx context.Context, lease tasks.Lease, taskID string,
 	if err != nil || choice.Model == rn.Requested {
 		return nil
 	}
-	if carriesNative(msgs) && choice.Model != rn.Model {
+	if fixed && choice.Model != rn.Model {
 		return nil
 	}
 	now := r.Now()
@@ -299,7 +332,8 @@ func (r *Runner) escalate(ctx context.Context, taskID string, p policy.Policy) e
 // SetTaskModel records the owner's choice of model for a task (an id, alias, tier, or
 // "auto" to clear it). The choice is checked against the configured models and the
 // assignment's model limits now; the message says when it takes effect and warns when the
-// task's content would leave this machine.
+// task's content would leave this machine. A task that keeps the model its run opened on
+// is told the choice does not move it.
 func (r *Runner) SetTaskModel(ctx context.Context, taskID, value, by string) (string, error) {
 	choice, err := r.Choice(value)
 	if err != nil {
@@ -327,6 +361,11 @@ func (r *Runner) SetTaskModel(ctx context.Context, taskID, value, by string) (st
 			warning = fmt.Sprintf(" This sends the task's content to %s instead of keeping it on this machine.", provider(c.ID))
 		}
 	}
+	msgs, _ := r.Transcript(ctx, taskID)
+	fixed, err := r.keepsModel(ctx, taskID, msgs)
+	if err != nil {
+		return "", err
+	}
 	now := r.Now()
 	tx, err := r.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -345,10 +384,12 @@ func (r *Runner) SetTaskModel(ctx context.Context, taskID, value, by string) (st
 	if choice == "" {
 		return "The task's model is automatic again." + warning, nil
 	}
-	msgs, _ := r.Transcript(ctx, taskID)
 	when := "It applies from the task's next step."
-	if carriesNative(msgs) {
+	switch {
+	case carriesNative(msgs):
 		when = "The task's current run holds provider-private data, so it finishes on its model; the choice applies from its next run."
+	case fixed:
+		return fmt.Sprintf("The choice is recorded, but task %s keeps the model its run opened on and is never moved to another, so the choice does not move it.", taskID), nil
 	}
 	return fmt.Sprintf("Task %s will use %s. %s%s", taskID, choice, when, warning), nil
 }

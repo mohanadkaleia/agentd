@@ -191,7 +191,7 @@ Each layer removes work before the next, more expensive one:
 25. Only the owner decides an approval, through code: a button, the CLI, the API, a slash command, or a direct reply to an approval card that is exactly `approve`, `yes`, `reject` or `no`. No tool approves, and only the owner's own messages are parsed for commands, never text from a model, a tool or an email. A decision from a card is refused unless the approval is still pending and its argument hash still matches the card.
 26. Chat grants nothing by itself. The chat can draft a new assignment, a policy, a schedule, a route, a task or a resume, but each draft is an action whose decision is fixed in code to the owner's approval: a policy that allows a propose tool is refused when it is set, and ignored at dispatch. A draft takes effect only through the same code `agentd create` and `agentd policy` use, in one transaction that records which action applied it, so a crash is reconciled without guessing. Lifting the emergency stop, revoking, cancelling, completing, confirming a criterion, resolving an outcome and accepting an MCP tool have no tool at all. Only pausing, which narrows what runs, takes effect without approval.
 27. Text reaches a task as an instruction only as the owner's own words, copied by code: a note (`agentd tell`, `/tell`, the API, or the chat's `forward_owner_message`, which chooses only the target) or an answer to the task's own question. A note is appended to the run at a step boundary, after pending tool results, in a transaction fenced on the lease, exactly once; a task cannot complete while a note is unread. A note changes no tool, permission or budget.
-29. A model choice narrows within policy and never widens it. A run's model comes from the owner's choice for the task, then for the conversation, then the assignment's preference, then the task's tier, then the default, and every candidate passes the assignment's `models` limits first; only the owner (by command, CLI, API or web) or the assignment file can make a choice, escalation after a failed run moves one tier up within the same limits, and no tool writes a choice. The choice is recorded with the run, and a change applies at a step boundary only when the transcript holds no provider-private data.
+29. A model choice narrows within policy and never widens it. A run's model comes from the owner's choice for the task, then for the conversation, then the assignment's preference, then the task's tier, then the default, and every candidate passes the assignment's `models` limits first; only the owner (by command, CLI, API or web) or the assignment file can make a choice, escalation after a failed run moves one tier up within the same limits, and no tool writes a choice. The choice is recorded with the run, and a change applies at a step boundary only when the transcript holds no provider-private data. A fork's model is the one exception to who chooses: code sets it to the model of the run the fork copies, still inside the chat's `models` limits, and a fork that cannot get that model is refused.
 
 ## Example: Portfolio Intelligence is configuration
 
@@ -360,11 +360,46 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   follow a secret-looking word or `Bearer` in a note, a passage or the last agent message; after an
   `Authorization` or `Cookie` header the rest of the line is redacted. Results are paged at about
   12 KB, every result carries the time it was read, and a turn may make at most 20 read calls.
+  When a question needs the task's whole context at once ("given everything you saw, why this
+  flight?"), `get_task` with `ask` starts a **fork**: a read-only copy of the task's session that
+  answers one question and is then not reused; its task, run and copied transcript stay in the
+  database under the chat. A fork is a child task of the chat, created by that
+  tool call, whose opening messages are the stored messages of the task's latest run up to its
+  last finished step (an agent message whose tool calls are not all answered is left out), then
+  the question, framed by code; the framing tells the fork never to repeat a credential. It has an empty tool allowlist, so it is offered no tool and the
+  gateway denies any call it makes (invariant 7); it cannot ask the owner, notify, delegate or
+  save state. It only reads the task's run and messages: the working run, its checkpoints and
+  its lease are never written, and the task never sees the question. The fork has its own lease,
+  run and audit trail, and its model calls are reserved and recorded against the chat's budget,
+  not the task's assignment; before it is created the tool estimates the call and refuses, naming
+  the amounts, if it would use up the chat's budget. The copy is replayed unchanged, with what
+  the provider keeps for itself, so a fork runs only on the model of the run it copies
+  (invariant 29): if that model is no longer configured or the chat's `models` policy forbids
+  it, the fork is refused, never moved to another model, when its run opens and at every later
+  step (after a pause, a policy change or a restart): the engine asks at each model step whether
+  the task keeps its model, and a fork's run is then blocked instead of repinned, re-chosen or
+  sent to a fallback. A local-only task is therefore forked only on its local model: the
+  question is refused before a fork exists when the task's assignment is local-only and the
+  model of its run is not local, and again when the fork's run opens. A turn on a cloud model
+  gets the withheld note and no fork. The question is text written by the turn's model, so a
+  turn on a local model, or on a model that is no longer configured (it may have been local),
+  never asks a fork on a cloud model, whether or not it has read local-only work: the call is refused before a fork exists, and again when the fork's run
+  opens, against the model of the turn's run at that moment. To ask, the owner starts a new
+  conversation and chooses that model there; local-only details are withheld from it. Switching
+  the same conversation would carry its earlier messages to that model.
+  The turn waits for the fork holding no lease, as a task waits for `ask_owner`, and the fork's
+  end wakes it; the fork is an interactive task, so the worker that runs turns runs it too and
+  the reply does not wait behind background work. One call makes at most one fork across crashes, a turn at most two, and stopping
+  the turn stops its fork. The answer comes back only as that call's tool result: passed through
+  the same pattern redaction as other reads, which is best effort here (see Known limits), cut at about 12 KB, labelled as untrusted data, with the task, the model, the time
+  of the last copied message and the time it was read. It is never posted as a message and never
+  streamed, so it cannot be read as the owner's words, approve or propose anything. A copy
+  larger than 360 KB is refused with a pointer to `search`; each question is a new fork.
 - **Local-only work** is withheld rather than forcing the chat local: when the turn's model is
   not local, an assignment with `models.local_only` appears only by name and status, in the
   situation block and in every read tool.
-- **Responsiveness.** Turns run at a higher priority, and `serve` runs one extra worker that takes
-  only interactive tasks, so a turn never waits behind long work. A message posted in the same
+- **Responsiveness.** Turns, and the forks they wait for, run at a higher priority, and `serve`
+  runs one extra worker that takes only interactive tasks, so a turn never waits behind long work. A message posted in the same
   process wakes it at once; one written by another process is picked up within 200 ms.
 - While the emergency stop is on, or the chat is paused or out of budget, messages are still
   stored, no model is called, and the conversation gets one notice saying why and what to run.
@@ -447,6 +482,30 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   the estimate. Ollama reports no cost and reserves nothing.
 - **In-flight model calls.** An emergency stop does not cancel a model request already in progress;
   its tool calls will not run.
+- **Forks (asking a task's whole transcript).** agentd does not know a local model's context
+  size, so a local server may silently drop the start of a long transcript; the 360 KB cap is
+  the only guard. A turn waiting for a fork holds the conversation's next turn until the fork
+  ends or the owner stops the turn. A task whose model is no longer configured cannot be forked.
+  A turn cancelled with `agentd cancel` rather than Stop leaves its fork to finish at most one
+  model call, charged to the chat, with nobody to read the answer. A fork never leaves the model
+  its run opened on, but a chat turn has no such rule: a turn opened on a local model that holds
+  local-only details can still be moved to a cloud model by a model change, a policy edit or a
+  fallback. That exists without forks, is not changed by them, and is tracked as a separate issue.
+  Changing a conversation's model from a local to a cloud one sends that conversation's earlier
+  messages, which may quote local-only work, to the cloud model; this exists on main, is not
+  changed here, and is tracked in the same issue.
+  A fork reads the task's transcript unredacted, including values `search` and the action view
+  hide. Its answer is redacted by pattern only, so a fork can restate a secret in a form no
+  pattern matches (spaced out, encoded, described); the code-written instruction not to repeat
+  credentials lowers the chance and guarantees nothing. Such a value reaches the chat's model
+  and its provider, which may not be the task's, and the turn's stored messages; it cannot
+  leave through a tool without an approval card. A conversation on a local model, or a turn
+  whose model is no longer configured, cannot ask a task that ran on a cloud model. Local or
+  cloud is read from the current configuration by model id.
+  A fork offers no tools, so its request does not share a provider's prompt cache with the
+  task's own calls. For Anthropic, a history with tool calls and no tools is sent with one
+  placeholder tool and `tool_choice: none`; this request shape is tested only against a fake
+  server, not yet against the live API.
 
 ## Deliberately not built yet
 
