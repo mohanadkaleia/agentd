@@ -989,11 +989,17 @@ func resources(r policy.Rule) string {
 func rules(p policy.Policy) (free, ask []string) {
 	for _, name := range sortedTools(p) {
 		r := p.Tools[name]
+		// A rule with a resource list says its own mode, or allow, approval and deny for
+		// the named resources would read the same.
+		entry := name
+		if len(r.Resources) > 0 {
+			entry += ": " + string(r.Mode) + resources(r)
+		}
 		switch {
 		case r.Mode == policy.Allow || r.Otherwise == policy.Allow:
-			free = append(free, name+resources(r))
+			free = append(free, entry)
 		case r.Mode == policy.RequireApproval || r.Otherwise == policy.RequireApproval:
-			ask = append(ask, name+resources(r))
+			ask = append(ask, entry)
 		}
 	}
 	return free, ask
