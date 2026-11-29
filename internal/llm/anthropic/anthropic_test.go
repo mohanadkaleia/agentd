@@ -156,3 +156,55 @@ func TestRefusalMapsToNeutralStop(t *testing.T) {
 		t.Fatalf("stop = %s, want refusal", resp.StopReason)
 	}
 }
+
+// The request shape below is checked against a fake server only; it has never been sent
+// to the real API.
+func TestToolHistoryWithoutToolsSendsAPlaceholderAndToolChoiceNone(t *testing.T) {
+	history := []llm.Message{
+		{Role: llm.RoleUser, Content: "get my refund"},
+		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "toolu_1", Name: "web_search", Arguments: json.RawMessage(`{"query":"refund"}`)}}},
+		{Role: llm.RoleTool, ToolCallID: "toolu_1", Content: `{"results":["a"]}`},
+		{Role: llm.RoleUser, Content: "why that search?"},
+	}
+	search := []llm.ToolDefinition{{Name: "web_search", Description: "search", InputSchema: json.RawMessage(`{"type":"object"}`)}}
+	cases := []struct {
+		name        string
+		req         llm.Request
+		placeholder bool
+	}{
+		{"tool history and no tools", llm.Request{Messages: history}, true},
+		{"tool history with tools", llm.Request{Messages: history, Tools: search}, false},
+		{"no tool history and no tools", llm.Request{Messages: history[:1]}, false},
+		{"no tool history with tools", llm.Request{Messages: history[:1], Tools: search}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			api := &fakeAPI{replies: []string{finalTurn}}
+			resp, err := newTestProvider(t, api).Complete(context.Background(), c.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StopReason != llm.StopEnd || resp.Message.Content != "Done." {
+				t.Fatalf("response = %+v", resp)
+			}
+			req := api.requests[0]
+			sent, _ := req["tools"].([]any)
+			choice, hasChoice := req["tool_choice"]
+			if !c.placeholder {
+				if hasChoice || len(sent) != len(c.req.Tools) {
+					t.Fatalf("tools = %v, tool_choice = %v; want the request unchanged", sent, choice)
+				}
+				return
+			}
+			if len(sent) != 1 || sent[0].(map[string]any)["name"] != noTools.Name {
+				t.Fatalf("tools = %v, want only the placeholder", sent)
+			}
+			if kind, _ := choice.(map[string]any)["type"].(string); kind != "none" {
+				t.Fatalf("tool_choice = %v, want none", choice)
+			}
+			if len(req["messages"].([]any)) != 3 {
+				t.Fatalf("messages = %v, want the history unchanged", req["messages"])
+			}
+		})
+	}
+}

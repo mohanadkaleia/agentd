@@ -137,7 +137,30 @@ func (p *Provider) params(req llm.Request) (sdk.BetaMessageNewParams, error) {
 	if p.cfg.Effort != "" {
 		params.OutputConfig = sdk.BetaOutputConfigParam{Effort: sdk.BetaOutputConfigEffort(p.cfg.Effort)}
 	}
+	if len(req.Tools) == 0 && hasToolHistory(req.Messages) {
+		// A read-only copy of a session replays tool calls and results but offers no tools.
+		// The documentation does not say that such a history is accepted without a tools
+		// parameter; what it documents for "answer without calling tools" is tool definitions
+		// with tool_choice none. The real definitions are not stored, so one placeholder
+		// stands in for them and tool_choice none keeps the model from calling it.
+		params.Tools = toTools([]llm.ToolDefinition{noTools})
+		none := sdk.NewBetaToolChoiceNoneParam()
+		params.ToolChoice = sdk.BetaToolChoiceUnionParam{OfNone: &none}
+	}
 	return params, nil
+}
+
+var noTools = llm.ToolDefinition{Name: "no_tools_available",
+	Description: "Placeholder: no tool can be called in this conversation.",
+	InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)}
+
+func hasToolHistory(msgs []llm.Message) bool {
+	for _, m := range msgs {
+		if m.Role == llm.RoleTool || len(m.ToolCalls) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func toTools(defs []llm.ToolDefinition) []sdk.BetaToolUnionParam {

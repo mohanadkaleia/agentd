@@ -20,18 +20,26 @@ import (
 // Opening builds what the model sees at the start of a turn: the chat prompt, a
 // situation block built from agentd's records, the summary of older conversation, and the
 // most recent messages. It implements runner.Opener.
-func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assignment, local bool) ([]llm.Message, bool, error) {
+func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assignment, model string) ([]llm.Message, bool, error) {
 	if a.Builtin != ChatKey {
 		return nil, false, nil
 	}
 	var conv string
 	err := s.DB.QueryRowContext(ctx, `SELECT conversation_id FROM conversation_messages WHERE turn_task_id = ? LIMIT 1`, t.ID).Scan(&conv)
 	if errors.Is(err, sql.ErrNoRows) {
+		source, question, isFork, err := forkSource(ctx, s.DB, t.ID)
+		if err != nil {
+			return nil, false, err
+		}
+		if isFork {
+			return s.forkOpening(ctx, t, a, source, question, model)
+		}
 		return s.summaryOpening(ctx, t)
 	}
 	if err != nil {
 		return nil, false, err
 	}
+	local := s.Runner.IsLocal(model)
 	var through int64
 	if err := s.DB.QueryRowContext(ctx, `SELECT MAX(seq) FROM conversation_messages WHERE turn_task_id = ?`, t.ID).Scan(&through); err != nil {
 		return nil, false, err

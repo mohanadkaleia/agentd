@@ -59,8 +59,8 @@ func (r *Reads) Tools() []tools.Tool {
 			r.listAssignments),
 		r.tool("get_assignment", "One project or responsibility in detail: what waits on the owner, next step, objective, completion criteria, obligations, open tasks and recent activity.",
 			`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`, r.getAssignment),
-		r.tool("get_task", "One task: status, what it waits for, its result, and a digest of its run (tools called and their outcome, the agent's note for each step saying what it did and why, the last agent message). Pass action_id to see one action's arguments and result; page the notes with notes_offset. Pass search to find a word or short phrase in the task's transcript (what it read and wrote) and get the matching passages; page with search_offset.",
-			`{"type":"object","properties":{"id":{"type":"string"},"action_id":{"type":"string"},"notes_offset":{"type":"integer"},"search":{"type":"string","description":"a word or short phrase, 3 to 200 bytes, matched literally and without regard to case"},"search_offset":{"type":"integer"}},"required":["id"]}`, r.getTask),
+		r.tool("get_task", "One task: status, what it waits for, its result, and a digest of its run (tools called and their outcome, the agent's note for each step saying what it did and why, the last agent message). Pass action_id to see one action's arguments and result; page the notes with notes_offset. Pass search to find a word or short phrase in the task's transcript (what it read and wrote) and get the matching passages; page with search_offset. Pass ask, a question, only when state, notes and search cannot answer it: a read-only copy of the task's session reads its whole transcript and answers, which costs a model call and takes a while. Pass at most one of action_id, search and ask.",
+			`{"type":"object","properties":{"id":{"type":"string"},"action_id":{"type":"string"},"notes_offset":{"type":"integer"},"search":{"type":"string","description":"a word or short phrase, 3 to 200 bytes, matched literally and without regard to case"},"search_offset":{"type":"integer"},"ask":{"type":"string","description":"one question, 3 to 2000 bytes, answered from the task's whole transcript by a read-only copy of its session"}},"required":["id"]}`, r.getTask),
 		r.tool("list_waiting_on_owner", "Everything waiting on the owner: approvals, actions with an unknown outcome, blocked tasks and open questions.",
 			`{"type":"object","properties":{"offset":{"type":"integer"}}}`, r.waitingOnOwner),
 		r.tool("recent_activity", "Recent audit log entries, optionally for one assignment or since a time (RFC 3339). Page with after_id.",
@@ -78,10 +78,12 @@ type readTool struct {
 	run   func(ctx context.Context, view view, args json.RawMessage) (any, error)
 }
 
-// view is what one call may see: whether the turn's model keeps data on this machine.
+// view is what one call may see: whether the turn's model keeps data on this machine, and
+// the call itself.
 type view struct {
 	local bool
 	now   time.Time
+	call  tools.Invocation
 }
 
 func (r *Reads) tool(name, description, schema string, run func(context.Context, view, json.RawMessage) (any, error)) tools.Tool {
@@ -94,8 +96,11 @@ func (t *readTool) Effect() tools.Effect                     { return tools.Effe
 func (t *readTool) Resource(json.RawMessage) (string, error) { return "", nil }
 func (t *readTool) NoResource() bool                         { return true }
 func (t *readTool) OnlyFor() string                          { return ChatKey }
+
+// Reconcile says an interrupted read did not happen: a read changes nothing outside agentd
+// and get_task's ask makes at most one fork per call, so running it again is safe.
 func (t *readTool) Reconcile(context.Context, tools.Invocation) (tools.Result, tools.Finding, error) {
-	return tools.Result{}, tools.Unknown, nil
+	return tools.Result{}, tools.NotHappened, nil
 }
 
 func (t *readTool) Execute(ctx context.Context, call tools.Invocation) (tools.Result, error) {
@@ -113,7 +118,7 @@ func (t *readTool) Execute(ctx context.Context, call tools.Invocation) (tools.Re
 	if err := r.DB.QueryRowContext(ctx, `SELECT model_id FROM runs WHERE id = ?`, call.RunID).Scan(&modelID); err != nil {
 		return tools.Result{}, err
 	}
-	v := view{local: r.Runner.IsLocal(modelID), now: r.Now()}
+	v := view{local: r.Runner.IsLocal(modelID), now: r.Now(), call: call}
 	out, err := t.run(ctx, v, call.Arguments)
 	if err != nil {
 		return tools.Result{}, err
@@ -304,6 +309,7 @@ func (r *Reads) getTask(ctx context.Context, v view, raw json.RawMessage) (any, 
 		NotesOffset  int    `json:"notes_offset"`
 		Search       string `json:"search"`
 		SearchOffset int    `json:"search_offset"`
+		Ask          string `json:"ask"`
 	}
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
@@ -325,8 +331,17 @@ func (r *Reads) getTask(ctx context.Context, v view, raw json.RawMessage) (any, 
 	if withheld(a, v) {
 		return map[string]string{"id": t.ID, "assignment_id": a.ID, "status": t.Status, "withheld": withheldNote}, nil
 	}
-	if args.ActionID != "" && args.Search != "" {
-		return nil, errors.New("pass action_id or search, not both")
+	chosen := 0
+	for _, arg := range []string{args.ActionID, args.Search, args.Ask} {
+		if arg != "" {
+			chosen++
+		}
+	}
+	if chosen > 1 {
+		return nil, errors.New("pass at most one of action_id, search and ask")
+	}
+	if args.Ask != "" {
+		return r.ask(ctx, v, t, args.Ask)
 	}
 	if args.ActionID != "" {
 		return r.action(ctx, t.ID, args.ActionID)

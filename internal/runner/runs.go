@@ -59,7 +59,7 @@ func (r *Runner) openRun(ctx context.Context, t tasks.Task) (run, error) {
 	var opening []llm.Message
 	opened := false
 	if r.Opener != nil {
-		if opening, opened, err = r.Opener.Opening(ctx, t, p, r.local(rn.Model)); err != nil {
+		if opening, opened, err = r.Opener.Opening(ctx, t, p, rn.Model); err != nil {
 			return rn, err
 		}
 	}

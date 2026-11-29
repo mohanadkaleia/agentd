@@ -20,8 +20,9 @@ type Candidate struct {
 	Local    bool
 }
 
-// A ModelChooser holds owner choices of model kept outside the task: the conversation a
-// turn belongs to.
+// A ModelChooser holds choices of model kept outside the task: the owner's choice for the
+// conversation a turn belongs to, and the model of the run that a read-only copy of a
+// task's session (a fork) copies.
 type ModelChooser interface {
 	ConversationModel(ctx context.Context, taskID string) string
 }

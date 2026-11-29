@@ -12,12 +12,20 @@ import (
 )
 
 // ConversationModel is the owner's choice of model for the conversation a turn belongs to.
-// It implements runner.ModelChooser.
+// For a fork it is the model of the run the fork copies, chosen by code: a transcript is
+// replayed only on the model that wrote it. It implements runner.ModelChooser.
 func (s *Service) ConversationModel(ctx context.Context, taskID string) string {
 	var model string
 	// "" means automatic choice, which is also the safe answer when the read fails.
 	_ = s.DB.QueryRowContext(ctx, `SELECT COALESCE(c.model, '') FROM conversations c WHERE c.id = (
 		SELECT conversation_id FROM conversation_messages WHERE turn_task_id = ? LIMIT 1)`, taskID).Scan(&model)
+	if model != "" {
+		return model
+	}
+	// A failed read leaves "", and forkOpening then refuses a fork whose model is not its source's.
+	if source, _, isFork, err := forkSource(ctx, s.DB, taskID); err == nil && isFork {
+		_ = s.DB.QueryRowContext(ctx, latestRunModel, source).Scan(&model)
+	}
 	return model
 }
 

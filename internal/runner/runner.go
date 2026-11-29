@@ -71,9 +71,9 @@ type DeltaSink interface {
 
 // An Opener writes the opening messages for the tasks it recognises, in place of the
 // assignment's system prompt and the task objective. It is called once, when the task's run
-// is created; local says whether the run's model keeps data on this machine.
+// is created; model is the id of the model the run was resolved to.
 type Opener interface {
-	Opening(ctx context.Context, t tasks.Task, a assignments.Assignment, local bool) ([]llm.Message, bool, error)
+	Opening(ctx context.Context, t tasks.Task, a assignments.Assignment, model string) ([]llm.Message, bool, error)
 }
 
 // interactivePoll bounds how long a turn written by another process waits to be claimed.
