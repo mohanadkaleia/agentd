@@ -34,7 +34,7 @@ func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assig
 		if isFork {
 			return s.forkOpening(ctx, t, a, source, question, model)
 		}
-		return s.summaryOpening(ctx, t)
+		return s.summaryOpening(ctx, t, model)
 	}
 	if err != nil {
 		return nil, false, err
@@ -67,9 +67,13 @@ func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assig
 	if err := s.live(ctx, window); err != nil {
 		return nil, false, err
 	}
+	hidden, err := s.withheld(ctx, window, local)
+	if err != nil {
+		return nil, false, err
+	}
 	var owned []string
-	for _, m := range window {
-		if m.Author == Owner && m.Kind == KindText {
+	for i, m := range window {
+		if m.Author == Owner && m.Kind == KindText && hidden[i] == "" {
 			owned = append(owned, m.ID)
 		}
 	}
@@ -77,8 +81,8 @@ func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assig
 		out = append(out, llm.Message{Role: llm.RoleUser, Content: "[ids of the owner's messages below, oldest first, for forward_owner_message: " +
 			strings.Join(owned, ", ") + "]"})
 	}
-	for _, m := range window {
-		out = append(out, render(m))
+	for i, m := range window {
+		out = append(out, render(m, hidden[i]))
 	}
 	if err := logs.Record(ctx, s.DB, s.Now(), a.ID, "chat", "chat.turn_started", t.ID,
 		map[string]any{"conversation": conv, "through_seq": through, "messages": len(window)}); err != nil {
@@ -121,7 +125,123 @@ func (s *Service) windowSize() (int, int) {
 	return limit, budget
 }
 
-func render(m Message) llm.Message {
+const (
+	cardWithheld = "details withheld: it keeps its data on this machine and this conversation uses a cloud model"
+	heldWithheld = "details withheld: it was written in a conversation that stays on local models and this conversation uses a cloud model"
+	textWithheld = "text withheld: some work keeps its data on this machine and this conversation uses a cloud model"
+)
+
+// withheld gives, for each message, why a view that is not local does not get its details,
+// or "" when it does. While any assignment keeps its data on this machine these are
+// withheld: a card of such an assignment, or of a chat task that stays on local models; and
+// a command's result and the line the owner sent for it (a slash command or a reply to a
+// card) when the sources recorded with them name such an assignment or such a task, or
+// when none were recorded.
+func (s *Service) withheld(ctx context.Context, msgs []Message, local bool) ([]string, error) {
+	why := make([]string, len(msgs))
+	if local {
+		return why, nil
+	}
+	rows, err := s.DB.QueryContext(ctx, localOnlyAssignments)
+	if err != nil {
+		return nil, fmt.Errorf("local-only assignments: %w", err)
+	}
+	defer rows.Close()
+	names := map[string]string{}
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, fmt.Errorf("local-only assignments: %w", err)
+		}
+		names[id] = name
+	}
+	if err := rows.Err(); err != nil || len(names) == 0 {
+		return why, err
+	}
+	held := map[string]bool{}
+	heldTask := func(task string) (bool, error) {
+		if _, seen := held[task]; !seen {
+			h, err := s.localOnly(ctx, s.DB, task)
+			// A task that is gone cannot be judged, so the details stay here.
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return false, err
+			}
+			held[task] = h || err != nil
+		}
+		return held[task], nil
+	}
+	for i, m := range msgs {
+		switch {
+		case m.Kind == KindCommandResult, m.Kind == KindText && m.Author == Owner && m.TurnTaskID == "":
+			var t Text
+			_ = json.Unmarshal(m.Body, &t) // body_json is checked valid when stored; a body of another shape has no sources and is withheld
+			if t.Sources == nil {
+				why[i] = textWithheld
+				continue
+			}
+			var jobs []string
+			for _, id := range t.Sources.Assignments {
+				if name, ok := names[id]; ok {
+					jobs = append(jobs, fmt.Sprintf("%q", name))
+				}
+			}
+			if len(jobs) > 0 {
+				why[i] = "details of " + strings.Join(jobs, ", ") + " withheld: that work keeps its data on this machine and this conversation uses a cloud model"
+				continue
+			}
+			for _, task := range t.Sources.Tasks {
+				if h, err := heldTask(task); err != nil {
+					return nil, err
+				} else if h {
+					why[i] = heldWithheld
+				}
+			}
+		// Every other message code wrote about work is a card, whatever its kind.
+		case m.Author == System && m.Kind != KindError && m.Kind != KindNotice:
+			c := m.Card()
+			if _, ok := names[c.AssignmentID]; ok {
+				why[i] = cardWithheld
+				continue
+			}
+			if c.TaskID == "" {
+				continue
+			}
+			if h, err := heldTask(c.TaskID); err != nil {
+				return nil, err
+			} else if h {
+				why[i] = heldWithheld
+			}
+		}
+	}
+	return why, nil
+}
+
+// render is a stored message as a model reads it. One whose details are withheld keeps
+// what tells the model that something happened and whose it is: a card's kind, reference,
+// assignment and status, a command's name, and why the rest is not shown.
+func render(m Message, withheld string) llm.Message {
+	switch {
+	case withheld == "":
+	case m.Kind == KindCommandResult:
+		return llm.Message{Role: llm.RoleUser, Content: "[system command_result: " + withheld + "]"}
+	case m.Kind == KindText:
+		fields := strings.Fields(strings.TrimPrefix(m.Text(), "/"))
+		if len(fields) == 0 || !strings.HasPrefix(m.Text(), "/") {
+			return llm.Message{Role: llm.RoleUser, Content: "[reply to a card; " + withheld + "]"}
+		}
+		name := strings.ToLower(fields[0])
+		if _, known := commands[name]; !known {
+			return llm.Message{Role: llm.RoleUser, Content: "[unknown command; " + withheld + "]"}
+		}
+		return llm.Message{Role: llm.RoleUser, Content: "/" + name + " [" + withheld + "]"}
+	default:
+		c := m.Card()
+		line := fmt.Sprintf("[%s %s from %s", m.Kind, m.RefID, quotedJob(c.Assignment))
+		if m.Status != "" {
+			line += " (" + m.Status + ")"
+		}
+		return llm.Message{Role: llm.RoleUser, Content: line + "; " + withheld + "]"}
+	}
 	switch {
 	case m.Author == Owner && m.Kind == KindText:
 		return llm.Message{Role: llm.RoleUser, Content: m.Text()}
@@ -135,14 +255,23 @@ func render(m Message) llm.Message {
 		line = fmt.Sprintf("[%s %s for %s: %s]", m.Kind, m.RefID, c.Title, m.Status)
 	case KindQuestion:
 		c := m.Card()
-		line = fmt.Sprintf("[question %s from %s, asked by its task: %q (%s)]", m.RefID, c.Assignment, excerpt(c.Title, 300), m.Status)
+		line = fmt.Sprintf("[question %s from %q, asked by its task: %q (%s)]", m.RefID, c.Assignment, excerpt(c.Title, 300), m.Status)
 	case KindNotification, KindReport:
 		c := m.Card()
-		line = fmt.Sprintf("[%s from %s: %s; %s]", m.Kind, firstNonEmpty(c.Assignment, "agentd"), c.Title, excerpt(c.Text, 300))
+		line = fmt.Sprintf("[%s from %s: %s; %s]", m.Kind, quotedJob(c.Assignment), c.Title, excerpt(c.Text, 300))
 	default:
 		line = fmt.Sprintf("[%s %s: %s]", m.Author, m.Kind, excerpt(m.Text(), 500))
 	}
 	return llm.Message{Role: llm.RoleUser, Content: line}
+}
+
+// quotedJob is a card's assignment name as a model reads it. The name may be text a model
+// wrote, so it is quoted: a line break in it cannot start a line of its own.
+func quotedJob(name string) string {
+	if name == "" {
+		return "agentd"
+	}
+	return fmt.Sprintf("%q", name)
 }
 
 const situationLimit = 6 << 10
@@ -211,7 +340,7 @@ func (s *Service) situation(ctx context.Context, local bool) (string, error) {
 		}
 		switch {
 		case p.Models.LocalOnly && !local:
-			line += "; details withheld: it keeps its data on this machine and this conversation uses a cloud model"
+			line += "; " + cardWithheld
 		default:
 			o, err := overview.Get(ctx, s.Runner, e.id)
 			if err != nil {

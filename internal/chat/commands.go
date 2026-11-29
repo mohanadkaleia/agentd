@@ -29,6 +29,39 @@ type call struct {
 	conv, channel string
 	args          []string
 	rest          string
+	// src collects what the command's line and result may hold details of. A handler adds
+	// to it as soon as it knows, before anything can fail, because an error is a result too.
+	src *Sources
+}
+
+// from records the assignments whose details the result holds; with none, that it holds
+// no details of any assignment.
+func (c call) from(assignments ...string) {
+	c.src.add("", "")
+	for _, id := range assignments {
+		c.src.add(id, "")
+	}
+}
+
+// card records the assignment and the task of a card the command acts on.
+func (c call) card(m Message) {
+	cd := m.Card()
+	c.src.add(cd.AssignmentID, cd.TaskID)
+}
+
+// fromTask records a task the command acts on, with its assignment. A task that does not
+// exist records nothing, which leaves the result's sources unknown.
+func (s *Service) fromTask(ctx context.Context, c call, task string) error {
+	var assignment string
+	err := s.DB.QueryRowContext(ctx, `SELECT assignment_id FROM tasks WHERE id = ?`, task).Scan(&assignment)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("assignment of task %s: %w", task, err)
+	}
+	c.src.add(assignment, task)
+	return nil
 }
 
 var commands map[string]command
@@ -82,24 +115,38 @@ func Commands() []CommandHelp {
 // model is down, the chat is paused or out of budget, and (unless it starts work)
 // during an emergency stop.
 func (s *Service) Command(ctx context.Context, conv, channel, line string) (string, error) {
+	out, _, err := s.command(ctx, conv, channel, line)
+	return out, err
+}
+
+// command also returns what the line and its result may hold details of: nil when the
+// command did not get far enough to say, as for an unknown command or a target not found.
+func (s *Service) command(ctx context.Context, conv, channel, line string) (string, *Sources, error) {
 	fields := strings.Fields(strings.TrimPrefix(strings.TrimSpace(line), "/"))
+	c := call{conv: conv, channel: channel, src: &Sources{}}
 	if len(fields) == 0 {
-		return s.cmdHelp(ctx, call{})
+		out, err := s.cmdHelp(ctx, c)
+		return out, c.src, err
 	}
 	name := strings.ToLower(fields[0])
 	cmd, ok := commands[name]
 	if !ok {
-		return "", fmt.Errorf("unknown command /%s%s", name, suggest(name))
+		return "", nil, fmt.Errorf("unknown command /%s%s", name, suggest(name))
 	}
 	if cmd.starts {
 		if st, err := system.Get(ctx, s.DB); err != nil {
-			return "", err
+			return "", nil, err
 		} else if st.Halted {
-			return "", fmt.Errorf("the emergency stop is on (%s); /unhalt first", st.Reason)
+			return "", nil, fmt.Errorf("the emergency stop is on (%s); /unhalt first", st.Reason)
 		}
 	}
-	rest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "/")), fields[0]))
-	return cmd.run(s, ctx, call{conv: conv, channel: channel, args: fields[1:], rest: rest})
+	c.args = fields[1:]
+	c.rest = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "/")), fields[0]))
+	out, err := cmd.run(s, ctx, c)
+	if c.src.Assignments == nil {
+		return out, nil, err
+	}
+	return out, c.src, err
 }
 
 func suggest(name string) string {
@@ -136,7 +183,8 @@ func distance(a, b string) int {
 	return prev[len(b)]
 }
 
-func (s *Service) cmdHelp(context.Context, call) (string, error) {
+func (s *Service) cmdHelp(_ context.Context, c call) (string, error) {
+	c.from()
 	names := make([]string, 0, len(commands))
 	for name := range commands {
 		names = append(names, name)
@@ -149,7 +197,7 @@ func (s *Service) cmdHelp(context.Context, call) (string, error) {
 	return b.String(), nil
 }
 
-func (s *Service) cmdStatus(ctx context.Context, _ call) (string, error) {
+func (s *Service) cmdStatus(ctx context.Context, c call) (string, error) {
 	var b strings.Builder
 	if st, err := system.Get(ctx, s.DB); err != nil {
 		return "", err
@@ -160,6 +208,7 @@ func (s *Service) cmdStatus(ctx context.Context, _ call) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	c.from(ids...)
 	if len(ids) == 0 {
 		b.WriteString("No active projects or responsibilities.\n")
 	}
@@ -213,6 +262,7 @@ func (s *Service) cmdShow(ctx context.Context, c call) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	c.from(id)
 	o, err := overview.Get(ctx, s.Runner, id)
 	if err != nil {
 		return "", err
@@ -230,8 +280,15 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	c.from()
 	for _, p := range approvals {
 		label := p.ID
+		// The task is read from the action: a draft is listed before its card exists.
+		var task string
+		if err := s.DB.QueryRowContext(ctx, `SELECT task_id FROM actions WHERE id = ?`, p.ActionID).Scan(&task); err != nil {
+			return "", fmt.Errorf("task of action %s: %w", p.ActionID, err)
+		}
+		c.src.add(p.AssignmentID, task)
 		if card, err := s.findCard(ctx, c.conv, p.ID); err == nil && card.ConversationID == c.conv {
 			label = fmt.Sprintf("[%d]", card.Card().N)
 		}
@@ -247,6 +304,7 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 	}
 	for _, q := range questions {
 		label := q.ID
+		c.src.add(q.AssignmentID, q.TaskID)
 		if card, err := s.findCard(ctx, c.conv, q.ID); err == nil && card.ConversationID == c.conv {
 			label = fmt.Sprintf("[%d]", card.Card().N)
 		}
@@ -257,9 +315,10 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 		return "", err
 	}
 	for _, u := range unknown {
+		c.src.add(u.AssignmentID, u.TaskID)
 		fmt.Fprintf(&b, "%s did it happen? %s %s (agentd resolve %s happened|not-happened)\n", u.ID, u.ToolName, u.Resource, u.ID)
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT t.id, t.title, COALESCE(json_extract(t.result_json, '$.error'), '')
+	rows, err := s.DB.QueryContext(ctx, `SELECT t.id, t.title, COALESCE(json_extract(t.result_json, '$.error'), ''), a.id
 		FROM tasks t JOIN assignments a ON a.id = t.assignment_id
 		WHERE t.status = 'blocked' AND a.builtin IS NULL AND a.status IN ('active', 'paused') ORDER BY t.updated_at DESC`)
 	if err != nil {
@@ -267,10 +326,11 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, title, cause string
-		if err := rows.Scan(&id, &title, &cause); err != nil {
+		var id, title, cause, assignment string
+		if err := rows.Scan(&id, &title, &cause, &assignment); err != nil {
 			return "", err
 		}
+		c.from(assignment)
 		fmt.Fprintf(&b, "%s blocked: %s (%s) /retry %s\n", id, title, excerpt(cause, 200), id)
 	}
 	if b.Len() == 0 {
@@ -283,6 +343,10 @@ func decideWith(approve bool) func(*Service, context.Context, call) (string, err
 	return func(s *Service, ctx context.Context, c call) (string, error) {
 		if len(c.args) != 1 {
 			return "", errors.New("usage: /approve <n or id> or /reject <n or id>")
+		}
+		// A card that is not found records nothing, and Decide below reports it.
+		if card, err := s.findCard(ctx, c.conv, c.args[0]); err == nil {
+			c.card(card)
 		}
 		out, err := s.Decide(ctx, c.conv, c.args[0], approve, c.channel)
 		if errors.Is(err, ErrNotPending) || errors.Is(err, ErrNoSuchCard) || errors.Is(err, ErrStale) {
@@ -304,6 +368,7 @@ func (s *Service) cmdPause(ctx context.Context, c call) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	c.from(id)
 	if err := s.Assignments.Pause(ctx, id, assignments.PausedByUser, "", "owner:"+c.channel); err != nil {
 		return "", err
 	}
@@ -318,6 +383,7 @@ func (s *Service) cmdResume(ctx context.Context, c call) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	c.from(id)
 	if err := s.Assignments.Resume(ctx, id, "owner:"+c.channel); err != nil {
 		return "", err
 	}
@@ -325,6 +391,7 @@ func (s *Service) cmdResume(ctx context.Context, c call) (string, error) {
 }
 
 func (s *Service) cmdHalt(ctx context.Context, c call) (string, error) {
+	c.from()
 	reason := c.rest
 	if reason == "" {
 		reason = "emergency stop from chat"
@@ -336,6 +403,7 @@ func (s *Service) cmdHalt(ctx context.Context, c call) (string, error) {
 }
 
 func (s *Service) cmdUnhalt(ctx context.Context, c call) (string, error) {
+	c.from()
 	if err := system.Resume(ctx, s.DB, s.Now(), "owner:"+c.channel); err != nil {
 		return "", err
 	}
@@ -348,6 +416,9 @@ func (s *Service) cmdUnhalt(ctx context.Context, c call) (string, error) {
 func (s *Service) cmdRetry(ctx context.Context, c call) (string, error) {
 	if len(c.args) < 1 {
 		return "", errors.New("usage: /retry <task> [note]")
+	}
+	if err := s.fromTask(ctx, c, c.args[0]); err != nil {
+		return "", err
 	}
 	note := strings.TrimSpace(strings.TrimPrefix(c.rest, c.args[0]))
 	err := s.Runner.Retry(ctx, c.args[0], "owner:"+c.channel, note)
@@ -364,6 +435,7 @@ func (s *Service) cmdRetry(ctx context.Context, c call) (string, error) {
 }
 
 func (s *Service) cmdMCP(ctx context.Context, c call) (string, error) {
+	c.from()
 	if len(c.args) > 0 {
 		return "", errors.New("servers are added and removed in a terminal, where secrets can be typed safely: agentd mcp add <name> ..., agentd mcp remove <name>")
 	}
@@ -401,7 +473,7 @@ func (s *Service) cmdMCP(ctx context.Context, c call) (string, error) {
 	return b.String(), nil
 }
 
-func (s *Service) cmdUsage(ctx context.Context, _ call) (string, error) {
+func (s *Service) cmdUsage(ctx context.Context, c call) (string, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT id FROM assignments WHERE status IN ('active', 'paused') ORDER BY created_at, id`)
 	if err != nil {
 		return "", err
@@ -410,6 +482,7 @@ func (s *Service) cmdUsage(ctx context.Context, _ call) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	c.from(ids...)
 	var b strings.Builder
 	for _, id := range ids {
 		a, err := s.Assignments.Get(ctx, id)
@@ -456,6 +529,7 @@ func (s *Service) cmdEdit(ctx context.Context, c call) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	c.card(card)
 	if card.Kind != KindProposal {
 		return "", fmt.Errorf("[%d] is not a proposal", card.Card().N)
 	}
@@ -466,7 +540,8 @@ func (s *Service) cmdEdit(ctx context.Context, c call) (string, error) {
 	return s.Edit(ctx, card.RefID, json.RawMessage(args), "owner:"+c.channel)
 }
 
-func (s *Service) cmdNew(ctx context.Context, _ call) (string, error) {
+func (s *Service) cmdNew(ctx context.Context, c call) (string, error) {
+	c.from()
 	id, err := s.NewConversation(ctx, "")
 	if err != nil {
 		return "", err

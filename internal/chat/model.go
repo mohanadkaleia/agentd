@@ -41,8 +41,11 @@ func (s *Service) KeepsModel(ctx context.Context, taskID string) (bool, error) {
 }
 
 const (
-	// localOnlyWork reports whether some assignment, in any status, keeps its data on this machine.
-	localOnlyWork = `SELECT EXISTS (SELECT 1 FROM assignments WHERE json_extract(policy_json, '$.models.local_only'))`
+	// keepsDataHere is true for an assignment, in any status, that keeps its data on this machine.
+	keepsDataHere = `json_extract(policy_json, '$.models.local_only')`
+	// localOnlyWork reports whether there is such an assignment; localOnlyAssignments lists them.
+	localOnlyWork        = `SELECT EXISTS (SELECT 1 FROM assignments WHERE ` + keepsDataHere + `)`
+	localOnlyAssignments = `SELECT id, name FROM assignments WHERE ` + keepsDataHere
 	// A run's models are the one it is on and the one it was resolved to, which a fallback
 	// after an error does not change.
 	runModels             = `SELECT DISTINCT model_id, COALESCE(requested_model, model_id) FROM runs WHERE task_id = ?`
@@ -215,6 +218,7 @@ func (s *Service) cmdModel(ctx context.Context, c call) (string, error) {
 	by := "owner:" + c.channel
 	switch {
 	case len(c.args) == 0:
+		c.from()
 		var b strings.Builder
 		var current string
 		if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(model, '') FROM conversations WHERE id = ?`, c.conv).Scan(&current); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -258,8 +262,12 @@ func (s *Service) cmdModel(ctx context.Context, c call) (string, error) {
 		b.WriteString("Change it with /model <model or tier>, /model auto, or /model <task-id> <model or tier>.")
 		return b.String(), nil
 	case len(c.args) == 1:
+		c.from()
 		return s.SetConversationModel(ctx, c.conv, c.args[0], by)
 	case len(c.args) == 2 && strings.HasPrefix(c.args[0], "tsk_"):
+		if err := s.fromTask(ctx, c, c.args[0]); err != nil {
+			return "", err
+		}
 		return s.Runner.SetTaskModel(ctx, c.args[0], c.args[1], by)
 	}
 	return "", errors.New("usage: /model, /model <model or tier or auto>, or /model <task-id> <model or tier or auto>")
