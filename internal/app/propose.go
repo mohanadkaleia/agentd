@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"unicode"
 
 	"agentd/internal/assignments"
+	"agentd/internal/assignments/watchdog"
 	"agentd/internal/chat"
 	"agentd/internal/llm"
 	"agentd/internal/logs"
@@ -438,7 +440,7 @@ func (a *App) proposals() []tools.Tool {
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				match, _ := json.Marshal(in.Route.Match)
 				return "New route on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID, in.Route.Tier) + fmt.Sprintf("On %s/%s events matching %s%s: %s\nInstruction (written by the agent): %s",
-					in.Route.Source, in.Route.Kind, match, onTier(in.Route.Tier), quoted(in.Route.Title), quoted(in.Route.Objective))
+					quoted(in.Route.Source), quoted(in.Route.Kind), match, onTier(in.Route.Tier), quoted(in.Route.Title), quoted(in.Route.Objective))
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
 				var in struct {
@@ -670,7 +672,7 @@ func (a *App) checkPolicy(p policy.Policy) error {
 
 const (
 	notOneLine = "cannot contain a line break, control character or bidi control"
-	notBare    = notOneLine + ", or any space other than one ordinary space between words"
+	notBare    = notOneLine + ", invisible format character, or any space other than one ordinary space between words"
 )
 
 // breaksLine reports whether a string holds a control character, a Unicode line or
@@ -712,9 +714,12 @@ func quoted(s string) string {
 }
 
 // bare reports whether a string can be printed unquoted, as an identifier, and read as what
-// it is: one line, with single ASCII spaces between words and none at either end.
+// it is: one line, with no invisible format character (a zero-width space, a joiner, a
+// direction mark) and single ASCII spaces between words and none at either end. It is
+// compared byte for byte, so an invisible rune would make a look-alike.
 func bare(s string) bool {
-	return !breaksLine(s) && s == strings.Join(strings.Fields(s), " ")
+	return !breaksLine(s) && !strings.ContainsFunc(s, func(r rune) bool { return unicode.Is(unicode.Cf, r) }) &&
+		s == strings.Join(strings.Fields(s), " ")
 }
 
 func all(items []string, ok func(string) bool) bool {
@@ -803,7 +808,7 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 		for _, c := range s.Completion.Criteria {
 			how := "you confirm it"
 			if c.Event != nil {
-				how = "a " + c.Event.Source + "/" + c.Event.Kind + " event shows it"
+				how = "a " + quoted(c.Event.Source) + "/" + quoted(c.Event.Kind) + " event shows it"
 			}
 			done = append(done, quoted(c.Description)+" ("+how+")")
 		}
@@ -821,9 +826,13 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 		runs = append(runs, "every "+shortDuration(sc.Every.Duration)+": "+quoted(sc.Title))
 	}
 	for _, r := range s.Routes {
-		runs = append(runs, "on "+r.Source+"/"+r.Kind+": "+quoted(r.Title))
+		runs = append(runs, "on "+quoted(r.Source)+"/"+quoted(r.Kind)+": "+quoted(r.Title))
 	}
 	fmt.Fprintf(&b, "Runs: %s\n", list(runs))
+	for _, o := range s.Obligations {
+		fmt.Fprintf(&b, "Must happen every %s: %s; if missed: %s\n", shortDuration(o.Every.Duration), quoted(o.Description),
+			quoted(cmp.Or(o.OnMiss, watchdog.OnMissTask)))
+	}
 	if in.FirstTask != nil {
 		fmt.Fprintf(&b, "First task instruction (written by the agent): %s\n", quoted(in.FirstTask.Objective))
 	}
@@ -1068,7 +1077,11 @@ func resources(r policy.Rule) string {
 	if len(r.Resources) == 0 {
 		return ""
 	}
-	out := " for " + strings.Join(r.Resources, ", ")
+	quotedResources := make([]string, len(r.Resources))
+	for i, res := range r.Resources {
+		quotedResources[i] = quoted(res)
+	}
+	out := " for " + strings.Join(quotedResources, ", ")
 	if r.Otherwise != "" {
 		out += " (otherwise " + string(r.Otherwise) + ")"
 	}
@@ -1079,7 +1092,7 @@ func rules(p policy.Policy) (free, ask []string) {
 	for _, name := range sortedTools(p) {
 		r := p.Tools[name]
 		switch {
-		case r.Mode == policy.Allow:
+		case r.Mode == policy.Allow || r.Otherwise == policy.Allow:
 			free = append(free, name+resources(r))
 		case r.Mode == policy.RequireApproval || r.Otherwise == policy.RequireApproval:
 			ask = append(ask, name+resources(r))

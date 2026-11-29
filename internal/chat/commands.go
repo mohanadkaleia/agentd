@@ -218,7 +218,7 @@ func (s *Service) cmdStatus(ctx context.Context, c call) (string, error) {
 			return "", err
 		}
 		a := o.Assignment
-		fmt.Fprintf(&b, "%s  %s (%s, %s)\n    next: %s\n", a.ID, a.Name, a.Kind, a.Status, o.Next)
+		fmt.Fprintf(&b, "%s  %s (%s, %s)\n    next: %s\n", a.ID, overview.Flat(a.Name), a.Kind, a.Status, o.Next)
 	}
 	waiting, err := s.waitingCounts(ctx)
 	if err != nil {

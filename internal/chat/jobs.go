@@ -44,7 +44,7 @@ func (s *Service) cmdJobs(ctx context.Context, c call) (string, error) {
 			return "", err
 		}
 		a := o.Assignment
-		j := job{name: a.Name, next: nextWords(o.Next, s.Runner.Now())}
+		j := job{name: overview.Flat(a.Name), next: nextWords(o.Next, s.Runner.Now())}
 		if a.Status != "active" {
 			j.next = a.Status
 		}
@@ -56,7 +56,7 @@ func (s *Service) cmdJobs(ctx context.Context, c call) (string, error) {
 		} else {
 			projects = append(projects, j)
 		}
-		width = max(width, len([]rune(a.Name)))
+		width = max(width, len([]rune(j.name)))
 	}
 	var b strings.Builder
 	group := func(title string, jobs []job, empty string) {
