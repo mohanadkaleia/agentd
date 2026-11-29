@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -380,8 +381,8 @@ func (a *App) proposals() []tools.Tool {
 					Schedule ScheduleSpec `json:"schedule"`
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
-				return "New schedule on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID) + fmt.Sprintf("Every %s: %q\nInstruction (written by the agent): %q",
-					shortDuration(in.Schedule.Every.Duration), in.Schedule.Title, in.Schedule.Objective)
+				return "New schedule on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID) + fmt.Sprintf("Every %s: %s\nInstruction (written by the agent): %s",
+					shortDuration(in.Schedule.Every.Duration), quoted(in.Schedule.Title), quoted(in.Schedule.Objective))
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
 				var in struct {
@@ -417,6 +418,9 @@ func (a *App) proposals() []tools.Tool {
 				if err := oneLine("a route title", in.Route.Title); err != nil {
 					return "", err
 				}
+				if err := matchOneLine(in.Route.Match); err != nil {
+					return "", err
+				}
 				_, err = a.Skills.Resolve(in.Route.Skills)
 				return in.AssignmentID, err
 			},
@@ -427,8 +431,8 @@ func (a *App) proposals() []tools.Tool {
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				match, _ := json.Marshal(in.Route.Match)
-				return "New route on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID) + fmt.Sprintf("On %s/%s events matching %s: %q\nInstruction (written by the agent): %q",
-					in.Route.Source, in.Route.Kind, match, in.Route.Title, in.Route.Objective)
+				return "New route on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID) + fmt.Sprintf("On %s/%s events matching %s: %s\nInstruction (written by the agent): %s",
+					in.Route.Source, in.Route.Kind, match, quoted(in.Route.Title), quoted(in.Route.Objective))
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
 				var in struct {
@@ -468,8 +472,8 @@ func (a *App) proposals() []tools.Tool {
 					Objective string `json:"objective"`
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
-				return fmt.Sprintf("New task in %s: %q", a.nameOf(in.AssignmentID), in.Title),
-					a.modelOf(in.AssignmentID) + fmt.Sprintf("Instruction (written by the agent; it becomes the task's objective): %q", in.Objective)
+				return "New task in " + a.nameOf(in.AssignmentID) + ": " + quoted(in.Title),
+					a.modelOf(in.AssignmentID) + "Instruction (written by the agent; it becomes the task's objective): " + quoted(in.Objective)
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, origin string) (string, error) {
 				var in struct {
@@ -569,7 +573,7 @@ func (a *App) nameOf(id string) string {
 	if err != nil {
 		return id
 	}
-	return fmt.Sprintf("%q (%s)", got.Name, id)
+	return fmt.Sprintf("%s (%s)", quoted(got.Name), id)
 }
 
 // checkSpec fails a draft that would fail later, so the model can fix it before the owner
@@ -646,17 +650,46 @@ func (a *App) checkPolicy(p policy.Policy) error {
 }
 
 const (
-	notBare    = "cannot contain a line break or control character, bidi control or extra space"
 	notOneLine = "cannot contain a line break, control character or bidi control"
+	notBare    = notOneLine + ", or any space other than one ordinary space between words"
 )
 
 // breaksLine reports whether a string holds a control character, a Unicode line or
 // paragraph separator, or a bidi embedding, override or isolate, which can reorder how the
 // rest of its line reads. Zero-width joiners stay: Arabic, Persian and emoji use them.
 func breaksLine(s string) bool {
-	return strings.ContainsFunc(s, func(r rune) bool {
-		return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069')
-	})
+	return strings.ContainsFunc(s, lineBreaker)
+}
+
+func lineBreaker(r rune) bool {
+	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069')
+}
+
+// quoted is s in double quotes for a card, on one line: quotes, backslashes and every rune
+// lineBreaker matches are escaped, and every other rune, such as a zero-width non-joiner in
+// Persian or a no-break space, is written as is, so text in any script stays readable.
+func quoted(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '\\' || r == '"':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case lineBreaker(r):
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 // bare reports whether a string can be printed unquoted, as an identifier, and read as what
@@ -667,6 +700,17 @@ func bare(s string) bool {
 
 func all(items []string, ok func(string) bool) bool {
 	return !slices.ContainsFunc(items, func(s string) bool { return !ok(s) })
+}
+
+// matchOneLine refuses a route match key or value that breaksLine: the card prints the
+// match on a line code writes. Keys are checked in order, so the error is stable.
+func matchOneLine(match map[string]string) error {
+	for _, k := range slices.Sorted(maps.Keys(match)) {
+		if breaksLine(k) || breaksLine(match[k]) {
+			return fmt.Errorf("route match %s: a key or value %s", quoted(k), notOneLine)
+		}
+	}
+	return nil
 }
 
 // oneLine refuses a one-line field that breaksLine.
@@ -734,7 +778,7 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 	}
 	// Then the lines holding text the drafting model wrote, each piece of it quoted, so a
 	// line break in it cannot start a line of its own.
-	fmt.Fprintf(&b, "Objective: %q\n", s.Objective)
+	fmt.Fprintf(&b, "Objective: %s\n", quoted(s.Objective))
 	if s.Kind == assignments.KindProject {
 		var done []string
 		for _, c := range s.Completion.Criteria {
@@ -742,7 +786,7 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 			if c.Event != nil {
 				how = "a " + c.Event.Source + "/" + c.Event.Kind + " event shows it"
 			}
-			done = append(done, fmt.Sprintf("%q (%s)", c.Description, how))
+			done = append(done, quoted(c.Description)+" ("+how+")")
 		}
 		fmt.Fprintf(&b, "Done when: %s\n", list(done))
 	} else {
@@ -750,21 +794,21 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 	}
 	var runs []string
 	if in.FirstTask != nil {
-		runs = append(runs, fmt.Sprintf("now: %q", in.FirstTask.Title))
+		runs = append(runs, "now: "+quoted(in.FirstTask.Title))
 	} else if s.Kind == assignments.KindProject {
 		runs = append(runs, "now: start on the objective")
 	}
 	for _, sc := range s.Schedules {
-		runs = append(runs, fmt.Sprintf("every %s: %q", shortDuration(sc.Every.Duration), sc.Title))
+		runs = append(runs, "every "+shortDuration(sc.Every.Duration)+": "+quoted(sc.Title))
 	}
 	for _, r := range s.Routes {
-		runs = append(runs, fmt.Sprintf("on %s/%s: %q", r.Source, r.Kind, r.Title))
+		runs = append(runs, "on "+r.Source+"/"+r.Kind+": "+quoted(r.Title))
 	}
 	fmt.Fprintf(&b, "Runs: %s\n", list(runs))
 	if in.FirstTask != nil {
-		fmt.Fprintf(&b, "First task instruction (written by the agent): %q\n", in.FirstTask.Objective)
+		fmt.Fprintf(&b, "First task instruction (written by the agent): %s\n", quoted(in.FirstTask.Objective))
 	}
-	return fmt.Sprintf("New %s %q", s.Kind, s.Name), strings.TrimSpace(b.String())
+	return fmt.Sprintf("New %s %s", s.Kind, quoted(s.Name)), strings.TrimSpace(b.String())
 }
 
 // ownerOnlyTools only ever reach the owner, so allowing them without approval widens nothing.
@@ -823,7 +867,7 @@ func (a *App) describePolicy(args json.RawMessage) (string, string) {
 	if b.Len() == 0 {
 		b.WriteString("No change to tools, budget or model limits.")
 	}
-	return fmt.Sprintf("New policy for %q", current.Name), strings.TrimSpace(b.String())
+	return "New policy for " + quoted(current.Name), strings.TrimSpace(b.String())
 }
 
 // PolicyChanges is what setting p on an assignment would change, as a policy card shows it.
