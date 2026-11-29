@@ -345,8 +345,9 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   reading a transcript: model-written, labelled as data, one line of at most 300 characters each,
   oldest first, paged with `notes_offset`, and withheld with the rest of a local-only assignment.
   Values under secret-looking keys and keychain references are redacted, and so are values that
-  follow a secret-looking word or `Bearer` in a note or the last agent message. Results are paged at
-  about 12 KB, every result carries the time it was read, and a turn may make at most 20 read calls.
+  follow a secret-looking word or `Bearer` in a note or the last agent message; after an
+  `Authorization` or `Cookie` header the rest of the line is redacted. Results are paged at about
+  12 KB, every result carries the time it was read, and a turn may make at most 20 read calls.
 - **Local-only work** is withheld rather than forcing the chat local: when the turn's model is
   not local, an assignment with `models.local_only` appears only by name and status, in the
   situation block and in every read tool.

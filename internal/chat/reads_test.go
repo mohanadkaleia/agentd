@@ -294,7 +294,16 @@ func TestReadsNeverShowSecrets(t *testing.T) {
 		// Longer than a step note keeps, so the cut falls inside the quoted value.
 		strings.Repeat("Reading the page. ", 14)+`Then "password": "SECRET14 SECRET15 SECRET16 SECRET17 SECRET18 SECRET19"`,
 		"The basic idea is to use a token to digest the page.",
-		"The API keys are stored in the keychain.")
+		"The API keys are stored in the keychain.",
+		"Requesting with Authorization: ApiKey SECRET20 SECRET21 next.",
+		"Signing with Authorization: AWS4-HMAC-SHA256 Credential=SECRET22/20260101/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=SECRET23",
+		"Sent Cookie: a=1; sessionid=SECRET24; theme=SECRET25 and then I continued.",
+		"Got Set-Cookie: sid=SECRET26; Path=/; HttpOnly",
+		`Posted {\"api_key\": \"SECRET27 SECRET28\", \"to\": \"desk\", \"Proxy-Authorization\": \"Custom SECRET29\"}`,
+		`Cut {\"password\": \"SECRET30 SECRET31`,
+		`It said \"token\": \"a\\\"SECRET32 SECRET33\" ok`,
+		"I asked for authorization from the owner.",
+		"The cookie banner blocked the page.")
 	got := w.ask("everything",
 		call("list_assignments", map[string]string{}), call("get_assignment", map[string]string{"id": refund}),
 		call("get_task", map[string]string{"id": task}), call("get_task", map[string]string{"id": task, "action_id": "act-s"}),
@@ -304,11 +313,16 @@ func TestReadsNeverShowSecrets(t *testing.T) {
 	if strings.Contains(all, "SECRET") || !strings.Contains(all, "[redacted]") || !strings.Contains(all, "refunds@airline.example") {
 		t.Fatalf("results leak a secret or hide everything:\n%s", all)
 	}
-	if !strings.Contains(all, "Sending with api_key=[redacted] and the header Authorization: Bearer [redacted] because the desk needs it.") {
-		t.Fatalf("the step note lost more than its secret values:\n%s", all)
+	// The closing quote of the JSON string shows that nothing follows the marker.
+	if !strings.Contains(all, `Sending with api_key=[redacted] and the header Authorization: [redacted]"`) {
+		t.Fatalf("the header's value should run to the end of the note, and no further:\n%s", all)
 	}
 	for _, want := range []string{
-		"Authorization: Basic [redacted] because the API needs it.",
+		`Calling with Authorization: [redacted]"`,
+		`Requesting with Authorization: [redacted]"`,
+		"The API key: [redacted] and the private key: [redacted] were in the email.",
+		"I asked for authorization from the owner.",
+		"The cookie banner blocked the page.",
 		"The basic idea is to use a token to digest the page.",
 		"The API keys are stored in the keychain.",
 	} {

@@ -649,14 +649,21 @@ func excerpt(s string, limit int) string {
 
 var secretKey = regexp.MustCompile(`(?i)(token|secret|passw|api[ _-]?key|authorization|cookie|credential|private[ _-]?key|bearer)`)
 
-// secretText finds a value in running text that follows a secret-looking word and ":" or
-// "=" (and a scheme word such as Basic, if there is one), or the word Bearer. A quoted
-// value may hold escaped quotes, and one that is never closed runs to the end of the text:
-// a step note can be cut in the middle of it.
-var secretText = regexp.MustCompile(`(?i)([\w-]*` + secretKey.String() + `[\w-]*["']?\s*[:=]\s*(?:(?:bearer|basic|digest|token)\s+)?|bearer\s+)("(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|\S+)`)
+// secretHeader finds the value of a header-like key (Authorization, Cookie, Set-Cookie,
+// Proxy-Authorization) in running text. The value runs to the end of the line: schemes and
+// cookie lists are not enumerated, so a one-line step note loses whatever follows the
+// header.
+var secretHeader = regexp.MustCompile(`(?i)([\w-]*(?:authorization|cookie)[\w-]*[\\"']*\s*[:=]\s*)[^\r\n]+`)
+
+// secretText finds a value that follows any other secret-looking word and ":" or "=" (and
+// a scheme word such as Basic, if there is one), or the word Bearer. A value may be quoted,
+// or quoted with backslash-escaped quotes as in JSON inside a string; a quoted value may
+// hold escaped quotes, and one that is never closed runs to the end of the text: a step
+// note can be cut in the middle of it.
+var secretText = regexp.MustCompile(`(?i)([\w-]*` + secretKey.String() + `[\w-]*[\\"']*\s*[:=]\s*(?:(?:bearer|basic|digest|token)\s+)?|bearer\s+)(\\"(?:\\\\.|\\[^"\\]|[^\\])*?(?:\\"|$)|"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|\S+)`)
 
 func scrubText(s string) string {
-	return secretText.ReplaceAllString(s, "${1}[redacted]")
+	return secretText.ReplaceAllString(secretHeader.ReplaceAllString(s, "${1}[redacted]"), "${1}[redacted]")
 }
 
 // redact replaces values under secret-looking keys and secret references with a marker,
