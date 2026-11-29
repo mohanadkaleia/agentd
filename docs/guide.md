@@ -4,10 +4,9 @@ Everything agentd can do, one feature per section. Start with the [README](../RE
 
 ## The conversation
 
-Talking to agentd is the main way to use it: in the terminal (`agentd chat`), in the web app, or
-from a Telegram bot on your phone. See [chat.md](chat.md) for the commands, the cards, what agentd
+Talking to agentd is the main way to use it: in the terminal (`agentd chat`) or in the web app. See [chat.md](chat.md) for the commands, the cards, what agentd
 can and cannot do from chat, the chat's budget, the terminal client's flags, exit codes
-and JSON output, and phone setup.
+and JSON output.
 
 - **Cards** bring everything that needs you into the conversation: approvals, proposals,
   questions from tasks, notifications, blocked tasks, actions with an unknown outcome, completed
@@ -49,7 +48,7 @@ skipped, and why is recorded with the run (the task page shows it). A run whose 
 it has started answering moves one tier up for its next attempt, unless you chose its model. A
 change applies from the task's next step, or from its next run when its transcript holds a
 provider's private data (Claude's thinking). Moving work from a local model to a cloud one says so
-when you choose it; from a paired phone it needs the `widen` setting. `/usage` shows spend per model.
+when you choose it. `/usage` shows spend per model.
 
 ## Job files
 

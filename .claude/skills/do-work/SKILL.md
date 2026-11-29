@@ -27,7 +27,7 @@ Merge automatically only when **all** of these hold:
 4. **No approval trigger** fired. A trigger fires when any of these is true:
    - the tech-lead plan, a triage, or either reviewer said `Owner approval needed: yes`;
    - `git diff --name-only origin/main...HEAD` includes `go.mod`, `go.sum`, `migrations/`,
-     `internal/gateway/`, `internal/policy/`, `internal/system/`, `internal/api/session.go`,
+     `internal/gateway/`, `internal/policy/`, `internal/state/system/`, `internal/api/session.go`,
      `cmd/agentd/keychain.go`, `CLAUDE.md`, `.claude/`, `.golangci.yml` or `.github/`;
    - the diff changes the `## Invariants` section of `ARCHITECTURE.md`;
    - the diff removes a command, flag or API route, or deletes stored data;

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"agentd/internal/audit"
 	"agentd/internal/ids"
+	"agentd/internal/logs"
 	"agentd/internal/policy"
 )
 
@@ -271,7 +271,7 @@ func (s *Store) createTx(ctx context.Context, tx *sql.Tx, kind Kind, name, objec
 	if n, _ := res.RowsAffected(); n == 0 {
 		return id, tx.QueryRowContext(ctx, `SELECT id FROM assignments WHERE builtin = ?`, builtin).Scan(&id)
 	}
-	if err := audit.Record(ctx, tx, now, id, "user", string(kind)+".created", id, map[string]string{"name": name}); err != nil {
+	if err := logs.Record(ctx, tx, now, id, "user", string(kind)+".created", id, map[string]string{"name": name}); err != nil {
 		return "", err
 	}
 	return id, nil
@@ -398,7 +398,7 @@ func (s *Store) transitionTx(ctx context.Context, tx *sql.Tx, id, actor, operati
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrTerminated
 	}
-	return audit.Record(ctx, tx, now, id, actor, kind+"."+operation, id, nil)
+	return logs.Record(ctx, tx, now, id, actor, kind+"."+operation, id, nil)
 }
 
 func (s *Store) SetPolicy(ctx context.Context, id string, p policy.Policy, actor string) (int64, error) {
@@ -435,7 +435,7 @@ func (s *Store) SetPolicyTx(ctx context.Context, tx *sql.Tx, id string, p policy
 		WHERE id = ? RETURNING policy_version`, string(body), now.UnixMilli(), id).Scan(&version); err != nil {
 		return 0, err
 	}
-	if err := audit.Record(ctx, tx, now, id, actor, string(kind)+".policy_updated", id, map[string]int64{"policy_version": version}); err != nil {
+	if err := logs.Record(ctx, tx, now, id, actor, string(kind)+".policy_updated", id, map[string]int64{"policy_version": version}); err != nil {
 		return 0, err
 	}
 	return version, nil
@@ -458,7 +458,7 @@ func (s *Store) SetState(ctx context.Context, id string, state json.RawMessage, 
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	if err := audit.Record(ctx, tx, now, id, actor, "assignment.state_updated", id, map[string]json.RawMessage{"state": state}); err != nil {
+	if err := logs.Record(ctx, tx, now, id, actor, "assignment.state_updated", id, map[string]json.RawMessage{"state": state}); err != nil {
 		return err
 	}
 	return tx.Commit()

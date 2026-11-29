@@ -6,9 +6,9 @@ import (
 	"fmt"
 
 	"agentd/internal/assignments"
+	"agentd/internal/assignments/watchdog"
 	"agentd/internal/policy"
 	"agentd/internal/scheduler"
-	"agentd/internal/watchdog"
 )
 
 type Spec struct {

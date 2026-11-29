@@ -13,7 +13,7 @@ import (
 
 	"agentd/internal/app"
 	"agentd/internal/chat"
-	"agentd/internal/model"
+	"agentd/internal/llm"
 	"agentd/internal/testutil"
 	"agentd/internal/tools"
 )
@@ -22,13 +22,13 @@ import (
 // every other task goes to Work. Cost is charged per call, in micro-dollars.
 type Agent struct {
 	mu    sync.Mutex
-	Turn  func(owner string, req model.Request) model.Message
-	Work  func(req model.Request) model.Message
+	Turn  func(owner string, req llm.Request) llm.Message
+	Work  func(req llm.Request) llm.Message
 	Cost  int64
 	calls map[string]int
 }
 
-func (a *Agent) Complete(_ context.Context, req model.Request) (model.Response, error) {
+func (a *Agent) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
 	a.mu.Lock()
 	if a.calls == nil {
 		a.calls = map[string]int{}
@@ -41,18 +41,18 @@ func (a *Agent) Complete(_ context.Context, req model.Request) (model.Response, 
 	a.calls[key]++
 	turn, work, cost := a.Turn, a.Work, a.Cost
 	a.mu.Unlock()
-	msg := model.Message{Content: "ok"}
+	msg := llm.Message{Content: "ok"}
 	switch {
 	case chatTurn && turn != nil:
 		msg = turn(OwnerSaid(req), req)
 	case !chatTurn && work != nil:
 		msg = work(req)
 	}
-	stop := model.StopEnd
+	stop := llm.StopEnd
 	if len(msg.ToolCalls) > 0 {
-		stop = model.StopToolUse
+		stop = llm.StopToolUse
 	}
-	return model.Response{Message: msg, StopReason: stop, Usage: model.Usage{CostMicros: cost}}, nil
+	return llm.Response{Message: msg, StopReason: stop, Usage: llm.Usage{CostMicros: cost}}, nil
 }
 
 // Calls counts model calls, for the chat ("chat") or other work ("work").
@@ -63,15 +63,15 @@ func (a *Agent) Calls(kind string) int {
 }
 
 // IsChatTurn reports whether a request is a conversation turn.
-func IsChatTurn(req model.Request) bool {
+func IsChatTurn(req llm.Request) bool {
 	return len(req.Messages) > 0 && strings.HasPrefix(req.Messages[0].Content, "You are agentd, the owner's personal agent")
 }
 
 // OwnerSaid returns the owner's latest words in a turn's request.
-func OwnerSaid(req model.Request) string {
+func OwnerSaid(req llm.Request) string {
 	for i := len(req.Messages) - 1; i >= 0; i-- {
 		m := req.Messages[i]
-		if m.Role == model.RoleUser && !strings.HasPrefix(m.Content, "[") && !strings.HasPrefix(m.Content, "Situation") &&
+		if m.Role == llm.RoleUser && !strings.HasPrefix(m.Content, "[") && !strings.HasPrefix(m.Content, "Situation") &&
 			!strings.HasPrefix(m.Content, "Summary of") {
 			return m.Content
 		}
@@ -80,15 +80,15 @@ func OwnerSaid(req model.Request) string {
 }
 
 // LastTool returns the content of the last tool result in a request, if the last message is one.
-func LastTool(req model.Request) (string, bool) {
+func LastTool(req llm.Request) (string, bool) {
 	last := req.Messages[len(req.Messages)-1]
-	return last.Content, last.Role == model.RoleTool
+	return last.Content, last.Role == llm.RoleTool
 }
 
 // Call builds a model message that calls one tool.
-func Call(id, name string, args any) model.Message {
+func Call(id, name string, args any) llm.Message {
 	b, _ := json.Marshal(args)
-	return model.Message{ToolCalls: []model.ToolCall{{ID: id, Name: name, Arguments: b}}}
+	return llm.Message{ToolCalls: []llm.ToolCall{{ID: id, Name: name, Arguments: b}}}
 }
 
 // World is agentd with one conversation, running on a fake clock.
@@ -161,13 +161,13 @@ func (w *World) Say(text string) chat.Message {
 func (w *World) Settle() {
 	w.T.Helper()
 	for range 200 {
-		if err := w.App.Runtime.Housekeeping(w.Ctx); err != nil {
+		if err := w.App.Runner.Housekeeping(w.Ctx); err != nil {
 			w.T.Logf("housekeeping: %v", err)
 		}
-		turn, _ := w.App.Runtime.RunOnceInteractive(w.Ctx, "interactive")
-		work, _ := w.App.Runtime.RunOnce(w.Ctx, "worker")
+		turn, _ := w.App.Runner.RunOnceInteractive(w.Ctx, "interactive")
+		work, _ := w.App.Runner.RunOnce(w.Ctx, "worker")
 		if !turn && !work {
-			if err := w.App.Runtime.Housekeeping(w.Ctx); err != nil {
+			if err := w.App.Runner.Housekeeping(w.Ctx); err != nil {
 				w.T.Logf("housekeeping: %v", err)
 			}
 			return

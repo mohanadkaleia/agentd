@@ -16,9 +16,9 @@ import (
 	"agentd/internal/app"
 	"agentd/internal/assignments"
 	"agentd/internal/chat"
-	"agentd/internal/model"
+	"agentd/internal/llm"
 	"agentd/internal/policy"
-	"agentd/internal/system"
+	"agentd/internal/state/system"
 	"agentd/internal/tasks"
 	"agentd/internal/testutil"
 	"agentd/internal/tools"
@@ -27,26 +27,26 @@ import (
 
 type provider struct {
 	mu       sync.Mutex
-	reply    func(req model.Request) (model.Message, error)
+	reply    func(req llm.Request) (llm.Message, error)
 	cost     int64
 	calls    int
-	requests []model.Request
+	requests []llm.Request
 }
 
-func (p *provider) Complete(_ context.Context, req model.Request) (model.Response, error) {
+func (p *provider) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
 	p.mu.Lock()
 	p.calls++
 	p.requests = append(p.requests, req)
 	reply, cost := p.reply, p.cost
 	p.mu.Unlock()
-	msg := model.Message{Content: "ok"}
+	msg := llm.Message{Content: "ok"}
 	if reply != nil {
 		var err error
 		if msg, err = reply(req); err != nil {
-			return model.Response{}, err
+			return llm.Response{}, err
 		}
 	}
-	return model.Response{Message: msg, StopReason: model.StopEnd, Usage: model.Usage{CostMicros: cost}}, nil
+	return llm.Response{Message: msg, StopReason: llm.StopEnd, Usage: llm.Usage{CostMicros: cost}}, nil
 }
 
 func (p *provider) count() int {
@@ -55,7 +55,7 @@ func (p *provider) count() int {
 	return p.calls
 }
 
-func (p *provider) last() model.Request {
+func (p *provider) last() llm.Request {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.requests[len(p.requests)-1]
@@ -97,7 +97,7 @@ func (w *world) say(text string) chat.Message {
 
 func (w *world) work() bool {
 	w.t.Helper()
-	worked, err := w.app.Runtime.RunOnce(w.ctx, "worker")
+	worked, err := w.app.Runner.RunOnce(w.ctx, "worker")
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func (w *world) work() bool {
 // drain runs turns until none is ready; drainAll also runs background work such as summaries.
 func (w *world) drain() {
 	for {
-		worked, err := w.app.Runtime.RunOnceInteractive(w.ctx, "interactive")
+		worked, err := w.app.Runner.RunOnceInteractive(w.ctx, "interactive")
 		if err != nil {
 			w.t.Fatal(err)
 		}
@@ -192,7 +192,7 @@ func TestReplyWrittenOnceWhenTheProcessDiesBeforeCommitting(t *testing.T) {
 		}
 		return hook(ctx, tx, r)
 	}
-	if _, err := w.app.Runtime.RunOnce(w.ctx, "first"); err == nil {
+	if _, err := w.app.Runner.RunOnce(w.ctx, "first"); err == nil {
 		t.Fatal("the release that was killed reported success")
 	}
 	if n := len(w.by(chat.Agent, chat.KindText)); n != 0 {
@@ -214,16 +214,16 @@ func TestReplyWrittenOnceWhenTheProcessDiesBeforeCommitting(t *testing.T) {
 func TestMessagesDuringATurnJoinTheNextTurn(t *testing.T) {
 	w := newWorld(t)
 	w.say("first")
-	w.model.reply = func(req model.Request) (model.Message, error) {
+	w.model.reply = func(req llm.Request) (llm.Message, error) {
 		if w.model.calls == 1 {
 			for _, text := range []string{"second", "third", "fourth"} {
 				w.say(text)
 			}
-			if worked, err := w.app.Runtime.RunOnce(w.ctx, "second-worker"); worked || err != nil {
+			if worked, err := w.app.Runner.RunOnce(w.ctx, "second-worker"); worked || err != nil {
 				t.Errorf("a second worker ran a turn while the first was running: %v, %v", worked, err)
 			}
 		}
-		return model.Message{Content: fmt.Sprintf("reply %d", w.model.calls)}, nil
+		return llm.Message{Content: fmt.Sprintf("reply %d", w.model.calls)}, nil
 	}
 	w.work()
 	if n := w.count(`SELECT COUNT(*) FROM tasks WHERE assignment_id = ?`, w.chatAsg); n != 2 {
@@ -232,7 +232,7 @@ func TestMessagesDuringATurnJoinTheNextTurn(t *testing.T) {
 	w.drain()
 	var owner []string
 	for _, m := range w.model.last().Messages {
-		if m.Role == model.RoleUser && !strings.Contains(m.Content, "Situation") && !strings.HasPrefix(m.Content, "[ids of") {
+		if m.Role == llm.RoleUser && !strings.Contains(m.Content, "Situation") && !strings.HasPrefix(m.Content, "[ids of") {
 			owner = append(owner, m.Content)
 		}
 	}
@@ -297,7 +297,7 @@ func TestUsedUpChatBudgetStopsRepliesButNotOtherWork(t *testing.T) {
 		t.Fatalf("notices = %+v, want one saying the budget is used up and how to raise it", notices)
 	}
 	a, _ := w.app.Assignments.Get(w.ctx, other)
-	b, _ := w.app.Runtime.Budget(w.ctx, a)
+	b, _ := w.app.Runner.Budget(w.ctx, a)
 	if a.Status != assignments.Active || b.SpentMicros != 0 {
 		t.Fatalf("other assignment: %s, spent %d; want untouched", a.Status, b.SpentMicros)
 	}
@@ -305,10 +305,10 @@ func TestUsedUpChatBudgetStopsRepliesButNotOtherWork(t *testing.T) {
 
 func TestFailedTurnSaysWhatHappened(t *testing.T) {
 	w := newWorld(t)
-	w.model.reply = func(model.Request) (model.Message, error) { return model.Message{}, errors.New("connection refused") }
+	w.model.reply = func(llm.Request) (llm.Message, error) { return llm.Message{}, errors.New("connection refused") }
 	w.say("hello")
 	for range 3 {
-		if _, err := w.app.Runtime.RunOnce(w.ctx, "worker"); err == nil {
+		if _, err := w.app.Runner.RunOnce(w.ctx, "worker"); err == nil {
 			t.Fatal("a turn whose model fails returned no error")
 		}
 		w.clock.Advance(time.Hour)
@@ -353,11 +353,11 @@ func TestLongConversationIsWindowedAndSummarised(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	w.model.reply = func(req model.Request) (model.Message, error) {
+	w.model.reply = func(req llm.Request) (llm.Message, error) {
 		if strings.HasPrefix(req.Messages[0].Content, "You keep a running summary") {
-			return model.Message{Content: "SUMMARY of the early messages"}, nil
+			return llm.Message{Content: "SUMMARY of the early messages"}, nil
 		}
-		return model.Message{Content: "reply"}, nil
+		return llm.Message{Content: "reply"}, nil
 	}
 	w.say("latest question")
 	w.work()
@@ -436,7 +436,7 @@ func TestLocalOnlyWorkIsWithheldFromACloudModel(t *testing.T) {
 		strings.Count(got, "next:") != 1 {
 		t.Fatalf("cloud situation:\n%s", got)
 	}
-	w.app.Runtime.ModelLocal = true
+	w.app.Runner.ModelLocal = true
 	w.say("and now?")
 	w.drain()
 	if got := situation(); strings.Contains(got, "withheld") || strings.Count(got, "next:") != 2 {
@@ -449,11 +449,11 @@ func TestTurnIsClaimedQuicklyWhileOrdinaryWorkersAreBusy(t *testing.T) {
 	defer cancel()
 	release := make(chan struct{})
 	defer close(release)
-	p := &provider{reply: func(req model.Request) (model.Message, error) {
+	p := &provider{reply: func(req llm.Request) (llm.Message, error) {
 		if !strings.HasPrefix(req.Messages[0].Content, "You are agentd, the owner's personal agent") {
 			<-release
 		}
-		return model.Message{Content: "ok"}, nil
+		return llm.Message{Content: "ok"}, nil
 	}}
 	db := testutil.Open(t, testutil.DBPath(t))
 	a := app.New(db, p, "cloud", tools.Registry{}, time.Now)
@@ -470,7 +470,7 @@ func TestTurnIsClaimedQuicklyWhileOrdinaryWorkersAreBusy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	go a.Runtime.Serve(ctx, "test", 3, time.Second, quietLog())
+	go a.Runner.Serve(ctx, "test", 3, time.Second, quietLog())
 	waitFor(t, 3*time.Second, func() bool {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE assignment_id = ? AND status = 'running'`, project).Scan(&n); err != nil {
@@ -503,7 +503,7 @@ func TestTurnIsClaimedQuicklyWhileOrdinaryWorkersAreBusy(t *testing.T) {
 		}
 		return n == 1
 	})
-	other := &chat.Service{DB: a.DB, Tasks: a.Tasks, Assignments: a.Assignments, Runtime: a.Runtime, Now: time.Now}
+	other := &chat.Service{DB: a.DB, Tasks: a.Tasks, Assignments: a.Assignments, Runner: a.Runner, Now: time.Now}
 	m, err = other.Post(ctx, chat.Post{ConversationID: conv, Text: "from another process", Channel: "cli"})
 	if err != nil {
 		t.Fatal(err)
@@ -564,8 +564,8 @@ func TestModelCommandShowsAndSetsTheConversationModel(t *testing.T) {
 	if chosen != "cloud" {
 		t.Fatalf("conversation model = %q", chosen)
 	}
-	w.model.reply = func(model.Request) (model.Message, error) {
-		return model.Message{Content: "/model strong and /model tsk_x auto"}, nil
+	w.model.reply = func(llm.Request) (llm.Message, error) {
+		return llm.Message{Content: "/model strong and /model tsk_x auto"}, nil
 	}
 	w.say("anything")
 	w.drain()

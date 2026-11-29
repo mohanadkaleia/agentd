@@ -8,7 +8,7 @@ import (
 	"text/tabwriter"
 
 	"agentd/internal/app"
-	"agentd/internal/overview"
+	"agentd/internal/state/overview"
 )
 
 func readJob(path string) (app.Spec, error) {
@@ -71,7 +71,7 @@ func export(ctx context.Context, a *app.App, id, format string) error {
 }
 
 func show(ctx context.Context, a *app.App, id string) error {
-	o, err := overview.Get(ctx, a.Runtime, id)
+	o, err := overview.Get(ctx, a.Runner, id)
 	if err != nil {
 		return err
 	}

@@ -14,7 +14,7 @@ import (
 	"agentd/internal/chat"
 	"agentd/internal/chat/chattest"
 	"agentd/internal/gateway"
-	"agentd/internal/model"
+	"agentd/internal/llm"
 	"agentd/internal/policy"
 	"agentd/internal/scheduler"
 	"agentd/internal/tasks"
@@ -29,7 +29,7 @@ var (
 )
 
 // called lists the tools a task's model has called so far, in order.
-func called(req model.Request) []string {
+func called(req llm.Request) []string {
 	var out []string
 	for _, m := range req.Messages {
 		for _, c := range m.ToolCalls {
@@ -39,7 +39,7 @@ func called(req model.Request) []string {
 	return out
 }
 
-func seen(req model.Request, text string) bool {
+func seen(req llm.Request, text string) bool {
 	for _, m := range req.Messages {
 		if strings.Contains(m.Content, text) {
 			return true
@@ -65,14 +65,14 @@ var refundProposal = map[string]any{
 }
 
 // owner's chat, scripted as a dialogue keyed by what the owner said.
-func chatTurn(owner string, req model.Request) model.Message {
+func chatTurn(owner string, req llm.Request) llm.Message {
 	result, afterTool := chattest.LastTool(req)
 	switch {
 	case strings.Contains(owner, "refund for my cancelled flight"):
 		if !afterTool {
 			return chattest.Call("p", "propose_assignment", refundProposal)
 		}
-		return model.Message{Content: "I drafted the project. Approve the proposal card to start."}
+		return llm.Message{Content: "I drafted the project. Approve the proposal card to start."}
 	case strings.Contains(owner, "how is it going"):
 		if !afterTool {
 			var situation string
@@ -89,9 +89,9 @@ func chatTurn(owner string, req model.Request) model.Message {
 			} `json:"result"`
 		}
 		if err := json.Unmarshal([]byte(result), &out); err != nil {
-			return model.Message{Content: "unreadable tool result: " + err.Error()}
+			return llm.Message{Content: "unreadable tool result: " + err.Error()}
 		}
-		return model.Message{Content: "It is in hand. Next: " + out.Result.Next}
+		return llm.Message{Content: "It is in hand. Next: " + out.Result.Next}
 	case strings.Contains(owner, "booking reference XY123"):
 		if !afterTool {
 			var ids []string
@@ -106,13 +106,13 @@ func chatTurn(owner string, req model.Request) model.Message {
 			}
 			return chattest.Call("f", chat.ForwardTool, map[string]string{"message_id": ids[len(ids)-1], "assignment_id": project})
 		}
-		return model.Message{Content: "I passed that on to the refund task, word for word."}
+		return llm.Message{Content: "I passed that on to the refund task, word for word."}
 	}
-	return model.Message{Content: "Noted."}
+	return llm.Message{Content: "Noted."}
 }
 
 // the refund task: email, ask about a voucher, follow up with what the owner added, wait.
-func refundTask(req model.Request) model.Message {
+func refundTask(req llm.Request) llm.Message {
 	done := called(req)
 	sends := strings.Count(strings.Join(done, ","), "send_email")
 	switch {
@@ -124,7 +124,7 @@ func refundTask(req model.Request) model.Message {
 		return chattest.Call("e2", "send_email", map[string]string{"to": refunds, "subject": "Re: Refund for LH123",
 			"body": "Booking reference XY123. I do not accept a voucher; please refund to my card."})
 	}
-	return model.Message{Content: "Asked for the refund twice; waiting for the airline."}
+	return llm.Message{Content: "Asked for the refund twice; waiting for the airline."}
 }
 
 func TestAWeekOfWorkingTogetherThroughChat(t *testing.T) {

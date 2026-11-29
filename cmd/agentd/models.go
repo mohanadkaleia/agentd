@@ -13,8 +13,8 @@ import (
 
 	"agentd/internal/app"
 	"agentd/internal/policy"
-	"agentd/internal/runtime"
-	"agentd/internal/system"
+	"agentd/internal/runner"
+	"agentd/internal/state/system"
 )
 
 // catalogueEntry is one configured model: its spec and an optional alias.
@@ -83,13 +83,13 @@ func (t tierFlags) Set(v string) error {
 	return nil
 }
 
-// configureModels installs the catalogue and tiers on the runtime, creating a provider for
+// configureModels installs the catalogue and tiers on the runner, creating a provider for
 // each model. Every tier must name a configured model.
 func configureModels(a *app.App, entries []catalogueEntry, tiers tierFlags, effort string) error {
 	if len(entries) == 0 {
 		return nil
 	}
-	rt := a.Runtime
+	rt := a.Runner
 	for i, e := range entries {
 		p, err := newProvider(e.spec, effort)
 		if err != nil {
@@ -99,7 +99,7 @@ func configureModels(a *app.App, entries []catalogueEntry, tiers tierFlags, effo
 			rt.Model, rt.ModelID, rt.ModelAlias, rt.ModelLocal = p, e.spec, e.alias, isLocal(e.spec)
 			continue
 		}
-		rt.Fallbacks = append(rt.Fallbacks, runtime.Candidate{ID: e.spec, Alias: e.alias, Provider: p, Local: isLocal(e.spec)})
+		rt.Fallbacks = append(rt.Fallbacks, runner.Candidate{ID: e.spec, Alias: e.alias, Provider: p, Local: isLocal(e.spec)})
 	}
 	rt.Tiers = map[string]string{}
 	for tier, target := range tiers {
@@ -114,25 +114,25 @@ func configureModels(a *app.App, entries []catalogueEntry, tiers tierFlags, effo
 // adoptCatalogue gives a command run beside `agentd serve` the models serve has, so choices
 // can be checked here; providers are not created.
 func adoptCatalogue(ctx context.Context, a *app.App, db *sql.DB) {
-	if a.Runtime.ModelID != "" {
+	if a.Runner.ModelID != "" {
 		return
 	}
 	live, _, err := system.Alive(ctx, db, time.Now())
 	if err != nil || len(live.Models) == 0 {
 		return
 	}
-	rt := a.Runtime
+	rt := a.Runner
 	for i, m := range live.Models {
 		if i == 0 {
 			rt.ModelID, rt.ModelAlias, rt.ModelLocal = m.ID, m.Alias, m.Local
 			continue
 		}
-		rt.Fallbacks = append(rt.Fallbacks, runtime.Candidate{ID: m.ID, Alias: m.Alias, Local: m.Local})
+		rt.Fallbacks = append(rt.Fallbacks, runner.Candidate{ID: m.ID, Alias: m.Alias, Local: m.Local})
 	}
 	rt.Tiers = live.Tiers
 }
 
-func catalogueInfo(rt *runtime.Runtime) ([]system.ModelInfo, map[string]string) {
+func catalogueInfo(rt *runner.Runner) ([]system.ModelInfo, map[string]string) {
 	var out []system.ModelInfo
 	for _, c := range rt.Catalogue() {
 		if c.ID != "" {
@@ -145,7 +145,7 @@ func catalogueInfo(rt *runtime.Runtime) ([]system.ModelInfo, map[string]string) 
 // printModels lists the catalogue, the tiers and whether each model's credential is
 // present (never its value).
 func printModels(a *app.App) error {
-	rt := a.Runtime
+	rt := a.Runner
 	if rt.ModelID == "" {
 		return fmt.Errorf("no models configured: pass -model or -models (or run it next to a running agentd serve)")
 	}

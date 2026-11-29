@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"agentd/internal/overview"
+	"agentd/internal/state/overview"
 )
 
 // cmdJobs lists the owner's jobs in two groups: the ones that keep running
@@ -38,12 +38,12 @@ func (s *Service) cmdJobs(ctx context.Context, c call) (string, error) {
 	var recurring, projects []job
 	width := 0
 	for _, id := range ids {
-		o, err := overview.Get(ctx, s.Runtime, id)
+		o, err := overview.Get(ctx, s.Runner, id)
 		if err != nil {
 			return "", err
 		}
 		a := o.Assignment
-		j := job{name: a.Name, next: nextWords(o.Next, s.Runtime.Now())}
+		j := job{name: a.Name, next: nextWords(o.Next, s.Runner.Now())}
 		if a.Status != "active" {
 			j.next = a.Status
 		}

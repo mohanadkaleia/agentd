@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"agentd/internal/model"
+	"agentd/internal/llm"
 	"agentd/internal/tasks"
 	"agentd/internal/tools"
 )
@@ -23,8 +23,8 @@ type followupArgs struct {
 	Reason     string  `json:"reason"`
 }
 
-func (*Followup) Definition() model.ToolDefinition {
-	return model.ToolDefinition{
+func (*Followup) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
 		Name:        "schedule_followup",
 		Description: "Schedule a follow-up task in this assignment to run after a delay, e.g. to check for a reply.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"after_hours":{"type":"number","minimum":0.1,"maximum":720},"reason":{"type":"string"}},"required":["after_hours","reason"]}`),

@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	adapterPrefix = "agentd/internal/model/"
+	adapterPrefix = "agentd/internal/llm/"
 	mcpSDK        = "github.com/modelcontextprotocol/"
 )
 
@@ -51,11 +51,11 @@ func TestOnlyAdaptersTouchProviders(t *testing.T) {
 					t.Errorf("%s imports adapter %s; only cmd/ may choose a provider", rel, pkg)
 				}
 			}
-			if strings.HasPrefix(pkg, mcpSDK) && dir != "internal/integrations/mcp" && !strings.HasPrefix(dir, "internal/integrations/mcp/") {
-				t.Errorf("%s imports the MCP SDK; only internal/integrations/mcp may", rel)
+			if strings.HasPrefix(pkg, mcpSDK) && dir != "internal/tools/mcp" && !strings.HasPrefix(dir, "internal/tools/mcp/") {
+				t.Errorf("%s imports the MCP SDK; only internal/tools/mcp may", rel)
 			}
 			for _, sdk := range providerSDKs {
-				if strings.HasPrefix(pkg, sdk) && !strings.HasPrefix(dir, "internal/model/") {
+				if strings.HasPrefix(pkg, sdk) && !strings.HasPrefix(dir, "internal/llm/") {
 					t.Errorf("%s imports provider SDK %s outside an adapter package", rel, pkg)
 				}
 			}
@@ -121,7 +121,7 @@ func TestOnlyGatewayRunsTools(t *testing.T) {
 
 func TestEngineDoesNotDependOnChat(t *testing.T) {
 	root := filepath.Join("..", "..")
-	for _, dir := range []string{"internal/runtime", "internal/gateway", "internal/scheduler", "internal/policy", "internal/tasks"} {
+	for _, dir := range []string{"internal/runner", "internal/gateway", "internal/scheduler", "internal/policy", "internal/tasks"} {
 		entries, err := filepath.Glob(filepath.Join(root, dir, "*.go"))
 		if err != nil {
 			t.Fatal(err)
@@ -159,7 +159,7 @@ func TestChatImportsNoProviderOrIntegration(t *testing.T) {
 		}
 		for _, imp := range f.Imports {
 			pkg, _ := strconv.Unquote(imp.Path.Value)
-			if strings.HasPrefix(pkg, "agentd/internal/integrations/") || strings.HasPrefix(pkg, adapterPrefix) {
+			if strings.HasPrefix(pkg, "agentd/internal/tools/") || pkg == "agentd/internal/notify/ntfy" || strings.HasPrefix(pkg, adapterPrefix) {
 				t.Errorf("%s imports %s; the conversation layer must not depend on a channel adapter or a model", path, pkg)
 			}
 			for _, sdk := range append(providerSDKs, mcpSDK) {
@@ -210,11 +210,11 @@ func TestNoToolDecidesApprovals(t *testing.T) {
 	}
 }
 
-// TestOnlyOwnerPathsWriteModelChoices keeps model choices out of tools: only the runtime's
+// TestOnlyOwnerPathsWriteModelChoices keeps model choices out of tools: only the runner's
 // owner setters, escalation, the conversation layer and migrations write them.
 func TestOnlyOwnerPathsWriteModelChoices(t *testing.T) {
 	root := filepath.Join("..", "..")
-	allowed := map[string]bool{"internal/runtime/models.go": true, "internal/chat/model.go": true, "internal/tasks/tasks.go": true}
+	allowed := map[string]bool{"internal/runner/models.go": true, "internal/chat/model.go": true, "internal/tasks/tasks.go": true}
 	writes := regexp.MustCompile(`(?i)(SET|,)\s*(model_override|model_tier)\s*=|UPDATE conversations SET model\b`)
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {

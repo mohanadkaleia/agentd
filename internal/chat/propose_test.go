@@ -11,7 +11,7 @@ import (
 	"agentd/internal/assignments"
 	"agentd/internal/chat"
 	"agentd/internal/gateway"
-	"agentd/internal/model"
+	"agentd/internal/llm"
 	"agentd/internal/policy"
 	"agentd/internal/tasks"
 	"agentd/internal/tools"
@@ -36,11 +36,11 @@ func refundSpec() map[string]any {
 func (w *world) propose(text, tool string, args any) chat.Message {
 	w.t.Helper()
 	b, _ := json.Marshal(args)
-	w.model.reply = func(req model.Request) (model.Message, error) {
-		if req.Messages[len(req.Messages)-1].Role == model.RoleTool {
-			return model.Message{Content: "Done."}, nil
+	w.model.reply = func(req llm.Request) (llm.Message, error) {
+		if req.Messages[len(req.Messages)-1].Role == llm.RoleTool {
+			return llm.Message{Content: "Done."}, nil
 		}
-		return model.Message{ToolCalls: []model.ToolCall{{ID: "p1", Name: tool, Arguments: b}}}, nil
+		return llm.Message{ToolCalls: []llm.ToolCall{{ID: "p1", Name: tool, Arguments: b}}}, nil
 	}
 	m := w.say(text)
 	w.drain()
@@ -109,7 +109,7 @@ func TestCrashAfterCreationIsReconciledToOneAssignment(t *testing.T) {
 			panic("killed after the assignment was written")
 		}
 	}
-	if _, err := w.app.Runtime.RunOnceInteractive(w.ctx, "first"); err == nil {
+	if _, err := w.app.Runner.RunOnceInteractive(w.ctx, "first"); err == nil {
 		t.Fatal("the simulated crash returned no error")
 	}
 	if status, _ := w.action("propose_assignment"); status != "dispatching" {
@@ -277,11 +277,11 @@ func TestOrdinaryWorkCannotPropose(t *testing.T) {
 	task, _ := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "t", Objective: "o"})
 	w.exec(`UPDATE assignments SET policy_json = '{"tools":{"propose_assignment":{"mode":"approval"},"pause_assignment":{"mode":"allow"}}}' WHERE id = ?`, project)
 	b, _ := json.Marshal(refundSpec())
-	w.model.reply = func(req model.Request) (model.Message, error) {
-		if req.Messages[len(req.Messages)-1].Role == model.RoleTool {
-			return model.Message{Content: "done"}, nil
+	w.model.reply = func(req llm.Request) (llm.Message, error) {
+		if req.Messages[len(req.Messages)-1].Role == llm.RoleTool {
+			return llm.Message{Content: "done"}, nil
 		}
-		return model.Message{ToolCalls: []model.ToolCall{{ID: "a", Name: "propose_assignment", Arguments: b},
+		return llm.Message{ToolCalls: []llm.ToolCall{{ID: "a", Name: "propose_assignment", Arguments: b},
 			{ID: "b", Name: "pause_assignment", Arguments: json.RawMessage(`{"assignment_id":"` + project + `"}`)}}}, nil
 	}
 	w.drainAll()
@@ -308,7 +308,7 @@ func TestApplyingAProposalTwiceCreatesOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	call.Arguments = json.RawMessage(args)
-	tool := w.app.Runtime.Tools["propose_assignment"]
+	tool := w.app.Runner.Tools["propose_assignment"]
 	if _, finding, err := tool.Reconcile(w.ctx, call); err != nil || finding != tools.NotHappened {
 		t.Fatalf("before applying: %v %v, want an authoritative not-happened", finding, err)
 	}
@@ -353,8 +353,8 @@ func TestAReplyCannotHideThatNoDraftWasMade(t *testing.T) {
 
 func TestADraftWrittenAsTextIsCalledOut(t *testing.T) {
 	w := newCardWorld(t)
-	w.model.reply = func(model.Request) (model.Message, error) {
-		return model.Message{Content: "Proposal draft created: {\"spec\": ...}. Please review and confirm it."}, nil
+	w.model.reply = func(llm.Request) (llm.Message, error) {
+		return llm.Message{Content: "Proposal draft created: {\"spec\": ...}. Please review and confirm it."}, nil
 	}
 	w.say("start a refund project")
 	w.drain()
@@ -362,8 +362,8 @@ func TestADraftWrittenAsTextIsCalledOut(t *testing.T) {
 	if len(notices) != 1 || !strings.Contains(notices[0].Text(), "Nothing is waiting for your approval") {
 		t.Fatalf("notices = %+v", notices)
 	}
-	w.model.reply = func(model.Request) (model.Message, error) {
-		return model.Message{Content: "Your refund project is going well. There are no approvals or other items waiting on you."}, nil
+	w.model.reply = func(llm.Request) (llm.Message, error) {
+		return llm.Message{Content: "Your refund project is going well. There are no approvals or other items waiting on you."}, nil
 	}
 	w.say("how is it going?")
 	w.drain()

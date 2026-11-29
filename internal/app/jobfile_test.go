@@ -12,9 +12,9 @@ import (
 
 	"agentd/internal/app"
 	"agentd/internal/assignments"
-	"agentd/internal/model"
-	"agentd/internal/model/scripted"
-	"agentd/internal/skills"
+	"agentd/internal/llm"
+	"agentd/internal/llm/scripted"
+	"agentd/internal/runner/skills"
 	"agentd/internal/testutil"
 	"agentd/internal/tools"
 )
@@ -42,7 +42,7 @@ func parse(t *testing.T, name string) app.Spec {
 func newApp(t *testing.T) *app.App {
 	t.Helper()
 	db := testutil.Open(t, testutil.DBPath(t))
-	a := app.New(db, scripted.Provider(func(model.Request) model.Message { return model.Message{} }), "scripted", tools.Registry{}, testutil.NewClock().Now)
+	a := app.New(db, scripted.Provider(func(llm.Request) llm.Message { return llm.Message{} }), "scripted", tools.Registry{}, testutil.NewClock().Now)
 	if err := skills.LoadDir(a.Skills, filepath.Join(examples, "skills")); err != nil {
 		t.Fatal(err)
 	}

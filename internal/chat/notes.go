@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"agentd/internal/ask"
-	"agentd/internal/model"
-	"agentd/internal/runtime"
+	"agentd/internal/llm"
+	"agentd/internal/runner"
 	"agentd/internal/tools"
 )
 
@@ -53,7 +53,7 @@ func (s *Service) cmdTell(ctx context.Context, c call) (string, error) {
 		}
 		target = id
 	}
-	task, when, err := s.Runtime.Tell(ctx, runtime.Note{Target: target, Text: strings.TrimSpace(strings.TrimPrefix(c.rest, c.args[0])),
+	task, when, err := s.Runner.Tell(ctx, runner.Note{Target: target, Text: strings.TrimSpace(strings.TrimPrefix(c.rest, c.args[0])),
 		By: "owner:" + c.channel})
 	if err != nil {
 		return "", err
@@ -74,8 +74,8 @@ type forwardArgs struct {
 	QuestionID   string `json:"question_id"`
 }
 
-func (f *Forward) Definition() model.ToolDefinition {
-	return model.ToolDefinition{Name: ForwardTool,
+func (f *Forward) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{Name: ForwardTool,
 		Description: "Pass one of the owner's own messages, word for word, to a running task (task_id or assignment_id) or as the answer to an open question (question_id). " +
 			"You choose only where it goes; the text is the owner's message exactly.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"message_id":{"type":"string","description":"id of the owner's message in this conversation"},
@@ -127,7 +127,7 @@ func (f *Forward) Execute(ctx context.Context, call tools.Invocation) (tools.Res
 		if target == "" {
 			target = in.AssignmentID
 		}
-		task, when, err := f.s.Runtime.Tell(ctx, runtime.Note{Target: target, Text: text, Source: in.MessageID, By: "owner (forwarded)"})
+		task, when, err := f.s.Runner.Tell(ctx, runner.Note{Target: target, Text: text, Source: in.MessageID, By: "owner (forwarded)"})
 		if err != nil {
 			return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 		}

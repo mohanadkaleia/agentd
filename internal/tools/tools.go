@@ -7,7 +7,7 @@ import (
 	"sort"
 	"time"
 
-	"agentd/internal/model"
+	"agentd/internal/llm"
 )
 
 type Effect string
@@ -49,7 +49,7 @@ type Result struct {
 }
 
 type Tool interface {
-	Definition() model.ToolDefinition
+	Definition() llm.ToolDefinition
 	Effect() Effect
 	Resource(args json.RawMessage) (string, error)
 	Execute(ctx context.Context, call Invocation) (Result, error)
@@ -139,8 +139,8 @@ func (r Registry) Lookup(name string) (Tool, bool) {
 	return t, ok
 }
 
-func (r Registry) Definitions(allowed func(name string) bool) []model.ToolDefinition {
-	defs := make([]model.ToolDefinition, 0, len(r))
+func (r Registry) Definitions(allowed func(name string) bool) []llm.ToolDefinition {
+	defs := make([]llm.ToolDefinition, 0, len(r))
 	for name, t := range r {
 		if allowed(name) {
 			defs = append(defs, t.Definition())

@@ -10,8 +10,8 @@ import (
 
 	"agentd/internal/app"
 	"agentd/internal/assignments"
-	"agentd/internal/model"
-	"agentd/internal/model/scripted"
+	"agentd/internal/llm"
+	"agentd/internal/llm/scripted"
 	"agentd/internal/policy"
 	"agentd/internal/scheduler"
 	"agentd/internal/tasks"
@@ -24,17 +24,17 @@ type eventsWorld struct {
 	app     *app.App
 	assign  string
 	opening []string
-	script  func(req model.Request) model.Message
+	script  func(req llm.Request) llm.Message
 }
 
 func newEventsWorld(t *testing.T, allowTaskEvents bool) *eventsWorld {
 	w := &eventsWorld{t: t}
 	clock := testutil.NewClock()
 	db := testutil.Open(t, testutil.DBPath(t))
-	w.app = app.New(db, scripted.Provider(func(req model.Request) model.Message {
+	w.app = app.New(db, scripted.Provider(func(req llm.Request) llm.Message {
 		if len(w.opening) == 0 {
 			for _, m := range req.Messages[1:] {
-				if m.Role == model.RoleUser {
+				if m.Role == llm.RoleUser {
 					w.opening = append(w.opening, m.Content)
 				}
 			}
@@ -76,7 +76,7 @@ func (w *eventsWorld) event(id, note string) {
 
 func (w *eventsWorld) drain() {
 	for range 30 {
-		if worked, _ := w.app.Runtime.RunOnce(context.Background(), "w"); !worked {
+		if worked, _ := w.app.Runner.RunOnce(context.Background(), "w"); !worked {
 			return
 		}
 	}
@@ -93,7 +93,7 @@ func (w *eventsWorld) onlyTask() tasks.Task {
 
 func TestEventsGroupedBeforeStartAreInTheOpeningMessages(t *testing.T) {
 	w := newEventsWorld(t, false)
-	w.script = func(model.Request) model.Message { return model.Message{Content: "done"} }
+	w.script = func(llm.Request) llm.Message { return llm.Message{Content: "done"} }
 	w.event("e1", "first")
 	w.event("e2", "second")
 	w.event("e3", "third")
@@ -111,18 +111,18 @@ func TestEventsGroupedBeforeStartAreInTheOpeningMessages(t *testing.T) {
 func TestEventArrivingMidRunMustBeReadBeforeFinishing(t *testing.T) {
 	w := newEventsWorld(t, true)
 	var sawNew string
-	w.script = func(req model.Request) model.Message {
+	w.script = func(req llm.Request) llm.Message {
 		last := req.Messages[len(req.Messages)-1]
 		switch {
-		case last.Role == model.RoleUser && strings.HasPrefix(last.Content, "Look into it."):
+		case last.Role == llm.RoleUser && strings.HasPrefix(last.Content, "Look into it."):
 			w.event("e2", "arrived mid-run")
-			return model.Message{Content: "done"}
-		case last.Role == model.RoleUser && strings.Contains(last.Content, "Call task_events"):
-			return model.Message{ToolCalls: []model.ToolCall{{ID: "te", Name: "task_events", Arguments: json.RawMessage(`{}`)}}}
-		case last.Role == model.RoleTool:
+			return llm.Message{Content: "done"}
+		case last.Role == llm.RoleUser && strings.Contains(last.Content, "Call task_events"):
+			return llm.Message{ToolCalls: []llm.ToolCall{{ID: "te", Name: "task_events", Arguments: json.RawMessage(`{}`)}}}
+		case last.Role == llm.RoleTool:
 			sawNew = last.Content
 		}
-		return model.Message{Content: "done"}
+		return llm.Message{Content: "done"}
 	}
 	w.event("e1", "first")
 	w.drain()
@@ -145,12 +145,12 @@ func TestEventArrivingMidRunMustBeReadBeforeFinishing(t *testing.T) {
 func TestNoNudgeWhenPolicyDoesNotAllowReadingEvents(t *testing.T) {
 	w := newEventsWorld(t, false)
 	calls := 0
-	w.script = func(req model.Request) model.Message {
+	w.script = func(req llm.Request) llm.Message {
 		calls++
 		if calls == 1 {
 			w.event("e2", "mid-run")
 		}
-		return model.Message{Content: "done"}
+		return llm.Message{Content: "done"}
 	}
 	w.event("e1", "first")
 	w.drain()
@@ -162,14 +162,14 @@ func TestNoNudgeWhenPolicyDoesNotAllowReadingEvents(t *testing.T) {
 func TestRetryingABlockedGroupedTaskYieldsTheGroupKey(t *testing.T) {
 	w := newEventsWorld(t, false)
 	ctx := context.Background()
-	w.script = func(model.Request) model.Message { return model.Message{Content: "done"} }
+	w.script = func(llm.Request) llm.Message { return llm.Message{Content: "done"} }
 	w.event("e1", "first")
 	first := w.onlyTask().ID
 	if _, err := w.app.DB.Exec(`UPDATE tasks SET status = 'blocked' WHERE id = ?`, first); err != nil {
 		t.Fatal(err)
 	}
 	w.event("e2", "second")
-	if err := w.app.Runtime.Retry(ctx, first, "test", ""); err != nil {
+	if err := w.app.Runner.Retry(ctx, first, "test", ""); err != nil {
 		t.Fatalf("retry with a newer open task on the same key: %v", err)
 	}
 	var keyed int

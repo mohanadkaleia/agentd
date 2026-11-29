@@ -10,9 +10,9 @@ import (
 	"time"
 
 	"agentd/internal/assignments"
-	"agentd/internal/audit"
 	"agentd/internal/ids"
-	"agentd/internal/model"
+	"agentd/internal/llm"
+	"agentd/internal/logs"
 	"agentd/internal/policy"
 	"agentd/internal/tools"
 )
@@ -101,7 +101,7 @@ func (o *Outbox) Notify(ctx context.Context, n Notification) (Result, error) {
 		res.ID, n.AssignmentID, n.TaskID, n.ActionID, n.DedupKey, n.Severity, n.Title, n.Body, res.Status, res.Reason, now.UnixMilli()); err != nil {
 		return Result{}, err
 	}
-	if err := audit.Record(ctx, tx, now, n.AssignmentID, "agent", "notification."+res.Status, res.ID,
+	if err := logs.Record(ctx, tx, now, n.AssignmentID, "agent", "notification."+res.Status, res.ID,
 		map[string]string{"dedup_key": n.DedupKey, "severity": string(n.Severity)}); err != nil {
 		return Result{}, err
 	}
@@ -126,7 +126,7 @@ func (o *Outbox) MarkDelivered(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	if err := audit.Record(ctx, tx, now, assignmentID, "user", "notification.delivered", id, nil); err != nil {
+	if err := logs.Record(ctx, tx, now, assignmentID, "user", "notification.delivered", id, nil); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -153,8 +153,8 @@ type toolArgs struct {
 	DedupKey string               `json:"dedup_key"`
 }
 
-func (*Tool) Definition() model.ToolDefinition {
-	return model.ToolDefinition{
+func (*Tool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
 		Name: "notify",
 		Description: "Tell the user about something that warrants their attention. Use a stable dedup_key per underlying issue " +
 			"(e.g. the thing and the date it happened) so the same issue is never reported twice.",

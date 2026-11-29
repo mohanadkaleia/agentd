@@ -10,13 +10,13 @@ import (
 	"time"
 
 	"agentd/internal/ids"
-	"agentd/internal/model"
+	"agentd/internal/llm"
 )
 
 type WebSearch struct{}
 
-func (WebSearch) Definition() model.ToolDefinition {
-	return model.ToolDefinition{
+func (WebSearch) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
 		Name:        "web_search",
 		Description: "Search the web and return result snippets.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}`),
@@ -81,8 +81,8 @@ func NewMailbox(ctx context.Context, db *sql.DB, delay time.Duration) (*Mailbox,
 	return &Mailbox{DB: db, Delay: delay}, nil
 }
 
-func (*Mailbox) Definition() model.ToolDefinition {
-	return model.ToolDefinition{
+func (*Mailbox) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
 		Name:        "send_email",
 		Description: "Send an email to a single recipient.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"to":{"type":"string"},"subject":{"type":"string"},"body":{"type":"string"}},"required":["to","subject","body"]}`),

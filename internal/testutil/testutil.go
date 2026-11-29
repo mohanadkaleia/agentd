@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"agentd/internal/store"
+	"agentd/internal/state/store"
 )
 
 type Clock struct {

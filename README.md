@@ -42,6 +42,6 @@ agentd help        # everything else
 ## More
 
 - [docs/guide.md](docs/guide.md): every feature, troubleshooting, running it as a Mac service
-- [docs/chat.md](docs/chat.md): the chat, the web app and your phone
+- [docs/chat.md](docs/chat.md): the chat and the web app
 - [docs/mcp.md](docs/mcp.md): connect Slack, Google Workspace and other tools
 - [ARCHITECTURE.md](ARCHITECTURE.md): how it works and the safety rules

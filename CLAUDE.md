@@ -1,7 +1,7 @@
 # agentd
 
 One Go process, one SQLite file. Read `ARCHITECTURE.md` (principles, invariants, package map) before
-changing `internal/gateway`, `internal/tasks`, `internal/runtime`, `internal/chat` or `migrations/`.
+changing `internal/gateway`, `internal/tasks`, `internal/runner`, `internal/chat` or `migrations/`.
 
 ## Simplicity first
 - Make the smallest change that solves the problem. No speculative options, flags or layers.
@@ -20,10 +20,10 @@ changing `internal/gateway`, `internal/tasks`, `internal/runtime`, `internal/cha
 
 ## Architecture rules (enforced by `internal/archtest` and the invariants)
 - Every side effect goes through `internal/gateway`. No tool, adapter or chat code performs one directly.
-- Only `internal/model/*` imports provider SDKs; only `cmd/` picks an adapter.
-- Only `internal/integrations/mcp` imports the MCP SDK.
+- Only `internal/llm/*` imports provider SDKs; only `cmd/` picks an adapter.
+- Only `internal/tools/mcp` imports the MCP SDK.
 - State that matters is written to SQLite in the same transaction as the decision that produced it.
-- The engine is domain-agnostic: no domain logic in `internal/runtime`.
+- The engine is domain-agnostic: no domain logic in `internal/runner`.
 - A change that breaks an invariant in `ARCHITECTURE.md` is wrong, even if tests pass. Update the
   document in the same change when a rule genuinely changes.
 

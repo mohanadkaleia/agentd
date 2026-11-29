@@ -10,19 +10,19 @@ import (
 
 	"agentd/internal/ask"
 	"agentd/internal/assignments"
+	"agentd/internal/assignments/outcomes"
+	"agentd/internal/assignments/watchdog"
 	"agentd/internal/chat"
-	"agentd/internal/delegation"
 	"agentd/internal/gateway"
-	"agentd/internal/model"
+	"agentd/internal/llm"
 	"agentd/internal/notify"
-	"agentd/internal/outcomes"
 	"agentd/internal/policy"
-	"agentd/internal/runtime"
+	"agentd/internal/runner"
+	"agentd/internal/runner/delegation"
+	"agentd/internal/runner/skills"
 	"agentd/internal/scheduler"
-	"agentd/internal/skills"
 	"agentd/internal/tasks"
 	"agentd/internal/tools"
-	"agentd/internal/watchdog"
 )
 
 type App struct {
@@ -36,11 +36,11 @@ type App struct {
 	Outcomes    *outcomes.Evaluator
 	Watchdog    *watchdog.Watchdog
 	Skills      skills.Registry
-	Runtime     *runtime.Runtime
+	Runner      *runner.Runner
 	Chat        *chat.Service
 }
 
-func New(db *sql.DB, provider model.Provider, modelID string, registry tools.Registry, now func() time.Time) *App {
+func New(db *sql.DB, provider llm.Provider, modelID string, registry tools.Registry, now func() time.Time) *App {
 	a := &assignments.Store{DB: db, Now: now}
 	t := &tasks.Store{DB: db, Now: now}
 	outbox := &notify.Outbox{DB: db, Assignments: a, Now: now}
@@ -66,7 +66,7 @@ func New(db *sql.DB, provider model.Provider, modelID string, registry tools.Reg
 	g := &gateway.Gateway{DB: db, Tools: all, Assignments: a, Tasks: t, Now: now, ApprovalTTL: 24 * time.Hour, RecheckEvery: time.Minute}
 	sch := &scheduler.Scheduler{DB: db, Tasks: t, Now: now}
 	sk := skills.Registry{}
-	rt := &runtime.Runtime{
+	rt := &runner.Runner{
 		DB:          db,
 		Tasks:       t,
 		Assignments: a,
@@ -84,13 +84,12 @@ func New(db *sql.DB, provider model.Provider, modelID string, registry tools.Reg
 
 		MaxRejectedCompletions: 2,
 	}
-	conversations := &chat.Service{DB: db, Tasks: t, Assignments: a, Runtime: rt, Now: now, Wake: rt.Wake}
-	reads := &chat.Reads{DB: db, Runtime: rt, Now: now}
+	conversations := &chat.Service{DB: db, Tasks: t, Assignments: a, Runner: rt, Now: now, Wake: rt.Wake}
+	reads := &chat.Reads{DB: db, Runner: rt, Now: now}
 	for _, tool := range append(reads.Tools(), conversations.Forward()) {
 		all[tool.Definition().Name] = tool
 	}
 	t.OnRelease = conversations.Released
-	deliverer.Covered = conversations.Covered
 	rt.Opener = conversations
 	rt.Chooser = conversations
 	rt.Deltas = conversations
@@ -108,7 +107,7 @@ func New(db *sql.DB, provider model.Provider, modelID string, registry tools.Reg
 				note = "the provider confirmed the action did not take effect; decide whether to try again"
 			}
 			err := rt.Retry(ctx, settled.TaskID, "gateway", note)
-			if err != nil && !errors.Is(err, runtime.ErrNotBlocked) && !errors.Is(err, runtime.ErrUnresolvedWork) {
+			if err != nil && !errors.Is(err, runner.ErrNotBlocked) && !errors.Is(err, runner.ErrUnresolvedWork) {
 				return err
 			}
 		}
@@ -150,7 +149,7 @@ func New(db *sql.DB, provider model.Provider, modelID string, registry tools.Reg
 		Outcomes:    evaluator,
 		Watchdog:    dog,
 		Skills:      sk,
-		Runtime:     rt,
+		Runner:      rt,
 		Chat:        conversations,
 	}
 	for _, tool := range app.proposals() {
@@ -169,7 +168,7 @@ func (a *App) PolicyWarnings(p policy.Policy) []string {
 	sort.Strings(names)
 	var out []string
 	for _, name := range names {
-		tool, ok := a.Runtime.Tools[name]
+		tool, ok := a.Runner.Tools[name]
 		if !ok {
 			out = append(out, fmt.Sprintf("the rule for %q has no effect: no tool by that name is registered", name))
 			continue

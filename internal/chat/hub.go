@@ -61,7 +61,7 @@ type deltas struct {
 	subs map[chan Delta]struct{}
 }
 
-// Delta implements runtime.DeltaSink. It never blocks the turn.
+// Delta implements runner.DeltaSink. It never blocks the turn.
 func (s *Service) Delta(taskID, text string) { s.publish(Delta{TaskID: taskID, Text: text}) }
 
 func (s *Service) Restarted(taskID string) { s.publish(Delta{TaskID: taskID, Restarted: true}) }

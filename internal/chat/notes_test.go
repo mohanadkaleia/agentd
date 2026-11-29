@@ -10,13 +10,13 @@ import (
 
 	"agentd/internal/ask"
 	"agentd/internal/assignments"
+	"agentd/internal/assignments/watchdog"
 	"agentd/internal/chat"
 	"agentd/internal/gateway"
-	"agentd/internal/model"
+	"agentd/internal/llm"
 	"agentd/internal/policy"
-	"agentd/internal/runtime"
+	"agentd/internal/runner"
 	"agentd/internal/tasks"
-	"agentd/internal/watchdog"
 )
 
 // work makes a project whose one task runs the given script.
@@ -30,19 +30,19 @@ func (w *world) job(rules map[string]policy.Rule) (project, task string) {
 	return project, task
 }
 
-func (w *world) transcript(task string) []model.Message {
+func (w *world) transcript(task string) []llm.Message {
 	w.t.Helper()
-	msgs, err := w.app.Runtime.Transcript(w.ctx, task)
+	msgs, err := w.app.Runner.Transcript(w.ctx, task)
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	return msgs
 }
 
-func notes(msgs []model.Message) []int {
+func notes(msgs []llm.Message) []int {
 	var at []int
 	for i, m := range msgs {
-		if m.Role == model.RoleUser && strings.HasPrefix(m.Content, runtime.NotePrefix) {
+		if m.Role == llm.RoleUser && strings.HasPrefix(m.Content, runner.NotePrefix) {
 			at = append(at, i)
 		}
 	}
@@ -51,7 +51,7 @@ func notes(msgs []model.Message) []int {
 
 func (w *world) tell(task, text string) string {
 	w.t.Helper()
-	_, when, err := w.app.Runtime.Tell(w.ctx, runtime.Note{Target: task, Text: text, By: "owner"})
+	_, when, err := w.app.Runner.Tell(w.ctx, runner.Note{Target: task, Text: text, By: "owner"})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -62,19 +62,19 @@ func TestNoteToARunningTaskArrivesOnceAfterToolResults(t *testing.T) {
 	w := newCardWorld(t)
 	_, task := w.job(map[string]policy.Rule{"send": {Mode: policy.Allow}})
 	step := 0
-	w.model.reply = func(req model.Request) (model.Message, error) {
+	w.model.reply = func(req llm.Request) (llm.Message, error) {
 		step++
 		switch step {
 		case 1:
 			w.tell(task, "Also mention booking reference XY123.")
-			return model.Message{ToolCalls: []model.ToolCall{{ID: "s1", Name: "send", Arguments: json.RawMessage(`{"to":"a@x"}`)}}}, nil
+			return llm.Message{ToolCalls: []llm.ToolCall{{ID: "s1", Name: "send", Arguments: json.RawMessage(`{"to":"a@x"}`)}}}, nil
 		}
-		return model.Message{Content: "done"}, nil
+		return llm.Message{Content: "done"}, nil
 	}
 	w.drainAll()
 	msgs := w.transcript(task)
 	at := notes(msgs)
-	if len(at) != 1 || msgs[at[0]-1].Role != model.RoleTool || !strings.HasSuffix(msgs[at[0]].Content, "Also mention booking reference XY123.") {
+	if len(at) != 1 || msgs[at[0]-1].Role != llm.RoleTool || !strings.HasSuffix(msgs[at[0]].Content, "Also mention booking reference XY123.") {
 		t.Fatalf("notes at %v in %+v", at, msgs)
 	}
 }
@@ -83,12 +83,12 @@ func TestNoteToATaskAboutToFinishIsReadFirst(t *testing.T) {
 	w := newCardWorld(t)
 	_, task := w.job(nil)
 	calls := 0
-	w.model.reply = func(req model.Request) (model.Message, error) {
+	w.model.reply = func(req llm.Request) (llm.Message, error) {
 		calls++
 		if calls == 1 {
 			w.tell(task, "Wait: use the new address.")
 		}
-		return model.Message{Content: "finished"}, nil
+		return llm.Message{Content: "finished"}, nil
 	}
 	w.drainAll()
 	if calls != 2 || len(notes(w.transcript(task))) != 1 {
@@ -99,11 +99,11 @@ func TestNoteToATaskAboutToFinishIsReadFirst(t *testing.T) {
 func TestNoteSurvivesACrashMidToolCall(t *testing.T) {
 	w := newCardWorld(t)
 	_, task := w.job(map[string]policy.Rule{"send": {Mode: policy.Allow}})
-	w.model.reply = func(req model.Request) (model.Message, error) {
-		if req.Messages[len(req.Messages)-1].Role == model.RoleUser && !strings.HasPrefix(req.Messages[len(req.Messages)-1].Content, runtime.NotePrefix) {
-			return model.Message{ToolCalls: []model.ToolCall{{ID: "s1", Name: "send", Arguments: json.RawMessage(`{"to":"a@x"}`)}}}, nil
+	w.model.reply = func(req llm.Request) (llm.Message, error) {
+		if req.Messages[len(req.Messages)-1].Role == llm.RoleUser && !strings.HasPrefix(req.Messages[len(req.Messages)-1].Content, runner.NotePrefix) {
+			return llm.Message{ToolCalls: []llm.ToolCall{{ID: "s1", Name: "send", Arguments: json.RawMessage(`{"to":"a@x"}`)}}}, nil
 		}
-		return model.Message{Content: "done"}, nil
+		return llm.Message{Content: "done"}, nil
 	}
 	crashed := false
 	w.app.Gateway.AfterExecute = func(gateway.Action) {
@@ -113,7 +113,7 @@ func TestNoteSurvivesACrashMidToolCall(t *testing.T) {
 			panic("killed mid tool call")
 		}
 	}
-	if _, err := w.app.Runtime.RunOnce(w.ctx, "first"); err == nil {
+	if _, err := w.app.Runner.RunOnce(w.ctx, "first"); err == nil {
 		t.Fatal("the simulated crash returned no error")
 	}
 	w.clock.Advance(time.Minute)
@@ -136,7 +136,7 @@ func TestNoteByTaskState(t *testing.T) {
 		t.Fatalf("note to a task waiting for approval said %q", when)
 	}
 	w.exec(`UPDATE tasks SET status = 'completed' WHERE id = ?`, task)
-	if _, _, err := w.app.Runtime.Tell(w.ctx, runtime.Note{Target: task, Text: "too late", By: "owner"}); !errors.Is(err, runtime.ErrTaskFinished) {
+	if _, _, err := w.app.Runner.Tell(w.ctx, runner.Note{Target: task, Text: "too late", By: "owner"}); !errors.Is(err, runner.ErrTaskFinished) {
 		t.Fatalf("note to a completed task = %v", err)
 	}
 }
@@ -149,7 +149,7 @@ func TestForwardCopiesTheOwnersWordsOnly(t *testing.T) {
 	reply := w.by(chat.Agent, chat.KindText)[0]
 	forward := func(message string) string {
 		args, _ := json.Marshal(map[string]string{"message_id": message, "task_id": task})
-		return w.ask("send that to the refund task", model.ToolCall{Name: chat.ForwardTool, Arguments: args})[0]
+		return w.ask("send that to the refund task", llm.ToolCall{Name: chat.ForwardTool, Arguments: args})[0]
 	}
 	if got := forward(reply.ID); !strings.Contains(got, "not the owner's own message") {
 		t.Fatalf("forwarding the agent's own reply = %s", got)
@@ -173,12 +173,12 @@ func TestForwardCopiesTheOwnersWordsOnly(t *testing.T) {
 func (w *world) asking(args string) (project, task string) {
 	w.t.Helper()
 	project, task = w.job(map[string]policy.Rule{ask.Name: {Mode: policy.Allow}})
-	w.model.reply = func(req model.Request) (model.Message, error) {
+	w.model.reply = func(req llm.Request) (llm.Message, error) {
 		last := req.Messages[len(req.Messages)-1]
-		if last.Role == model.RoleTool {
-			return model.Message{Content: "got: " + last.Content}, nil
+		if last.Role == llm.RoleTool {
+			return llm.Message{Content: "got: " + last.Content}, nil
 		}
-		return model.Message{ToolCalls: []model.ToolCall{{ID: "q1", Name: ask.Name, Arguments: json.RawMessage(args)}}}, nil
+		return llm.Message{ToolCalls: []llm.ToolCall{{ID: "q1", Name: ask.Name, Arguments: json.RawMessage(args)}}}, nil
 	}
 	w.drainAll()
 	return project, task
@@ -239,8 +239,8 @@ func TestAskTwiceAfterACrashMakesOneQuestion(t *testing.T) {
 	w := newCardWorld(t)
 	w.project("x", policy.Policy{})
 	_, task := w.job(map[string]policy.Rule{ask.Name: {Mode: policy.Allow}})
-	w.model.reply = func(req model.Request) (model.Message, error) {
-		return model.Message{ToolCalls: []model.ToolCall{{ID: "q1", Name: ask.Name, Arguments: json.RawMessage(`{"question":"Which?"}`)}}}, nil
+	w.model.reply = func(req llm.Request) (llm.Message, error) {
+		return llm.Message{ToolCalls: []llm.ToolCall{{ID: "q1", Name: ask.Name, Arguments: json.RawMessage(`{"question":"Which?"}`)}}}, nil
 	}
 	crashed := false
 	w.app.Gateway.AfterExecute = func(gateway.Action) {
@@ -249,7 +249,7 @@ func TestAskTwiceAfterACrashMakesOneQuestion(t *testing.T) {
 			panic("killed after asking")
 		}
 	}
-	if _, err := w.app.Runtime.RunOnce(w.ctx, "first"); err == nil {
+	if _, err := w.app.Runner.RunOnce(w.ctx, "first"); err == nil {
 		t.Fatal("the simulated crash returned no error")
 	}
 	w.clock.Advance(time.Minute)
@@ -270,7 +270,7 @@ func TestUnansweredQuestionExpires(t *testing.T) {
 		w := newCardWorld(t)
 		_, task := w.asking(tc.args)
 		w.clock.Advance(3 * time.Hour)
-		if err := w.app.Runtime.Housekeeping(w.ctx); err != nil {
+		if err := w.app.Runner.Housekeeping(w.ctx); err != nil {
 			t.Fatal(err)
 		}
 		w.drainAll()
@@ -320,11 +320,11 @@ func TestQuestionLimits(t *testing.T) {
 func TestOnlyAssignmentsWithARuleMayAsk(t *testing.T) {
 	w := newCardWorld(t)
 	_, task := w.job(nil)
-	w.model.reply = func(req model.Request) (model.Message, error) {
-		if req.Messages[len(req.Messages)-1].Role == model.RoleTool {
-			return model.Message{Content: "ok"}, nil
+	w.model.reply = func(req llm.Request) (llm.Message, error) {
+		if req.Messages[len(req.Messages)-1].Role == llm.RoleTool {
+			return llm.Message{Content: "ok"}, nil
 		}
-		return model.Message{ToolCalls: []model.ToolCall{{ID: "q", Name: ask.Name, Arguments: json.RawMessage(`{"question":"?"}`)}}}, nil
+		return llm.Message{ToolCalls: []llm.ToolCall{{ID: "q", Name: ask.Name, Arguments: json.RawMessage(`{"question":"?"}`)}}}, nil
 	}
 	w.drainAll()
 	var status string
@@ -352,8 +352,8 @@ func TestOverdueWorkWaitingOnAQuestionNamesIt(t *testing.T) {
 	if _, err := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: watch, Title: "brief", Objective: "o"}); err != nil {
 		t.Fatal(err)
 	}
-	w.model.reply = func(model.Request) (model.Message, error) {
-		return model.Message{ToolCalls: []model.ToolCall{{ID: "q", Name: ask.Name, Arguments: json.RawMessage(`{"question":"Which topics today?"}`)}}}, nil
+	w.model.reply = func(llm.Request) (llm.Message, error) {
+		return llm.Message{ToolCalls: []llm.ToolCall{{ID: "q", Name: ask.Name, Arguments: json.RawMessage(`{"question":"Which topics today?"}`)}}}, nil
 	}
 	w.drainAll()
 	w.clock.Advance(30 * time.Hour)

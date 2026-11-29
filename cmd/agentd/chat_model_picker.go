@@ -6,7 +6,7 @@ import (
 	"strings"
 	"unicode"
 
-	"agentd/internal/runtime"
+	"agentd/internal/runner"
 )
 
 // modelPicker opens a dialog to choose this conversation's model, the way /model <choice>
@@ -14,7 +14,7 @@ import (
 func (t *tui) modelPicker() bool {
 	a := t.c.app
 	adoptCatalogue(t.ctx, a, a.DB)
-	models := a.Runtime.Catalogue()
+	models := a.Runner.Catalogue()
 	if len(models) == 0 || models[0].ID == "" {
 		return false
 	}
@@ -28,8 +28,8 @@ func (t *tui) modelPicker() bool {
 		return func() tea.Cmd { return t.submit("/model " + value) }
 	}
 	auto := "agentd picks per message"
-	if fast, ok := a.Runtime.Tiers["fast"]; ok {
-		auto = modelName(a.Runtime, fast) + " for chat, bigger models for harder work"
+	if fast, ok := a.Runner.Tiers["fast"]; ok {
+		auto = modelName(a.Runner, fast) + " for chat, bigger models for harder work"
 	}
 	d.opts = append(d.opts, tuiOption{label: mark("Automatic", current == ""), note: auto, run: choose("auto")})
 	for _, m := range models {
@@ -45,7 +45,7 @@ func (t *tui) modelPicker() bool {
 	}
 	for _, tier := range []string{"fast", "default", "strong"} {
 		if current == tier {
-			d.opts = append(d.opts, tuiOption{label: mark("Tier "+tier, true), note: modelName(a.Runtime, a.Runtime.Tiers[tier]), run: choose(tier)})
+			d.opts = append(d.opts, tuiOption{label: mark("Tier "+tier, true), note: modelName(a.Runner, a.Runner.Tiers[tier]), run: choose(tier)})
 			d.at = len(d.opts) - 1
 		}
 	}
@@ -62,7 +62,7 @@ func mark(label string, on bool) string {
 }
 
 // modelName is the friendly name of a configured model, alias or id.
-func modelName(r *runtime.Runtime, value string) string {
+func modelName(r *runner.Runner, value string) string {
 	for _, m := range r.Catalogue() {
 		if m.ID == value || (m.Alias != "" && m.Alias == value) {
 			return prettyModel(m.ID)
@@ -97,7 +97,7 @@ func prettyModel(id string) string {
 	return out
 }
 
-func modelNote(m runtime.Candidate) string {
+func modelNote(m runner.Candidate) string {
 	if m.Local {
 		return "runs on this machine"
 	}

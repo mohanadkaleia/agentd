@@ -16,15 +16,15 @@ import (
 	"agentd/internal/api"
 	"agentd/internal/app"
 	"agentd/internal/assignments"
-	"agentd/internal/integrations/mcp"
-	"agentd/internal/model"
-	"agentd/internal/model/scripted"
+	"agentd/internal/llm"
+	"agentd/internal/llm/scripted"
 	"agentd/internal/notify"
-	"agentd/internal/system"
+	"agentd/internal/state/system"
 	"agentd/internal/tasks"
 	"agentd/internal/testutil"
 	"agentd/internal/testutil/airline"
 	"agentd/internal/tools"
+	"agentd/internal/tools/mcp"
 )
 
 const token = "test-token-0123456789abcdef0123456789abcdef"
@@ -78,7 +78,7 @@ func (e *env) do(method, path string, body any, out any) int {
 
 func (e *env) drain() {
 	for range 50 {
-		worked, _ := e.app.Runtime.RunOnce(context.Background(), "w")
+		worked, _ := e.app.Runner.RunOnce(context.Background(), "w")
 		if !worked {
 			return
 		}
@@ -281,7 +281,7 @@ func TestNotificationsCanBeAcknowledged(t *testing.T) {
 func TestEmergencyStopHaltsMidRunAndResumes(t *testing.T) {
 	var e *env
 	halted := false
-	e = setup(t, func(req model.Request) model.Message {
+	e = setup(t, func(req llm.Request) llm.Message {
 		if !halted {
 			halted = true
 			var out map[string]any
@@ -306,7 +306,7 @@ func TestEmergencyStopHaltsMidRunAndResumes(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("%d actions progressed past prepared while halted", n)
 	}
-	if worked, _ := e.app.Runtime.RunOnce(ctx, "w"); worked {
+	if worked, _ := e.app.Runner.RunOnce(ctx, "w"); worked {
 		t.Fatal("a task was claimed while halted")
 	}
 	if st, _ := system.Get(ctx, e.app.DB); !st.Halted || st.Reason != "testing" {

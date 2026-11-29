@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"agentd/internal/model"
+	"agentd/internal/llm"
 	"agentd/internal/tools"
 )
 
@@ -27,8 +27,8 @@ type linkedEvent struct {
 	Payload    json.RawMessage `json:"payload"`
 }
 
-func (*TaskEvents) Definition() model.ToolDefinition {
-	return model.ToolDefinition{
+func (*TaskEvents) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
 		Name: TaskEventsTool,
 		Description: "List the events linked to this task, including ones that arrived after it started (for example, more " +
 			"updates about the same item). Events marked new have not been shown to you before.",

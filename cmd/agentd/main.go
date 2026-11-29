@@ -23,19 +23,19 @@ import (
 	"agentd/internal/app"
 	"agentd/internal/ask"
 	"agentd/internal/assignments"
-	"agentd/internal/integrations/gmail"
-	"agentd/internal/integrations/mcp"
-	"agentd/internal/integrations/portfolio"
-	"agentd/internal/integrations/web"
-	"agentd/internal/model"
-	"agentd/internal/model/anthropic"
-	"agentd/internal/model/ollama"
-	"agentd/internal/runtime"
+	"agentd/internal/llm"
+	"agentd/internal/llm/anthropic"
+	"agentd/internal/llm/ollama"
+	"agentd/internal/runner"
+	"agentd/internal/runner/skills"
 	"agentd/internal/scheduler"
-	"agentd/internal/skills"
-	"agentd/internal/store"
-	"agentd/internal/system"
+	"agentd/internal/state/store"
+	"agentd/internal/state/system"
 	"agentd/internal/tools"
+	"agentd/internal/tools/gmail"
+	"agentd/internal/tools/mcp"
+	"agentd/internal/tools/portfolio"
+	"agentd/internal/tools/web"
 )
 
 // help is what `agentd help` prints; usage, below, lists every command.
@@ -61,7 +61,7 @@ Jobs
 Connections
   agentd models                   models in use and whether their credentials are present
   agentd mcp add <name> <url>     connect an MCP server (agentd mcp presets lists ready ones)
-  agentd gmail auth | ntfy setup | channel pair telegram
+  agentd gmail auth | ntfy setup
 
   agentd help all                 every command with its flags
   agentd version
@@ -112,7 +112,6 @@ commands:
   retry <task-id> [note]               continue a blocked task in its existing run
   resolve <action-id> happened|not-happened [note]
                                        settle an action whose outcome could not be determined
-  channel pair|list|set|revoke telegram talk to agentd from a Telegram bot on your phone (docs/chat.md)
   models                               configured models, their aliases and tiers, and whether credentials are present
   task model <task-id> <model|tier|auto>
                                        choose the model for one task (checked against its models policy)
@@ -260,9 +259,6 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 	if args[0] == "mcp" {
 		return mcpCommand(ctx, db, filepath.Dir(*dbPath), args[1:])
 	}
-	if args[0] == "channel" {
-		return channelCommand(ctx, db, args[1:])
-	}
 	cmd := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	workers := cmd.Int("workers", 3, "concurrent workers")
 	listen := cmd.String("listen", "", "HTTP API address, e.g. 127.0.0.1:7777 (off when empty)")
@@ -288,7 +284,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 		return err
 	}
 
-	var provider model.Provider
+	var provider llm.Provider
 	if args[0] == "serve" || *modelSpec != "" {
 		if provider, err = newProvider(*modelSpec, *effort); err != nil {
 			return err
@@ -372,8 +368,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 		if servers != nil {
 			servers.Poll(ctx, a.Scheduler)
 		}
-		startTelegram(ctx, a, log)
-		models, tierMap := catalogueInfo(a.Runtime)
+		models, tierMap := catalogueInfo(a.Runner)
 		tokenPath := ""
 		if *listen != "" && os.Getenv("AGENTD_API_TOKEN") == "" {
 			tokenPath, _ = filepath.Abs(*tokenFile)
@@ -392,7 +387,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 			reload.Store(true)
 			stopServing()
 		})
-		a.Runtime.Serve(serving, fmt.Sprintf("%s-%d", host, os.Getpid()), *workers, time.Second, log)
+		a.Runner.Serve(serving, fmt.Sprintf("%s-%d", host, os.Getpid()), *workers, time.Second, log)
 		if err := system.Stopped(context.WithoutCancel(ctx), db); err != nil {
 			log.Error("liveness", "err", err)
 		}
@@ -424,7 +419,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 		if cmd.NArg() < 2 {
 			return fmt.Errorf("usage: agentd tell <task-id|assignment> \"text\"")
 		}
-		task, when, err := a.Runtime.Tell(ctx, runtime.Note{Target: cmd.Arg(0), Text: strings.Join(cmd.Args()[1:], " "), By: "cli"})
+		task, when, err := a.Runner.Tell(ctx, runner.Note{Target: cmd.Arg(0), Text: strings.Join(cmd.Args()[1:], " "), By: "cli"})
 		if err != nil {
 			return err
 		}
@@ -446,7 +441,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 		if cmd.NArg() != 3 || cmd.Arg(0) != "model" {
 			return fmt.Errorf("usage: agentd task model <task-id> <model|alias|tier|auto>")
 		}
-		msg, err := a.Runtime.SetTaskModel(ctx, cmd.Arg(1), cmd.Arg(2), "cli")
+		msg, err := a.Runner.SetTaskModel(ctx, cmd.Arg(1), cmd.Arg(2), "cli")
 		if err != nil {
 			return err
 		}
@@ -483,7 +478,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 		if cmd.NArg() < 1 {
 			return fmt.Errorf("retry needs a task id")
 		}
-		return a.Runtime.Retry(ctx, cmd.Arg(0), "cli", strings.Join(cmd.Args()[1:], " "))
+		return a.Runner.Retry(ctx, cmd.Arg(0), "cli", strings.Join(cmd.Args()[1:], " "))
 	case "resolve":
 		if cmd.NArg() < 2 || (cmd.Arg(1) != "happened" && cmd.Arg(1) != "not-happened") {
 			return fmt.Errorf("usage: resolve <action-id> happened|not-happened [note]")
@@ -583,7 +578,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 
 // commands is every command name, to tell a typing mistake from a real command.
 var commands = strings.Fields(`chat serve start stop restart logs open jobs approvals gmail ntfy mcp halt unhalt create export show status
-	retry resolve channel models task tell answer approve reject policy pause resume confirm complete cancel revoke
+	retry resolve models task tell answer approve reject policy pause resume confirm complete cancel revoke
 	notifications event route schedule`)
 
 func knownCommand(name string) bool {
@@ -650,8 +645,6 @@ func status(ctx context.Context, a *app.App) error {
 		{"SCHEDULES", `SELECT id, title, interval_ms / 1000 || 's', datetime(next_fire_at / 1000, 'unixepoch', 'localtime') FROM schedules ORDER BY created_at`},
 		{"ACTIONS", `SELECT id, tool_name, resource, status FROM actions ORDER BY created_at`},
 		{"MCP SERVERS", `SELECT server, state, transport, last_error FROM mcp_servers ORDER BY server`},
-		{"CHANNELS", `SELECT name, CASE WHEN sender_id IS NULL THEN 'not paired' ELSE 'paired' END, level,
-			CASE WHEN widen = 1 THEN 'widen on' ELSE 'widen off' END FROM channels ORDER BY name`},
 		{"APPROVALS", `SELECT ap.id, a.tool_name, a.resource, ap.status FROM approvals ap JOIN actions a ON a.id = ap.action_id ORDER BY ap.requested_at`},
 	}
 	for _, s := range sections {
@@ -705,7 +698,7 @@ func isLocal(spec string) bool {
 	return name == "ollama"
 }
 
-func newProvider(spec, effort string) (model.Provider, error) {
+func newProvider(spec, effort string) (llm.Provider, error) {
 	if spec == "" {
 		return nil, fmt.Errorf("choose a model with -model, e.g. -model ollama/qwen2.5:7b or -model anthropic")
 	}

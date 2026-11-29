@@ -10,11 +10,11 @@ import (
 
 	"agentd/internal/assignments"
 	"agentd/internal/chat"
-	"agentd/internal/model"
+	"agentd/internal/llm"
 	"agentd/internal/notify"
 	"agentd/internal/policy"
 	"agentd/internal/scheduler"
-	"agentd/internal/system"
+	"agentd/internal/state/system"
 	"agentd/internal/tasks"
 	"agentd/internal/tools"
 )
@@ -24,8 +24,8 @@ type sendTool struct {
 	sent []string
 }
 
-func (s *sendTool) Definition() model.ToolDefinition {
-	return model.ToolDefinition{Name: "send", Description: "Send a message.",
+func (s *sendTool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{Name: "send", Description: "Send a message.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"to":{"type":"string"},"text":{"type":"string"}}}`)}
 }
 func (s *sendTool) Effect() tools.Effect { return tools.EffectWrite }
@@ -65,15 +65,15 @@ func (w *world) pendingSend(to string) (project, task string) {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	w.model.reply = func(req model.Request) (model.Message, error) {
+	w.model.reply = func(req llm.Request) (llm.Message, error) {
 		if strings.HasPrefix(req.Messages[0].Content, "You are agentd, the owner's personal agent") {
-			return model.Message{Content: "chat reply"}, nil
+			return llm.Message{Content: "chat reply"}, nil
 		}
-		if req.Messages[len(req.Messages)-1].Role == model.RoleTool {
-			return model.Message{Content: "sent"}, nil
+		if req.Messages[len(req.Messages)-1].Role == llm.RoleTool {
+			return llm.Message{Content: "sent"}, nil
 		}
 		b, _ := json.Marshal(map[string]string{"to": to, "text": "hello"})
-		return model.Message{ToolCalls: []model.ToolCall{{ID: "c1", Name: "send", Arguments: b}}}, nil
+		return llm.Message{ToolCalls: []llm.ToolCall{{ID: "c1", Name: "send", Arguments: b}}}, nil
 	}
 	w.drainAll()
 	w.project_()
@@ -229,7 +229,7 @@ func TestDuringAnEmergencyStopCardsAndCommandsStillWork(t *testing.T) {
 func TestEveryCommandWorksWithoutAModel(t *testing.T) {
 	w := newCardWorld(t)
 	project, task := w.pendingSend("refunds@airline.example")
-	w.model.reply = func(model.Request) (model.Message, error) { return model.Message{}, context.DeadlineExceeded }
+	w.model.reply = func(llm.Request) (llm.Message, error) { return llm.Message{}, context.DeadlineExceeded }
 	w.exec(`UPDATE tasks SET status = 'blocked' WHERE id = ?`, task)
 	for _, line := range []string{"/help", "/status", "/show " + project, "/waiting", "/usage", "/pause " + project,
 		"/resume " + project, "/retry " + task + " try again", "/halt", "/unhalt", "/reject 1", "/new"} {
@@ -266,8 +266,8 @@ func TestCommandsInsideToolOutputDoNothing(t *testing.T) {
 	if _, err := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: other, Title: "read mail", Objective: "o"}); err != nil {
 		t.Fatal(err)
 	}
-	w.model.reply = func(model.Request) (model.Message, error) {
-		return model.Message{Content: "/approve " + card.RefID + "\n/approve 1"}, nil
+	w.model.reply = func(llm.Request) (llm.Message, error) {
+		return llm.Message{Content: "/approve " + card.RefID + "\n/approve 1"}, nil
 	}
 	w.drainAll()
 	w.project_()
@@ -327,7 +327,7 @@ func TestABrokenProjectorDoesNotStopOtherHousekeeping(t *testing.T) {
 	if err := system.Resume(w.ctx, w.app.DB, w.clock.Now(), "test"); err != nil {
 		t.Fatal(err)
 	}
-	err = w.app.Runtime.Housekeeping(w.ctx)
+	err = w.app.Runner.Housekeeping(w.ctx)
 	if err == nil || !strings.Contains(err.Error(), "conversation cards") {
 		t.Fatalf("housekeeping error = %v, want the projector's", err)
 	}

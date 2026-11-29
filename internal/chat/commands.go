@@ -12,9 +12,9 @@ import (
 
 	"agentd/internal/ask"
 	"agentd/internal/assignments"
-	"agentd/internal/overview"
-	"agentd/internal/runtime"
-	"agentd/internal/system"
+	"agentd/internal/runner"
+	"agentd/internal/state/overview"
+	"agentd/internal/state/system"
 )
 
 type command struct {
@@ -164,7 +164,7 @@ func (s *Service) cmdStatus(ctx context.Context, _ call) (string, error) {
 		b.WriteString("No active projects or responsibilities.\n")
 	}
 	for _, id := range ids {
-		o, err := overview.Get(ctx, s.Runtime, id)
+		o, err := overview.Get(ctx, s.Runner, id)
 		if err != nil {
 			return "", err
 		}
@@ -213,7 +213,7 @@ func (s *Service) cmdShow(ctx context.Context, c call) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	o, err := overview.Get(ctx, s.Runtime, id)
+	o, err := overview.Get(ctx, s.Runner, id)
 	if err != nil {
 		return "", err
 	}
@@ -226,7 +226,7 @@ func (s *Service) cmdShow(ctx context.Context, c call) (string, error) {
 
 func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 	var b strings.Builder
-	approvals, err := s.Runtime.Gateway.PendingApprovals(ctx)
+	approvals, err := s.Runner.Gateway.PendingApprovals(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -239,7 +239,7 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 		if n := strings.Trim(label, "[]"); n != label {
 			how = fmt.Sprintf("; /approve %s or /reject %s", n, n)
 		}
-		fmt.Fprintf(&b, "%s approve? %s %s (expires %s%s)\n", label, p.ToolName, p.Resource, whenWords(p.ExpiresAt, s.Runtime.Now()), how)
+		fmt.Fprintf(&b, "%s approve? %s %s (expires %s%s)\n", label, p.ToolName, p.Resource, whenWords(p.ExpiresAt, s.Runner.Now()), how)
 	}
 	questions, err := ask.OpenFor(ctx, s.DB, "")
 	if err != nil {
@@ -252,7 +252,7 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 		}
 		fmt.Fprintf(&b, "%s question: %s (/answer %s <text>)\n", label, excerpt(q.Question, 200), strings.Trim(label, "[]"))
 	}
-	unknown, err := s.Runtime.Gateway.UnresolvedActions(ctx, "")
+	unknown, err := s.Runner.Gateway.UnresolvedActions(ctx, "")
 	if err != nil {
 		return "", err
 	}
@@ -350,11 +350,11 @@ func (s *Service) cmdRetry(ctx context.Context, c call) (string, error) {
 		return "", errors.New("usage: /retry <task> [note]")
 	}
 	note := strings.TrimSpace(strings.TrimPrefix(c.rest, c.args[0]))
-	err := s.Runtime.Retry(ctx, c.args[0], "owner:"+c.channel, note)
+	err := s.Runner.Retry(ctx, c.args[0], "owner:"+c.channel, note)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("no task %s", c.args[0])
 	}
-	if errors.Is(err, runtime.ErrNotBlocked) {
+	if errors.Is(err, runner.ErrNotBlocked) {
 		return "", fmt.Errorf("task %s is not blocked", c.args[0])
 	}
 	if err != nil {
@@ -416,7 +416,7 @@ func (s *Service) cmdUsage(ctx context.Context, _ call) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		budget, err := s.Runtime.Budget(ctx, a)
+		budget, err := s.Runner.Budget(ctx, a)
 		if err != nil {
 			return "", err
 		}
@@ -432,7 +432,7 @@ func (s *Service) cmdUsage(ctx context.Context, _ call) (string, error) {
 			name += " (this conversation)"
 		}
 		fmt.Fprintf(&b, "%-32s $%.4f of %s\n", name, float64(budget.SpentMicros)/1e6, limit)
-		byModel, err := s.Runtime.SpendByModel(ctx, a)
+		byModel, err := s.Runner.SpendByModel(ctx, a)
 		if err != nil {
 			return "", err
 		}

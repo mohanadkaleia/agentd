@@ -22,8 +22,8 @@ import (
 	"agentd/internal/api"
 	"agentd/internal/app"
 	"agentd/internal/chat"
-	"agentd/internal/model"
-	"agentd/internal/system"
+	"agentd/internal/llm"
+	"agentd/internal/state/system"
 	"agentd/internal/tools"
 )
 
@@ -386,7 +386,7 @@ func TestNewChatStreamsFromARunningServer(t *testing.T) {
 	if err := system.Beat(w.ctx, w.db, system.Liveness{PID: 1, Build: buildMark(), At: time.Now(), Listen: strings.TrimPrefix(srv.URL, "http://"), TokenFile: tokenFile}); err != nil {
 		t.Fatal(err)
 	}
-	w.setReply(func(model.Request) model.Message { return model.Message{Content: "BLOCK"} })
+	w.setReply(func(llm.Request) llm.Message { return llm.Message{Content: "BLOCK"} })
 	s := w.tui()
 	go s.ui.stream()
 	s.waitFor("agentd")

@@ -11,9 +11,9 @@ import (
 	"time"
 
 	"agentd/internal/assignments"
-	"agentd/internal/audit"
 	"agentd/internal/chat"
-	"agentd/internal/model"
+	"agentd/internal/llm"
+	"agentd/internal/logs"
 	"agentd/internal/policy"
 	"agentd/internal/scheduler"
 	"agentd/internal/tasks"
@@ -38,8 +38,8 @@ type proposal struct {
 	apply    func(ctx context.Context, tx *sql.Tx, args json.RawMessage, origin string) (string, error)
 }
 
-func (p *proposal) Definition() model.ToolDefinition {
-	return model.ToolDefinition{Name: p.name, Description: p.desc, InputSchema: json.RawMessage(p.schema)}
+func (p *proposal) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{Name: p.name, Description: p.desc, InputSchema: json.RawMessage(p.schema)}
 }
 func (p *proposal) Effect() tools.Effect { return tools.EffectWrite }
 func (p *proposal) OnlyFor() string      { return chat.ChatKey }
@@ -103,7 +103,7 @@ func (a *App) applyOnce(ctx context.Context, actionID string, apply func(*sql.Tx
 		return "", err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO proposal_applied (action_id, object_id, applied_at) VALUES (?, ?, ?)`,
-		actionID, id, a.Runtime.Now().UnixMilli()); err != nil {
+		actionID, id, a.Runner.Now().UnixMilli()); err != nil {
 		return "", err
 	}
 	return id, tx.Commit()
@@ -112,8 +112,8 @@ func (a *App) applyOnce(ctx context.Context, actionID string, apply func(*sql.Tx
 // pauser pauses an assignment at once: narrowing what runs needs no approval.
 type pauser struct{ app *App }
 
-func (p *pauser) Definition() model.ToolDefinition {
-	return model.ToolDefinition{Name: chat.PauseTool, Description: "Pause a project or responsibility now: no new work starts until the owner resumes it.",
+func (p *pauser) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{Name: chat.PauseTool, Description: "Pause a project or responsibility now: no new work starts until the owner resumes it.",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"assignment_id":{"type":"string"},"reason":{"type":"string"}},"required":["assignment_id"]}`)}
 }
 func (p *pauser) Effect() tools.Effect { return tools.EffectWrite }
@@ -514,7 +514,7 @@ func (a *App) checkPolicy(p policy.Policy) error {
 		return errors.New("limits.max_llm_spend_usd is required")
 	}
 	for name := range p.Tools {
-		tool, ok := a.Runtime.Tools[name]
+		tool, ok := a.Runner.Tools[name]
 		if !ok {
 			return fmt.Errorf("no tool named %q; list_tools shows the real names", name)
 		}
@@ -532,11 +532,11 @@ func (a *App) checkStored(p policy.Policy) error {
 	if err := a.ownerOnly(p); err != nil {
 		return err
 	}
-	if a.Runtime.ModelID == "" {
+	if a.Runner.ModelID == "" {
 		return nil
 	}
 	for _, m := range p.Models.Prefer {
-		if _, err := a.Runtime.Choice(m); err != nil {
+		if _, err := a.Runner.Choice(m); err != nil {
 			return fmt.Errorf("models.prefer: %w", err)
 		}
 	}
@@ -546,7 +546,7 @@ func (a *App) checkStored(p policy.Policy) error {
 // ownerOnly refuses a policy that would let an owner-confirmed tool run without approval.
 func (a *App) ownerOnly(p policy.Policy) error {
 	for name, rule := range p.Tools {
-		if tools.NeedsOwner(a.Runtime.Tools[name]) && (rule.Mode == policy.Allow || rule.Otherwise == policy.Allow) {
+		if tools.NeedsOwner(a.Runner.Tools[name]) && (rule.Mode == policy.Allow || rule.Otherwise == policy.Allow) {
 			return fmt.Errorf("%q always needs the owner's approval; its rule cannot be allow", name)
 		}
 	}
@@ -592,10 +592,10 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 		runs = append(runs, "on "+r.Source+"/"+r.Kind+": "+r.Title)
 	}
 	fmt.Fprintf(&b, "Runs: %s\n", list(runs))
-	if a.Runtime.ModelID != "" {
-		if res, err := a.Runtime.Preview(context.Background(), s.Policy, ""); err == nil {
+	if a.Runner.ModelID != "" {
+		if res, err := a.Runner.Preview(context.Background(), s.Policy, ""); err == nil {
 			where := "in the cloud: its content goes to " + strings.SplitN(res.Model, "/", 2)[0]
-			if a.Runtime.IsLocal(res.Model) {
+			if a.Runner.IsLocal(res.Model) {
 				where = "on this machine"
 			}
 			fmt.Fprintf(&b, "Model today: %s, %s\n", res.Model, where)
@@ -619,7 +619,7 @@ func (a *App) proposalWarnings(s Spec, firstTask bool) []string {
 	warnings := a.PolicyWarnings(s.Policy)
 	for _, name := range sortedTools(s.Policy) {
 		rule := s.Policy.Tools[name]
-		if tool, ok := a.Runtime.Tools[name]; ok && tool.Effect() == tools.EffectWrite && !ownerOnlyTools[name] &&
+		if tool, ok := a.Runner.Tools[name]; ok && tool.Effect() == tools.EffectWrite && !ownerOnlyTools[name] &&
 			(rule.Mode == policy.Allow || rule.Otherwise == policy.Allow) {
 			warnings = append(warnings, fmt.Sprintf("%s can act without asking you", name))
 		}
@@ -750,7 +750,7 @@ func (a *App) EditProposal(ctx context.Context, approvalID string, args json.Raw
 		WHERE ap.id = ?`, approvalID).Scan(&toolName, &actionID, &status); err != nil {
 		return "", err
 	}
-	p, ok := a.Runtime.Tools[toolName].(*proposal)
+	p, ok := a.Runner.Tools[toolName].(*proposal)
 	if !ok {
 		return "", fmt.Errorf("%s is not a proposal", approvalID)
 	}
@@ -776,7 +776,7 @@ func (a *App) EditProposal(ctx context.Context, approvalID string, args json.Raw
 	if err := a.Gateway.Decide(ctx, approvalID, false, by); err != nil {
 		return "", err
 	}
-	if err := audit.Record(ctx, a.DB, a.Runtime.Now(), "", by, "chat.proposal_superseded", approvalID,
+	if err := logs.Record(ctx, a.DB, a.Runner.Now(), "", by, "chat.proposal_superseded", approvalID,
 		map[string]string{"action_id": actionID}); err != nil {
 		return "", err
 	}

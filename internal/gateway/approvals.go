@@ -6,8 +6,8 @@ import (
 	"errors"
 	"time"
 
-	"agentd/internal/audit"
 	"agentd/internal/ids"
+	"agentd/internal/logs"
 )
 
 var (
@@ -83,7 +83,7 @@ func (g *Gateway) requestApproval(ctx context.Context, a *Action) (Outcome, bool
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Outcome{}, false, ErrConflict
 	}
-	if err := audit.Record(ctx, tx, now, a.AssignmentID, "gateway", "approval.requested", id, map[string]string{"action_id": a.ID}); err != nil {
+	if err := logs.Record(ctx, tx, now, a.AssignmentID, "gateway", "approval.requested", id, map[string]string{"action_id": a.ID}); err != nil {
 		return Outcome{}, false, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -125,7 +125,7 @@ func (g *Gateway) Decide(ctx context.Context, approvalID string, approve bool, b
 	if err := wakeTask(ctx, tx, now, actionID); err != nil {
 		return err
 	}
-	if err := audit.Record(ctx, tx, now, assignmentID, by, "approval."+decision, approvalID, map[string]string{"action_id": actionID}); err != nil {
+	if err := logs.Record(ctx, tx, now, assignmentID, by, "approval."+decision, approvalID, map[string]string{"action_id": actionID}); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -160,7 +160,7 @@ func (g *Gateway) ExpireApprovals(ctx context.Context) (int, error) {
 		if err := wakeTask(ctx, tx, now, e[1]); err != nil {
 			return 0, err
 		}
-		if err := audit.Record(ctx, tx, now, "", "system", "approval.expired", e[0], map[string]string{"action_id": e[1]}); err != nil {
+		if err := logs.Record(ctx, tx, now, "", "system", "approval.expired", e[0], map[string]string{"action_id": e[1]}); err != nil {
 			return 0, err
 		}
 	}

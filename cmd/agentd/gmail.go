@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"agentd/internal/app"
-	"agentd/internal/integrations/gmail"
 	"agentd/internal/tools"
+	"agentd/internal/tools/gmail"
 )
 
 const gmailKeychainAccount = "gmail-oauth"

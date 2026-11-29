@@ -330,12 +330,12 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) error {
 		Models []modelRow        `json:"models"`
 		Tiers  map[string]string `json:"tiers"`
 	}{Models: []modelRow{}, Tiers: map[string]string{}}
-	for _, c := range s.App.Runtime.Catalogue() {
+	for _, c := range s.App.Runner.Catalogue() {
 		if c.ID != "" {
 			out.Models = append(out.Models, modelRow{ID: c.ID, Alias: c.Alias, Local: c.Local})
 		}
 	}
-	for t, m := range s.App.Runtime.Tiers {
+	for t, m := range s.App.Runner.Tiers {
 		out.Tiers[t] = m
 	}
 	return ok(w, out)
@@ -348,7 +348,7 @@ func (s *Server) setTaskModel(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &body); err != nil {
 		return err
 	}
-	msg, err := s.App.Runtime.SetTaskModel(r.Context(), r.PathValue("id"), body.Model, "owner:"+webChannel)
+	msg, err := s.App.Runner.SetTaskModel(r.Context(), r.PathValue("id"), body.Model, "owner:"+webChannel)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) && !strings.Contains(err.Error(), "not found") {
 		return badRequest("%s", err.Error())
 	}

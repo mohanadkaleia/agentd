@@ -15,17 +15,17 @@ import (
 	"agentd/internal/app"
 	"agentd/internal/ask"
 	"agentd/internal/assignments"
-	"agentd/internal/audit"
+	"agentd/internal/assignments/outcomes"
 	"agentd/internal/gateway"
-	"agentd/internal/integrations/mcp"
+	"agentd/internal/logs"
 	"agentd/internal/notify"
-	"agentd/internal/outcomes"
-	"agentd/internal/overview"
 	"agentd/internal/policy"
-	"agentd/internal/runtime"
+	"agentd/internal/runner"
 	"agentd/internal/scheduler"
-	"agentd/internal/system"
+	"agentd/internal/state/overview"
+	"agentd/internal/state/system"
 	"agentd/internal/tasks"
+	"agentd/internal/tools/mcp"
 )
 
 const maxBody = 1 << 20
@@ -155,7 +155,7 @@ func classify(err error) (int, string) {
 	case errors.Is(err, assignments.ErrWrongKind), errors.Is(err, assignments.ErrTerminated),
 		errors.Is(err, assignments.ErrNotPaused), errors.Is(err, gateway.ErrApprovalNotPending),
 		errors.Is(err, gateway.ErrApprovalExpired), errors.Is(err, notify.ErrNotPending),
-		errors.Is(err, runtime.ErrNotBlocked), errors.Is(err, runtime.ErrUnresolvedWork), errors.Is(err, gateway.ErrNotUnresolved),
+		errors.Is(err, runner.ErrNotBlocked), errors.Is(err, runner.ErrUnresolvedWork), errors.Is(err, gateway.ErrNotUnresolved),
 		errors.Is(err, mcp.ErrHashMismatch):
 		return http.StatusConflict, err.Error()
 	}
@@ -228,7 +228,7 @@ func (s *Server) listAssignments(w http.ResponseWriter, r *http.Request) error {
 	}
 	out := []assignmentListRow{}
 	for _, id := range ids {
-		o, err := overview.Get(r.Context(), s.App.Runtime, id)
+		o, err := overview.Get(r.Context(), s.App.Runner, id)
 		if err != nil {
 			return err
 		}
@@ -313,7 +313,7 @@ func timePtr(t time.Time) *time.Time {
 }
 
 func (s *Server) getAssignment(w http.ResponseWriter, r *http.Request) error {
-	o, err := overview.Get(r.Context(), s.App.Runtime, r.PathValue("id"))
+	o, err := overview.Get(r.Context(), s.App.Runner, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -551,7 +551,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) error {
 		d.Runs = append(d.Runs, row)
 	}
 	runs.Close()
-	msgs, err := s.App.Runtime.Transcript(ctx, t.ID)
+	msgs, err := s.App.Runner.Transcript(ctx, t.ID)
 	if err != nil {
 		return err
 	}
@@ -574,7 +574,7 @@ func (s *Server) retryTask(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	if err := s.App.Runtime.Retry(r.Context(), r.PathValue("id"), "api", body.Note); err != nil {
+	if err := s.App.Runner.Retry(r.Context(), r.PathValue("id"), "api", body.Note); err != nil {
 		return err
 	}
 	return ok(w, map[string]string{"status": "ready"})
@@ -587,8 +587,8 @@ func (s *Server) tellTask(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &body); err != nil {
 		return err
 	}
-	task, when, err := s.App.Runtime.Tell(r.Context(), runtime.Note{Target: r.PathValue("id"), Text: body.Text, By: "api"})
-	if errors.Is(err, runtime.ErrTaskFinished) || errors.Is(err, runtime.ErrNoOpenTask) || errors.Is(err, runtime.ErrManyOpen) {
+	task, when, err := s.App.Runner.Tell(r.Context(), runner.Note{Target: r.PathValue("id"), Text: body.Text, By: "api"})
+	if errors.Is(err, runner.ErrTaskFinished) || errors.Is(err, runner.ErrNoOpenTask) || errors.Is(err, runner.ErrManyOpen) {
 		return badRequest("%s", err.Error())
 	}
 	if err != nil {
@@ -615,7 +615,7 @@ func (s *Server) answerQuestion(w http.ResponseWriter, r *http.Request) error {
 	if err := decode(r, &body); err != nil {
 		return err
 	}
-	q, err := ask.Answer(r.Context(), s.App.DB, s.App.Runtime.Now(), r.PathValue("id"), body.Answer, "api")
+	q, err := ask.Answer(r.Context(), s.App.DB, s.App.Runner.Now(), r.PathValue("id"), body.Answer, "api")
 	if errors.Is(err, ask.ErrNotOpen) || errors.Is(err, ask.ErrNotFound) {
 		return badRequest("%s", err.Error())
 	}
@@ -831,7 +831,7 @@ type activityRow struct {
 }
 
 func (s *Server) activitySince(r *http.Request, after int64, limit int) ([]activityRow, error) {
-	entries, err := audit.List(r.Context(), s.App.DB, audit.Filter{AfterID: after, AssignmentID: r.URL.Query().Get("assignment"), Limit: limit})
+	entries, err := logs.List(r.Context(), s.App.DB, logs.Filter{AfterID: after, AssignmentID: r.URL.Query().Get("assignment"), Limit: limit})
 	if err != nil {
 		return nil, err
 	}
@@ -959,7 +959,7 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
-		b, err := s.App.Runtime.Budget(ctx, a)
+		b, err := s.App.Runner.Budget(ctx, a)
 		if err != nil {
 			return err
 		}
@@ -969,7 +969,7 @@ func (s *Server) usage(w http.ResponseWriter, r *http.Request) error {
 		if p := a.Policy.Limits.BudgetPeriod.Duration; p > 0 {
 			u.BudgetPeriod = p.String()
 		}
-		byModel, err := s.App.Runtime.SpendByModel(ctx, a)
+		byModel, err := s.App.Runner.SpendByModel(ctx, a)
 		if err != nil {
 			return err
 		}
@@ -999,14 +999,14 @@ func (s *Server) emergencyStop(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	if err := system.Halt(r.Context(), s.App.DB, s.App.Runtime.Now(), "api", body.Reason); err != nil {
+	if err := system.Halt(r.Context(), s.App.DB, s.App.Runner.Now(), "api", body.Reason); err != nil {
 		return err
 	}
 	return s.systemStatus(w, r)
 }
 
 func (s *Server) systemResume(w http.ResponseWriter, r *http.Request) error {
-	if err := system.Resume(r.Context(), s.App.DB, s.App.Runtime.Now(), "api"); err != nil {
+	if err := system.Resume(r.Context(), s.App.DB, s.App.Runner.Now(), "api"); err != nil {
 		return err
 	}
 	return s.systemStatus(w, r)

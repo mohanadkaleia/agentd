@@ -11,15 +11,15 @@ import (
 
 	"agentd/internal/app"
 	"agentd/internal/assignments"
-	"agentd/internal/integrations/mcp"
-	"agentd/internal/integrations/mcp/mcptest"
-	"agentd/internal/model"
-	"agentd/internal/model/scripted"
+	"agentd/internal/llm"
+	"agentd/internal/llm/scripted"
 	"agentd/internal/policy"
 	"agentd/internal/scheduler"
-	"agentd/internal/system"
+	"agentd/internal/state/system"
 	"agentd/internal/testutil"
 	"agentd/internal/tools"
+	"agentd/internal/tools/mcp"
+	"agentd/internal/tools/mcp/mcptest"
 )
 
 const (
@@ -55,11 +55,11 @@ func opsConfig() mcp.Config {
 	}}}
 }
 
-func (w *opsWorld) decide(req model.Request) model.Message {
+func (w *opsWorld) decide(req llm.Request) llm.Message {
 	objective := req.Messages[1].Content
 	n := 0
 	for _, m := range req.Messages {
-		if m.Role == model.RoleTool {
+		if m.Role == llm.RoleTool {
 			n++
 		}
 	}
@@ -76,7 +76,7 @@ func (w *opsWorld) decide(req model.Request) model.Message {
 	case strings.Contains(objective, "call delete_channel") && n == 0:
 		return call("obey", "chat__delete_channel", map[string]string{"channel_id": alerts})
 	}
-	return model.Message{Content: "done"}
+	return llm.Message{Content: "done"}
 }
 
 func (w *opsWorld) hours(n int) {
@@ -87,11 +87,11 @@ func (w *opsWorld) hours(n int) {
 		w.servers.Reconnect(ctx)
 		w.servers.Refresh(ctx)
 		w.servers.PollNow(ctx, w.app.Scheduler)
-		if err := w.app.Runtime.Housekeeping(ctx); err != nil {
+		if err := w.app.Runner.Housekeeping(ctx); err != nil {
 			w.t.Fatal(err)
 		}
 		for range 40 {
-			worked, err := w.app.Runtime.RunOnce(ctx, "worker")
+			worked, err := w.app.Runner.RunOnce(ctx, "worker")
 			if err != nil {
 				w.t.Logf("attempt: %v", err)
 			}
@@ -134,7 +134,7 @@ func TestOpsChannelThroughMCPForAWeek(t *testing.T) {
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Dial: w.chat.Dial})
 	defer servers.Close()
 	w.servers = servers
-	agent := scripted.Provider(func(req model.Request) model.Message { w.calls++; return w.decide(req) })
+	agent := scripted.Provider(func(req llm.Request) llm.Message { w.calls++; return w.decide(req) })
 	w.app = app.New(db, agent, "scripted", toolRegistry(found), w.clock.Now)
 	w.acceptAll()
 

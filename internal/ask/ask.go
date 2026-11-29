@@ -13,9 +13,9 @@ import (
 	"time"
 
 	"agentd/internal/assignments"
-	"agentd/internal/audit"
 	"agentd/internal/ids"
-	"agentd/internal/model"
+	"agentd/internal/llm"
+	"agentd/internal/logs"
 	"agentd/internal/notify"
 	"agentd/internal/tools"
 )
@@ -67,8 +67,8 @@ type args struct {
 	Timeout  string   `json:"timeout"`
 }
 
-func (t *Tool) Definition() model.ToolDefinition {
-	return model.ToolDefinition{Name: Name,
+func (t *Tool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{Name: Name,
 		Description: "Ask the owner a question and wait for the answer, which comes back as this tool's result. " +
 			"Use it for a fact only the owner has, a choice with real consequences, or an unclear instruction. " +
 			"Not to ask permission for a tool (approvals do that) and not for progress updates.",
@@ -171,7 +171,7 @@ func (t *Tool) ask(ctx context.Context, call tools.Invocation) (tools.Result, er
 		now.UnixMilli(), q.ExpiresAt.UnixMilli()); err != nil {
 		return tools.Result{}, err
 	}
-	if err := audit.Record(ctx, tx, now, q.AssignmentID, "agent", "question.asked", q.ID,
+	if err := logs.Record(ctx, tx, now, q.AssignmentID, "agent", "question.asked", q.ID,
 		map[string]string{"action_id": q.ActionID, "task_id": q.TaskID}); err != nil {
 		return tools.Result{}, err
 	}
@@ -237,7 +237,7 @@ func Answer(ctx context.Context, db *sql.DB, now time.Time, id, answer, via stri
 	if err := wake(ctx, tx, now, q.TaskID); err != nil {
 		return q, err
 	}
-	if err := audit.Record(ctx, tx, now, q.AssignmentID, via, "question.answered", id, map[string]int{"bytes": len(answer)}); err != nil {
+	if err := logs.Record(ctx, tx, now, q.AssignmentID, via, "question.answered", id, map[string]int{"bytes": len(answer)}); err != nil {
 		return q, err
 	}
 	q.Status, q.Answer, q.AnsweredVia = Answered, answer, via
@@ -301,7 +301,7 @@ func (t *Tool) settle(ctx context.Context, q Question, status string, now time.T
 			return err
 		}
 	}
-	if err := audit.Record(ctx, tx, now, q.AssignmentID, "ask", "question."+status, q.ID, nil); err != nil {
+	if err := logs.Record(ctx, tx, now, q.AssignmentID, "ask", "question."+status, q.ID, nil); err != nil {
 		return err
 	}
 	return tx.Commit()
