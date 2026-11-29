@@ -351,9 +351,9 @@ func (r *Runner) escalate(ctx context.Context, taskID string, p policy.Policy) e
 
 // SetTaskModel records the owner's choice of model for a task (an id, alias, tier, or
 // "auto" to clear it). The choice is checked against the configured models, the
-// assignment's model limits and the task's hold on local models now; the message says when it takes effect and warns when the
-// task's content would leave this machine. A task that keeps the model its run opened on
-// is told the choice does not move it.
+// assignment's model limits and the task's hold on local models now; the message says
+// when it takes effect and warns when the task's content would leave this machine. A task
+// that keeps the model its run opened on is told the choice does not move it.
 func (r *Runner) SetTaskModel(ctx context.Context, taskID, value, by string) (string, error) {
 	choice, err := r.Choice(value)
 	if err != nil {

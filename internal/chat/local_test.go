@@ -443,6 +443,29 @@ func TestConversationThatRanLocalStaysLocal(t *testing.T) {
 		}
 	})
 
+	// A fallback or a re-pin changes a run's model and keeps the model it was resolved to.
+	// A local turn moved to a cloud model that way, before the hold existed, still holds
+	// the conversation.
+	t.Run("the earlier turn's run was moved to the cloud model", func(t *testing.T) {
+		h := newLocalWorld(t, true)
+		h.localTurn()
+		h.exec(`UPDATE runs SET model_id = 'cloud' WHERE task_id IN (SELECT turn_task_id FROM conversation_messages WHERE conversation_id = ?)`, h.conv)
+		if n := h.count(`SELECT COUNT(*) FROM runs WHERE model_id = 'cloud' AND requested_model = 'local'`); n != 1 {
+			t.Fatalf("%d runs are on cloud and were resolved to local, want the earlier turn's one", n)
+		}
+		h.refused(h.command("/model cloud"), "local")
+		if r := h.command("/model auto"); h.failed(r) || h.choice() != "" {
+			t.Fatalf("/model auto = %s with choice %q, want it accepted", r.Text(), h.choice())
+		}
+		h.say(question)
+		h.settle()
+		h.offCloud()
+		h.replied(2)
+		if got := h.lastTurnModel(); got != "local" {
+			t.Fatalf("the turn ran on %q, want local", got)
+		}
+	})
+
 	for _, tc := range []struct {
 		name   string
 		local  bool

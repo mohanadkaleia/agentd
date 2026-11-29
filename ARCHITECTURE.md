@@ -519,10 +519,12 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
 - **Conversations held on local models.** Local or cloud is read from the current configuration
   by model id, so removing a model id makes every conversation that used it count as local; this
   also affects a cloud model that was renamed. A run that was moved from a local to a cloud model
-  before the hold existed records only the cloud model, so those old conversations are not
-  detected. Cards and command results of local-only work are still sent to cloud chat turns, and
-  `forward_owner_message` from a held conversation can carry the owner's words to a task on a
-  cloud model; both are tracked in issue #56.
+  by a new choice of model (an owner's override or an escalation) before the hold existed records
+  only the cloud model, so those old conversations are not detected; a move by a fallback or a
+  re-pin keeps the model the run was resolved to and is detected, except on a run opened before
+  that column was added. Cards and command results of local-only work are still sent to cloud
+  chat turns, and `forward_owner_message` from a held conversation can carry the owner's words to
+  a task on a cloud model; both are tracked in issue #56.
 
 ## Deliberately not built yet
 
