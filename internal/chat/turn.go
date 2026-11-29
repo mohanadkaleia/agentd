@@ -34,7 +34,16 @@ func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assig
 		if isFork {
 			return s.forkOpening(ctx, t, a, source, question, model)
 		}
-		return s.summaryOpening(ctx, t, model)
+		opening, recognized, err := s.summaryOpening(ctx, t, model)
+		if err != nil {
+			return nil, false, err
+		}
+		if !recognized {
+			// Chat turns must never fall back to the ordinary task objective
+			// ("Reply to the owner's latest message") without the message itself.
+			return nil, false, fmt.Errorf("chat task %s has no owner message or summary/fork source", t.ID)
+		}
+		return opening, true, nil
 	}
 	if err != nil {
 		return nil, false, err
@@ -64,6 +73,25 @@ func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assig
 	if err != nil {
 		return nil, false, err
 	}
+	// Confirm the latest owner input survived windowing before constructing any
+	// model request. A missing input is a runtime error, never a model question.
+	var latestID, latestText string
+	err = s.DB.QueryRowContext(ctx, `SELECT id, json_extract(body_json, '$.text') FROM conversation_messages
+		WHERE turn_task_id = ? AND author = 'owner' AND kind = 'text'
+		ORDER BY seq DESC LIMIT 1`, t.ID).Scan(&latestID, &latestText)
+	if err != nil {
+		return nil, false, fmt.Errorf("chat turn %s: read latest owner message: %w", t.ID, err)
+	}
+	found := false
+	for _, m := range window {
+		if m.ID == latestID && m.Author == Owner && m.Kind == KindText && m.Text() == latestText {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, false, fmt.Errorf("chat turn %s: latest owner message was omitted from its model window", t.ID)
+	}
 	if err := s.live(ctx, window); err != nil {
 		return nil, false, err
 	}
@@ -91,27 +119,41 @@ func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assig
 	return out, true, nil
 }
 
-// window returns the most recent messages up to and including this turn's, bounded by count
-// and bytes, but never dropping a message the turn is answering.
+// window retains every message since this turn's first owner input, even when
+// the turn has more messages than the ordinary history count/byte limits.
 func (s *Service) window(ctx context.Context, conv, turn string, through int64) ([]Message, error) {
 	limit, budget := s.windowSize()
-	recent, err := messages(ctx, s.DB, `conversation_id = ? AND seq <= ? ORDER BY seq DESC LIMIT ?`, conv, through, limit)
+	var first int64
+	err := s.DB.QueryRowContext(ctx, `SELECT MIN(seq) FROM conversation_messages
+		WHERE conversation_id = ? AND turn_task_id = ? AND author = 'owner' AND kind = 'text'`,
+		conv, turn).Scan(&first)
+	if err != nil {
+		return nil, fmt.Errorf("chat turn %s: find owner input: %w", turn, err)
+	}
+	current, err := messages(ctx, s.DB, `conversation_id = ? AND seq >= ? AND seq <= ? ORDER BY seq`, conv, first, through)
 	if err != nil {
 		return nil, err
 	}
-	var out []Message
-	used := 0
+	// The current turn is mandatory context. Only preceding history is bounded.
+	for _, m := range current {
+		budget -= len(m.Body)
+	}
+	recent, err := messages(ctx, s.DB, `conversation_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`, conv, first, limit)
+	if err != nil {
+		return nil, err
+	}
+	var earlier []Message
 	for _, m := range recent {
-		used += len(m.Body)
-		if used > budget && len(out) > 0 && (m.Author != Owner || m.TurnTaskID != turn) {
+		if len(earlier) >= limit || budget-len(m.Body) < 0 {
 			break
 		}
-		out = append(out, m)
+		budget -= len(m.Body)
+		earlier = append(earlier, m)
 	}
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
+	for i, j := 0, len(earlier)-1; i < j; i, j = i+1, j-1 {
+		earlier[i], earlier[j] = earlier[j], earlier[i]
 	}
-	return out, nil
+	return append(earlier, current...), nil
 }
 
 func (s *Service) windowSize() (int, int) {
