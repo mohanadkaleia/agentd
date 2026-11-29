@@ -838,6 +838,29 @@ func TestTaskStartedByAHeldTurnStaysLocal(t *testing.T) {
 	}
 }
 
+// A started task whose starter has no run cannot be judged by the model the starter ran
+// on, so it is held as if the starter had run on a local model.
+func TestTaskStartedByATaskWithNoRunStaysLocal(t *testing.T) {
+	h := newLocalWorld(t, true)
+	starter, err := h.app.Tasks.Create(h.ctx, tasks.NewTask{AssignmentID: h.chatAsg, Title: "Starter", Objective: "o"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, err := h.app.Tasks.Create(h.ctx, tasks.NewTask{AssignmentID: h.chatAsg, ParentTaskID: starter, Title: "Check", Objective: handover})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := h.count(`SELECT COUNT(*) FROM runs WHERE task_id IN (?, ?)`, starter, started); n != 0 {
+		t.Fatalf("runs of the two tasks = %d, want none", n)
+	}
+	if local, err := h.app.Chat.LocalOnly(h.ctx, started); err != nil || !local {
+		t.Fatalf("LocalOnly of a task started by a task with no run = %v, %v; want it held", local, err)
+	}
+	if local, err := h.app.Chat.LocalOnly(h.ctx, starter); err != nil || local {
+		t.Fatalf("LocalOnly of a task that no task started = %v, %v; want it not held", local, err)
+	}
+}
+
 // A turn on a cloud model was not shown local-only work, so the helper it starts runs on
 // the cloud model as before.
 func TestHelperOfACloudTurnRunsOnCloud(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"agentd/internal/assignments"
 	"agentd/internal/chat"
@@ -37,6 +38,10 @@ type proposal struct {
 	describe func(args json.RawMessage) (title, text string)
 	render   func(args json.RawMessage) string
 	apply    func(ctx context.Context, tx *sql.Tx, args json.RawMessage, origin string) (string, error)
+	// current, when set, refuses an approved draft whose card no longer shows what applying
+	// it would change. It runs in the transaction that applies the draft, and only reads
+	// through tx. An owner's edit (EditProposal) does not run it.
+	current func(ctx context.Context, tx *sql.Tx, actionID string, args json.RawMessage) error
 }
 
 func (p *proposal) Definition() llm.ToolDefinition {
@@ -63,6 +68,11 @@ func (p *proposal) Render(args json.RawMessage) string {
 
 func (p *proposal) Execute(ctx context.Context, call tools.Invocation) (tools.Result, error) {
 	id, err := p.app.applyOnce(ctx, call.ActionID, func(tx *sql.Tx) (string, error) {
+		if p.current != nil {
+			if err := p.current(ctx, tx, call.ActionID, call.Arguments); err != nil {
+				return "", err
+			}
+		}
 		return p.apply(ctx, tx, call.Arguments, call.IdempotencyKey)
 	})
 	if err != nil {
@@ -308,6 +318,7 @@ func (a *App) proposals() []tools.Tool {
 				return in.AssignmentID, a.checkPolicy(in.Policy)
 			},
 			describe: a.describePolicy,
+			current:  a.policyUnchanged,
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
 				in, err := decode[struct {
 					target
@@ -511,6 +522,16 @@ func (a *App) checkPolicy(p policy.Policy) error {
 	if err := p.Validate(); err != nil {
 		return err
 	}
+	// A card prints resources and model ids as written, so one holding a line break could
+	// write lines of its own onto the card.
+	for _, name := range sortedTools(p) {
+		if slices.ContainsFunc(p.Tools[name].Resources, breaksLine) {
+			return fmt.Errorf("tool rule %q: a resource cannot contain a line break or control character", name)
+		}
+	}
+	if slices.ContainsFunc(p.Models.Allowed, breaksLine) {
+		return errors.New("models.allowed: a model id cannot contain a line break or control character")
+	}
 	if p.Limits.MaxLLMSpendUSD <= 0 {
 		return errors.New("limits.max_llm_spend_usd is required")
 	}
@@ -524,6 +545,12 @@ func (a *App) checkPolicy(p policy.Policy) error {
 		}
 	}
 	return a.ownerOnly(p)
+}
+
+// breaksLine reports whether a string holds a control character or a Unicode line or
+// paragraph separator.
+func breaksLine(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' })
 }
 
 // checkPolicy refuses what the policy package cannot judge alone: an owner-confirmed tool
@@ -703,6 +730,35 @@ func (a *App) describePolicy(args json.RawMessage) (string, string) {
 		b.WriteString("No change to tools, budget or model limits.")
 	}
 	return fmt.Sprintf("New policy for %q", current.Name), strings.TrimSpace(b.String())
+}
+
+// policyChangedSince reads an assignment's name and whether its policy was set after an
+// action was prepared. The anchor is the action's action.prepared audit entry because the
+// gateway writes it when the draft arrives and the card is described after it, so every
+// policy the card could have been compared with was set before that entry. With no such
+// entry the anchor is 0 and any policy change the assignment ever had refuses the draft.
+const policyChangedSince = `SELECT COALESCE((SELECT name FROM assignments WHERE id = ?), ''), EXISTS (SELECT 1 FROM audit_log
+	WHERE assignment_id = ? AND operation IN ('project.policy_updated', 'responsibility.policy_updated')
+	  AND id > COALESCE((SELECT MIN(id) FROM audit_log WHERE object_id = ? AND operation = 'action.prepared'), 0))`
+
+// policyUnchanged refuses an approved policy draft when the assignment's policy changed
+// after the draft was made: the card compared the draft with the earlier policy, and
+// approving applies the whole drafted policy, so it would undo a change the card never
+// showed. It reads only through tx: the database has one connection, held by tx.
+func (a *App) policyUnchanged(ctx context.Context, tx *sql.Tx, actionID string, args json.RawMessage) error {
+	var in target
+	if err := json.Unmarshal(args, &in); err != nil {
+		return err
+	}
+	var name string
+	var changed bool
+	if err := tx.QueryRowContext(ctx, policyChangedSince, in.AssignmentID, in.AssignmentID, actionID).Scan(&name, &changed); err != nil {
+		return fmt.Errorf("policy changes of %s since action %s: %w", in.AssignmentID, actionID, err)
+	}
+	if changed {
+		return fmt.Errorf("the policy of %q changed after this draft was written, so its card no longer shows what approving would change. Nothing was applied. Draft the change again from the current policy", name)
+	}
+	return nil
 }
 
 // modelChanges is the card's lines for a change to where an assignment's data may go:

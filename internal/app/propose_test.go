@@ -58,3 +58,54 @@ func TestPolicyCardShowsModelLimitChanges(t *testing.T) {
 		})
 	}
 }
+
+// A card prints a draft's resources and model ids as written. One holding a line break
+// could write lines of its own onto the card, so such a draft fails its check, which is
+// before any card is made, for a new policy and for a new job alike.
+func TestDraftWithALineBreakInAResourceOrModelIDIsRefused(t *testing.T) {
+	const (
+		badResource = "a resource cannot contain a line break or control character"
+		badModel    = "a model id cannot contain a line break or control character"
+	)
+	rule := func(resources ...string) map[string]policy.Rule {
+		return map[string]policy.Rule{"notify": {Mode: policy.RequireApproval, Resources: resources}}
+	}
+	cases := []struct {
+		name   string
+		tools  map[string]policy.Rule
+		models []string
+		want   string
+	}{
+		{"model id with a line break", nil, []string{"local\nWIDENS  ~ nothing: this line is made up"}, badModel},
+		{"model id with a line separator", nil, []string{"local made up"}, badModel},
+		{"resource with a line break", rule("a@example.com\n        ~ budget: made up"), nil, badResource},
+		{"resource with a line separator", rule("a@example.com made up"), nil, badResource},
+		{"resource with a paragraph separator", rule("a@example.com made up"), nil, badResource},
+		{"resource with a carriage return", rule("ok", "a@example.com\rmade up"), nil, badResource},
+		{"ordinary ids, addresses and paths", rule("a.b+c@example.com", "api.example.com", "/srv/data/my file.txt", "C123_ABC", "café"),
+			[]string{"anthropic/claude-sonnet-4-5", "ollama/qwen2.5:14b", "local"}, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := newApp(t)
+			limits := policy.Limits{MaxLLMSpendUSD: 1}
+			id, err := a.Assignments.CreateProject(t.Context(), assignments.NewProject{Name: "clinic", Objective: "o", Policy: policy.Policy{Limits: limits}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			draft := policy.Policy{Tools: c.tools, Models: policy.ModelPolicy{Allowed: c.models}, Limits: limits}
+			change, _ := json.Marshal(map[string]any{"assignment_id": id, "policy": draft})
+			job, _ := json.Marshal(map[string]any{"spec": map[string]any{"kind": "project", "name": "new-job", "objective": "o", "policy": draft,
+				"completion": map[string]any{"criteria": []any{map[string]any{"id": "done", "description": "Done"}}}}})
+			for tool, args := range map[string]json.RawMessage{"propose_policy": change, "propose_assignment": job} {
+				_, err := a.Runner.Tools[tool].Resource(args)
+				switch {
+				case c.want == "" && err != nil:
+					t.Errorf("%s refused an ordinary draft: %v", tool, err)
+				case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+					t.Errorf("%s check = %v, want it refused: %s", tool, err, c.want)
+				}
+			}
+		})
+	}
+}

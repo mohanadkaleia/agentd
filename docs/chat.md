@@ -129,8 +129,12 @@ email or a web page and expect it to be treated as data.
   and none is available now." Bring the local model back, or start a new conversation with `/new`
   and choose the model there. `/model` shows when a conversation is held. The hold lasts while any
   job is local-only: cancelling or finishing that job keeps it, and removing `local_only` from the
-  last such job (with `agentd policy`, or by approving a policy card, which marks it WIDENS) lets
-  every held conversation move to a cloud model, taking its earlier messages with it.
+  last such job (with `agentd policy` or `/edit`, which apply what you wrote with no card and no marks, or by approving a policy card, which marks it WIDENS) lets
+  every held conversation move to a cloud model, taking its earlier messages with it. A policy
+  card compares against the job's policy when it was drafted. If that policy changes before you
+  approve, the approval is refused, nothing changes, and you ask for the draft again.
+  `agentd approvals` lists a draft by tool and job only: read its card in the chat before
+  `agentd approve <id>`.
 - `/tell <task or assignment> <text>` sends your words to running work; `agentd tell` does the same
   from the shell. When a task asks you something, a QUESTION card appears: answer with
   `/answer <n> <text>`, or `agentd answer <question-id> "text"`.
