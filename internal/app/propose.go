@@ -365,8 +365,8 @@ func (a *App) proposals() []tools.Tool {
 					Schedule ScheduleSpec `json:"schedule"`
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
-				return "New schedule on " + a.nameOf(in.AssignmentID), fmt.Sprintf("Every %s: %s\nInstruction (written by the agent): %s",
-					shortDuration(in.Schedule.Every.Duration), in.Schedule.Title, in.Schedule.Objective) + a.modelOf(in.AssignmentID)
+				return "New schedule on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID) + fmt.Sprintf("Every %s: %s\nInstruction (written by the agent): %s",
+					shortDuration(in.Schedule.Every.Duration), in.Schedule.Title, in.Schedule.Objective)
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
 				var in struct {
@@ -406,8 +406,8 @@ func (a *App) proposals() []tools.Tool {
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				match, _ := json.Marshal(in.Route.Match)
-				return "New route on " + a.nameOf(in.AssignmentID), fmt.Sprintf("On %s/%s events matching %s: %s\nInstruction (written by the agent): %s",
-					in.Route.Source, in.Route.Kind, match, in.Route.Title, in.Route.Objective) + a.modelOf(in.AssignmentID)
+				return "New route on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID) + fmt.Sprintf("On %s/%s events matching %s: %s\nInstruction (written by the agent): %s",
+					in.Route.Source, in.Route.Kind, match, in.Route.Title, in.Route.Objective)
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
 				var in struct {
@@ -445,7 +445,7 @@ func (a *App) proposals() []tools.Tool {
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				return "New task in " + a.nameOf(in.AssignmentID) + ": " + in.Title,
-					"Instruction (written by the agent; it becomes the task's objective): " + in.Objective + a.modelOf(in.AssignmentID)
+					a.modelOf(in.AssignmentID) + "Instruction (written by the agent; it becomes the task's objective): " + in.Objective
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, origin string) (string, error) {
 				var in struct {
@@ -502,13 +502,15 @@ func (a *App) modelToday(p policy.Policy) string {
 }
 
 // modelOf is modelToday for the assignment a draft adds work to; empty when the
-// assignment cannot be read, which check has already refused.
+// assignment cannot be read, which check has already refused. A card's text starts with
+// it: a line code wrote comes before any text the drafting model wrote, which could
+// otherwise imitate it.
 func (a *App) modelOf(id string) string {
 	got, err := a.Assignments.Get(context.Background(), id)
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSuffix("\n"+a.modelToday(got.Policy), "\n")
+	return a.modelToday(got.Policy)
 }
 
 func (a *App) nameOf(id string) string {
@@ -621,6 +623,8 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 	in, _ := decodeAssignment(args)
 	s := in.Spec
 	var b strings.Builder
+	// First, before any text the drafting model wrote: that text cannot imitate this line.
+	b.WriteString(a.modelToday(s.Policy))
 	fmt.Fprintf(&b, "Objective: %s\n", s.Objective)
 	free, ask := rules(s.Policy)
 	fmt.Fprintf(&b, "May do without asking: %s\n", list(free))
@@ -656,7 +660,6 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 		runs = append(runs, "on "+r.Source+"/"+r.Kind+": "+r.Title)
 	}
 	fmt.Fprintf(&b, "Runs: %s\n", list(runs))
-	b.WriteString(a.modelToday(s.Policy))
 	if in.FirstTask != nil {
 		fmt.Fprintf(&b, "First task instruction (written by the agent): %s\n", in.FirstTask.Objective)
 	}

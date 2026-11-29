@@ -440,8 +440,10 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   tool and status without the resource; and `pause_assignment` stores "paused from chat" without
   the reason it gave, because the status reason is read by every view with no link to its writer.
   The owner's card for a draft that adds a task, schedule or route says where that work runs
-  ("Model today: …", as the new-job card does), and a draft made by a held task adds "Drafted in a
-  conversation that stays on local models; its text may quote local-only work."
+  ("Model today: …", as the new-job card does), and a draft made by a held task says "Drafted in a
+  conversation that stays on local models; its text may quote local-only work." Both lines are
+  written by code and come first in the card's text, the warning before the model line, ahead of
+  anything the drafting model wrote, so that text cannot imitate them.
 - **Responsiveness.** Turns, and the forks they wait for, run at a higher priority, and `serve`
   runs one extra worker that takes only interactive tasks, so a turn never waits behind long work. A message posted in the same
   process wakes it at once; one written by another process is picked up within 200 ms.

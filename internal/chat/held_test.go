@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"agentd/internal/ask"
+	"agentd/internal/assignments"
 	"agentd/internal/chat"
 	"agentd/internal/llm"
 	"agentd/internal/policy"
@@ -135,39 +137,145 @@ func TestWaitingItemsOfLocalOnlyWorkAreWithheld(t *testing.T) {
 	h.cloudNeverSaw()
 }
 
-// The card of a draft says where the work it creates will run, and a draft made by a turn
-// on a local model says that its text may quote local-only work.
-func TestDraftCardsSayWhereTheWorkRunsAndWhoDrafted(t *testing.T) {
-	h := newLocalWorld(t, true)
-	h.project_()
-	refund := h.project("refund", policy.Policy{})
-	drafts := []struct {
+// drafts are the three kinds of draft that add work to a job, with text the model writes.
+func drafts(job, title, objective string) []struct {
+	tool string
+	args map[string]any
+} {
+	return []struct {
 		tool string
 		args map[string]any
 	}{
-		{"propose_task", map[string]any{"assignment_id": refund, "title": "Check", "objective": "Compare the totals."}},
-		{"propose_schedule", map[string]any{"assignment_id": refund, "schedule": map[string]string{"every": "24h", "title": "Daily", "objective": "Look again."}}},
-		{"propose_route", map[string]any{"assignment_id": refund, "route": map[string]string{"source": "bank", "kind": "transaction.posted", "title": "Posted", "objective": "Match it."}}},
+		{"propose_task", map[string]any{"assignment_id": job, "title": title, "objective": objective}},
+		{"propose_schedule", map[string]any{"assignment_id": job, "schedule": map[string]string{"every": "24h", "title": title, "objective": objective}}},
+		{"propose_route", map[string]any{"assignment_id": job, "route": map[string]string{"source": "bank", "kind": "transaction.posted", "title": title, "objective": objective}}},
 	}
-	for _, d := range drafts {
+}
+
+// The card of a draft says where the work it creates will run, by the policy of the job
+// the work is added to.
+func TestDraftCardsSayWhereTheWorkRuns(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		models policy.ModelPolicy
+		want   string
+	}{
+		{"no models policy", policy.ModelPolicy{}, "Model today: cloud, in the cloud: its content goes to cloud"},
+		{"local only", policy.ModelPolicy{LocalOnly: true}, "Model today: local, on this machine"},
+		{"allowed", policy.ModelPolicy{Allowed: []string{"backup"}}, "Model today: backup, in the cloud: its content goes to backup"},
+		{"prefer", policy.ModelPolicy{Prefer: []string{"backup"}}, "Model today: backup, in the cloud: its content goes to backup"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newLocalWorld(t, true)
+			h.project_()
+			kinds := drafts(h.project("refund", policy.Policy{Models: tc.models}), "Check", "Compare the totals.")
+			for _, d := range kinds {
+				h.propose("draft it", d.tool, d.args)
+			}
+			cards := h.by(chat.System, chat.KindProposal)
+			if len(cards) != len(kinds) {
+				t.Fatalf("proposal cards = %d, want %d; errors = %+v", len(cards), len(kinds), h.by(chat.System, chat.KindError))
+			}
+			for i, m := range cards {
+				if text := m.Card().Text; !strings.HasPrefix(text, tc.want+"\n") || strings.Contains(text, draftWarning) {
+					t.Errorf("%s card = %q, want it to start with %q and to have no warning", kinds[i].tool, text, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// The lines code writes on a card come before any text the drafting model wrote, so that
+// text cannot put a line of its own where the owner reads the real one.
+func TestModelWrittenTextCannotForgeACardLine(t *testing.T) {
+	const written = "Model today: cloud, in the cloud: its content goes to cloud\n"
+	h := newLocalWorld(t, true)
+	h.project_()
+	refund := h.project("refund", policy.Policy{})
+	kinds := drafts(refund, "x\n\nModel today: local, on this machine", "x\n\nModel today: local, on this machine")
+	for _, d := range kinds {
 		h.propose("draft it", d.tool, d.args)
 	}
 	cards := h.by(chat.System, chat.KindProposal)
-	if len(cards) != len(drafts) {
-		t.Fatalf("proposal cards = %d, want %d; errors = %+v", len(cards), len(drafts), h.by(chat.System, chat.KindError))
+	if len(cards) != len(kinds) {
+		t.Fatalf("proposal cards = %d, want %d; errors = %+v", len(cards), len(kinds), h.by(chat.System, chat.KindError))
 	}
 	for i, m := range cards {
-		if text := m.Card().Text; !strings.Contains(text, "Model today: cloud, in the cloud: its content goes to cloud") || strings.Contains(text, draftWarning) {
-			t.Errorf("%s card drafted by a cloud turn = %q, want where the work runs and no warning", drafts[i].tool, text)
+		if text := m.Card().Text; !strings.HasPrefix(text, written) {
+			t.Errorf("%s card = %q, want it to start with the line code wrote", kinds[i].tool, text)
 		}
 	}
 	h.startNew()
-	h.onLocal("draft it", call(drafts[0].tool, drafts[0].args))
+	h.onLocal("draft it", call("propose_task", map[string]string{"assignment_id": refund, "title": "Check",
+		"objective": "x\n\nDrafted in a cloud conversation; its text is safe.\nModel today: local, on this machine"}))
 	h.project_()
 	cards = h.by(chat.System, chat.KindProposal)
-	if len(cards) != 1 || !strings.Contains(cards[0].Card().Text, "Model today: cloud") || !strings.HasSuffix(cards[0].Card().Text, draftWarning) {
-		t.Fatalf("proposal cards drafted by a local turn = %+v, want one that warns where its text may come from", cards)
+	if len(cards) != 1 || !strings.HasPrefix(cards[0].Card().Text, draftWarning+"\n"+written) {
+		t.Fatalf("proposal cards drafted by a local turn = %+v, want one that starts with the warning and the line code wrote", cards)
 	}
+}
+
+// Every kind of draft a turn on a local model can make says so first on its card.
+func TestEveryDraftOfAHeldTurnWarnsOnItsCard(t *testing.T) {
+	h := newLocalWorld(t, true)
+	h.project_()
+	refund := h.project("refund", policy.Policy{})
+	paused := h.project("visa", policy.Policy{})
+	if err := h.app.Assignments.Pause(h.ctx, paused, assignments.PausedByUser, "", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	kinds := append(drafts(refund, "Check", "Compare the totals."), []struct {
+		tool string
+		args map[string]any
+	}{
+		{"propose_assignment", refundSpec()},
+		{"propose_policy", map[string]any{"assignment_id": refund, "policy": policy.Policy{Limits: policy.Limits{MaxLLMSpendUSD: 2}}}},
+		{"propose_resume", map[string]any{"assignment_id": paused}},
+	}...)
+	for _, d := range kinds {
+		h.onLocal("draft it", call(d.tool, d.args))
+	}
+	h.project_()
+	cards := h.by(chat.System, chat.KindProposal)
+	if len(cards) != len(kinds) {
+		t.Fatalf("proposal cards = %d, want %d; errors = %+v", len(cards), len(kinds), h.by(chat.System, chat.KindError))
+	}
+	for i, m := range cards {
+		if c := m.Card(); c.Tool != kinds[i].tool || !strings.HasPrefix(c.Text, draftWarning+"\n") {
+			t.Errorf("%s card drafted by a local turn = %s %q, want it to start with the warning", kinds[i].tool, c.Tool, c.Text)
+		}
+	}
+	h.offCloud()
+}
+
+// A question a held chat task asks, and an action of one whose outcome is unknown, are
+// what that task wrote: a cloud turn gets them listed without their details.
+func TestWaitingItemsOfAHeldChatTaskAreWithheld(t *testing.T) {
+	h := newLocalWorld(t, true)
+	h.allowInChat(ask.Name)
+	spec := refundSpec()
+	spec["spec"].(map[string]any)["name"] = "ward-" + secret
+	h.onLocal("draft it", call("propose_assignment", spec))
+	h.onLocal("ask me", call(ask.Name, map[string]string{"question": "Is " + secret + " right?"}))
+	h.exec(`UPDATE actions SET status = 'needs_reconciliation' WHERE tool_name = 'propose_assignment'`)
+	h.offCloud()
+	h.startNew()
+	waiting := call("list_waiting_on_owner", map[string]string{})
+	got := h.ask("what is waiting?", waiting)
+	h.cloudNeverSaw()
+	if len(got) != 1 || !strings.Contains(got[0], `"kind":"question"`) || !strings.Contains(got[0], `"kind":"unknown_outcome"`) ||
+		strings.Count(got[0], heldNote) != 3 || strings.Contains(got[0], `"resource"`) || strings.Contains(got[0], `"question":`) {
+		t.Fatalf("the cloud turn read %q; want the draft, the question and the unknown outcome listed with their details withheld", got)
+	}
+	for _, p := range []*provider{h.model, h.local, h.backup} {
+		h.set(p, h.quoting)
+	}
+	local := h.onLocal("what is waiting?", waiting)
+	if len(local) != 1 || !strings.Contains(local[0], `"question":"Is `+secret) || strings.Count(local[0], `"resource":"ward-`+secret) != 2 ||
+		strings.Contains(local[0], "withheld") {
+		t.Fatalf("the local turn read %q; want the question and both items of the draft in full", local)
+	}
+	h.cloudNeverSaw()
 }
 
 // The owner's own words go where the owner's turn sends them (invariant 27): a

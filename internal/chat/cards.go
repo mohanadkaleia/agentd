@@ -269,7 +269,8 @@ func (s *Service) approvalCard(ctx context.Context, id string, a assignments.Ass
 			return "", c, "", false, err
 		}
 		if held {
-			c.Text = strings.TrimSpace(c.Text + "\n" + heldDraft)
+			// First on the card, before any text the drafting model wrote.
+			c.Text = strings.TrimSpace(heldDraft + "\n" + c.Text)
 		}
 	}
 	conv, err := s.conversationFor(ctx, a, c.TaskID)

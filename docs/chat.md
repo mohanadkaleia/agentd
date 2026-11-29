@@ -151,7 +151,9 @@ email or a web page and expect it to be treated as data.
   mentioned without its target, and when it pauses a job the reason it gave is not stored (the job
   shows "paused from chat"). Every card for a new task, schedule or route says where that work
   will run ("Model today: …"); a card drafted in such a conversation also says "Drafted in a
-  conversation that stays on local models; its text may quote local-only work." Read it before you
+  conversation that stays on local models; its text may quote local-only work." agentd writes
+  these lines first on the card, above the draft's own text; a line like them further down was
+  written by the model. Read them before you
   approve: approving sends the draft's text to the model that line names, and a new job's name is
   shown everywhere. Your own words are yours to send: `/tell`, or asking the chat to pass on your
   message, delivers them word for word to the job you name, also when that job runs on a cloud
