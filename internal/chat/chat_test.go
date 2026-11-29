@@ -633,3 +633,53 @@ func TestChatRenameMigrationKeepsTheAssignment(t *testing.T) {
 		t.Fatalf("after the migration: name %q, %d built-in assignments; want chat, 1", name, n)
 	}
 }
+
+
+func TestChatBasicQuestionsReachTheModel(t *testing.T) {
+	w := newWorld(t)
+	for _, question := range []string{"What are you?", "How can I define responsibilities?"} {
+		w.say(question)
+		w.drain()
+		req := w.model.last()
+		if len(req.Messages) == 0 || req.Messages[len(req.Messages)-1].Role != llm.RoleUser ||
+			req.Messages[len(req.Messages)-1].Content != question {
+			t.Fatalf("latest question %q was not the final user message: %+v", question, req.Messages)
+		}
+	}
+	if replies := w.by(chat.Agent, chat.KindText); len(replies) != 2 {
+		t.Fatalf("answered %d questions, want 2", len(replies))
+	}
+}
+
+func TestChatTurnWithoutOwnerMessageCannotCallModel(t *testing.T) {
+	w := newWorld(t)
+	m := w.say("What are you?")
+	// Simulate a corrupted/missing link between a stored owner message and
+	// the turn. The runner must not send the generic task objective to an LLM.
+	w.exec(`UPDATE conversation_messages SET turn_task_id = NULL WHERE id = ?`, m.ID)
+	_, _ = w.app.Runner.RunOnceInteractive(w.ctx, "worker")
+	if n := w.model.count(); n != 0 {
+		t.Fatalf("model invoked %d times without an owner message, want none", n)
+	}
+}
+
+func TestManyQueuedOwnerMessagesAreNotTruncatedFromChatTurn(t *testing.T) {
+	w := newWorld(t)
+	const count = 35 // More than the standard 30-message history window.
+	for i := range count {
+		w.say(fmt.Sprintf("queued question %d", i))
+	}
+	w.drain()
+	seen := map[string]bool{}
+	for _, msg := range w.model.last().Messages {
+		if msg.Role == llm.RoleUser && strings.HasPrefix(msg.Content, "queued question ") {
+			seen[msg.Content] = true
+		}
+	}
+	for i := range count {
+		question := fmt.Sprintf("queued question %d", i)
+		if !seen[question] {
+			t.Fatalf("owner message %q was lost from the turn's model request", question)
+		}
+	}
+}
