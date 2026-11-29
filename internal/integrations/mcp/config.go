@@ -253,7 +253,7 @@ func validateRemote(name string, s ServerConfig) error {
 	if err != nil || u.Host == "" {
 		return fmt.Errorf("server %q: invalid url %q", name, s.URL)
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && loopback(u.Hostname())) {
+	if u.Scheme != "https" && (u.Scheme != "http" || !loopback(u.Hostname())) {
 		return fmt.Errorf("server %q: url must be https (plain http only for localhost)", name)
 	}
 	if u.User != nil {
@@ -353,7 +353,7 @@ func Load(path string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	body, err := os.ReadFile(path)
+	body, err := os.ReadFile(path) //nolint:gosec // path is agentd's own MCP config file, chosen by the owner
 	if err != nil {
 		return Config{}, err
 	}
@@ -409,22 +409,8 @@ func (c Config) validate(mode os.FileMode) error {
 		if s.CallTimeout.Duration < 0 {
 			return errors.New("call_timeout must be positive")
 		}
-		for tool, m := range s.Tools.Meta {
-			if !s.Tools.allows(tool) {
-				return fmt.Errorf("server %q: meta for %q, which include/exclude leaves out", name, tool)
-			}
-			if m.Name != "" && !localName.MatchString(m.Name) {
-				return fmt.Errorf("server %q tool %q: name %q may use letters, digits, _ and - only", name, tool, m.Name)
-			}
-			if m.Effect != "" && m.Effect != "read" && m.Effect != "write" {
-				return fmt.Errorf("server %q tool %q: effect must be \"read\" or \"write\"", name, tool)
-			}
-			if m.Resource != "" && !argPath.MatchString(m.Resource) {
-				return fmt.Errorf("server %q tool %q: resource must name an argument, like \"channel_id\" or \"message.channel\"", name, tool)
-			}
-			if err := validateRecovery(s, tool, m); err != nil {
-				return fmt.Errorf("server %q tool %q: %w", name, tool, err)
-			}
+		if err := validateMeta(name, s); err != nil {
+			return err
 		}
 		seen := map[string]bool{}
 		for i, p := range s.Polls {
@@ -435,6 +421,28 @@ func (c Config) validate(mode os.FileMode) error {
 				return fmt.Errorf("server %q: two polls named %q; give them distinct names", name, p.key())
 			}
 			seen[p.key()] = true
+		}
+	}
+	return nil
+}
+
+// validateMeta checks the owner's per-tool declarations for one server.
+func validateMeta(name string, s ServerConfig) error {
+	for tool, m := range s.Tools.Meta {
+		if !s.Tools.allows(tool) {
+			return fmt.Errorf("server %q: meta for %q, which include/exclude leaves out", name, tool)
+		}
+		if m.Name != "" && !localName.MatchString(m.Name) {
+			return fmt.Errorf("server %q tool %q: name %q may use letters, digits, _ and - only", name, tool, m.Name)
+		}
+		if m.Effect != "" && m.Effect != "read" && m.Effect != "write" {
+			return fmt.Errorf("server %q tool %q: effect must be \"read\" or \"write\"", name, tool)
+		}
+		if m.Resource != "" && !argPath.MatchString(m.Resource) {
+			return fmt.Errorf("server %q tool %q: resource must name an argument, like \"channel_id\" or \"message.channel\"", name, tool)
+		}
+		if err := validateRecovery(s, tool, m); err != nil {
+			return fmt.Errorf("server %q tool %q: %w", name, tool, err)
 		}
 	}
 	return nil

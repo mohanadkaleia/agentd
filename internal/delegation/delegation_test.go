@@ -119,7 +119,9 @@ func (h *harness) actions(tool string) []string {
 	var out []string
 	for rows.Next() {
 		var s string
-		rows.Scan(&s)
+		if err := rows.Scan(&s); err != nil {
+			h.t.Fatal(err)
+		}
 		out = append(out, s)
 	}
 	return out
@@ -127,7 +129,9 @@ func (h *harness) actions(tool string) []string {
 
 func (h *harness) actionResult(tool string) string {
 	var result sql.NullString
-	h.app.DB.QueryRow(`SELECT result_json FROM actions WHERE tool_name = ? ORDER BY created_at DESC LIMIT 1`, tool).Scan(&result)
+	if err := h.app.DB.QueryRow(`SELECT result_json FROM actions WHERE tool_name = ? ORDER BY created_at DESC LIMIT 1`, tool).Scan(&result); err != nil {
+		h.t.Fatal(err)
+	}
 	return result.String
 }
 

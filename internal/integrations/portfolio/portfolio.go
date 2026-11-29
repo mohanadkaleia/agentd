@@ -197,7 +197,7 @@ func (t *Tool) Execute(ctx context.Context, call tools.Invocation) (tools.Result
 	}
 	v, err := Summarize(s, t.Now(), t.MaxAge)
 	if err != nil {
-		return tools.Result{}, fmt.Errorf("%w: holdings snapshot: %v", tools.ErrNotExecuted, err)
+		return tools.Result{}, fmt.Errorf("%w: holdings snapshot: %w", tools.ErrNotExecuted, err)
 	}
 	out, _ := json.Marshal(v)
 	return tools.Result{Output: out}, nil

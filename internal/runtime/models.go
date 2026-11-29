@@ -200,7 +200,7 @@ func (r *Runtime) repin(ctx context.Context, rn *run, assignmentID, to, reason s
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET model_id = ? WHERE id = ?`, to, rn.ID); err != nil {
 		return err
 	}
@@ -244,7 +244,7 @@ func (r *Runtime) rechoose(ctx context.Context, lease tasks.Lease, taskID string
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if err := tasks.HoldsLease(ctx, tx, lease, now); err != nil {
 		return err
 	}
@@ -285,7 +285,7 @@ func (r *Runtime) escalate(ctx context.Context, taskID string, p policy.Policy) 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET model_tier = ? WHERE id = ? AND model_override IS NULL`, to, taskID); err != nil {
 		return err
 	}
@@ -332,7 +332,7 @@ func (r *Runtime) SetTaskModel(ctx context.Context, taskID, value, by string) (s
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if _, err := tx.ExecContext(ctx, `UPDATE tasks SET model_override = NULLIF(?, ''), updated_at = ? WHERE id = ?`, choice, now.UnixMilli(), taskID); err != nil {
 		return "", err
 	}

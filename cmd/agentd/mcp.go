@@ -20,7 +20,7 @@ import (
 	"agentd/internal/integrations/mcp"
 )
 
-func mcpCommand(ctx context.Context, db *sql.DB, dataDir string, args []string) error {
+func mcpCommand(ctx context.Context, db *sql.DB, dataDir string, args []string) error { //nolint:gocyclo // subcommand dispatch: one short case per mcp subcommand
 	usage := fmt.Errorf("usage: agentd mcp add <name> ... | remove <name> | presets | list | tools <server> | review [server] |\n" +
 		"       accept <server> (<tool>... | -all) | auth <server> | test <server> | restart <server> | check\n" +
 		"       (the config is -config FILE, AGENTD_MCP_CONFIG, or mcp.json next to the database)")
@@ -107,7 +107,7 @@ func mcpCommand(ctx context.Context, db *sql.DB, dataDir string, args []string) 
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 		defer cancel()
 		scopes, err := mcp.SignIn(ctx, name, c, mcpVault(), func(url string) error {
-			return exec.Command("/usr/bin/open", url).Run()
+			return exec.CommandContext(ctx, "/usr/bin/open", url).Run() //nolint:gosec // fixed binary, the sign-in URL is one argument, no shell
 		}, os.Stdout)
 		if err != nil {
 			return err
@@ -230,15 +230,20 @@ func mcpTools(ctx context.Context, db *sql.DB, w io.Writer, server string, meta 
 			}
 		}
 		var d mcp.Definition
-		json.Unmarshal(p.Definition, &d)
+		// A definition that does not parse is listed with no hints.
+		_ = json.Unmarshal(p.Definition, &d)
 		hints := "-"
 		if len(d.Annotations) > 0 {
 			hints = string(d.Annotations)
 		}
 		var calls, resolved int
-		db.QueryRowContext(ctx, `SELECT COUNT(*) FROM actions WHERE tool_name = ? AND created_at > ?`, name, since).Scan(&calls)
-		db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_log l JOIN actions a ON a.id = l.object_id
-			WHERE l.operation LIKE 'action.resolved_%' AND a.tool_name = ? AND l.created_at > ?`, name, since).Scan(&resolved)
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM actions WHERE tool_name = ? AND created_at > ?`, name, since).Scan(&calls); err != nil {
+			return fmt.Errorf("count calls of %s: %w", name, err)
+		}
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_log l JOIN actions a ON a.id = l.object_id
+			WHERE l.operation LIKE 'action.resolved_%' AND a.tool_name = ? AND l.created_at > ?`, name, since).Scan(&resolved); err != nil {
+			return fmt.Errorf("count resolved calls of %s: %w", name, err)
+		}
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\n", name, p.Status, effect, resource, hints, calls, resolved)
 	}
 	return tw.Flush()

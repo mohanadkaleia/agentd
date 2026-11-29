@@ -187,7 +187,7 @@ func newServer(name string, c ServerConfig, dataDir string, st *store, log *slog
 				return nil, err
 			}
 		}
-		cmd := exec.Command(c.Command, c.Args...)
+		cmd := exec.Command(c.Command, c.Args...) //nolint:gosec,noctx // runs the owner-configured MCP server command; it must outlive the connect context, and the server closes it
 		cmd.Dir = dir
 		cmd.Env = childEnv(env, dir)
 		if s.stderr != nil {
@@ -223,7 +223,7 @@ func (s *Server) start(ctx context.Context) ([]tools.Tool, error) {
 		Capabilities:   &mcp.ClientCapabilities{},
 		MultiRoundTrip: &mcp.MultiRoundTripOptions{Disabled: true},
 		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {
-			go func() {
+			go func() { //nolint:gosec // the refresh outlives the notification and the connect call, so it must not inherit their contexts
 				if err := s.refresh(context.Background()); err != nil {
 					s.log.Error("mcp tool list refresh", "err", err)
 				}
@@ -599,7 +599,7 @@ func (s *Server) restore(ctx context.Context) []tools.Tool {
 		}
 		remote := &mcp.Tool{Name: d.Name, Description: d.Description, InputSchema: d.InputSchema}
 		if len(d.Annotations) > 0 {
-			json.Unmarshal(d.Annotations, &remote.Annotations)
+			_ = json.Unmarshal(d.Annotations, &remote.Annotations) // annotations are informational only and never applied (invariant 22)
 		}
 		t, _, err := s.wrap(remote)
 		if err != nil {
@@ -739,7 +739,7 @@ func (c *cappedFile) Write(p []byte) (int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if info, err := os.Stat(c.path); err == nil && info.Size()+int64(len(p)) > c.limit {
-		os.Rename(c.path, c.path+".1")
+		_ = os.Rename(c.path, c.path+".1") // best effort: if rotation fails the log keeps growing rather than losing lines
 	}
 	f, err := os.OpenFile(c.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {

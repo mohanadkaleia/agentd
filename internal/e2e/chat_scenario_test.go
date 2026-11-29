@@ -88,7 +88,9 @@ func chatTurn(owner string, req model.Request) model.Message {
 				Next string `json:"next"`
 			} `json:"result"`
 		}
-		json.Unmarshal([]byte(result), &out)
+		if err := json.Unmarshal([]byte(result), &out); err != nil {
+			return model.Message{Content: "unreadable tool result: " + err.Error()}
+		}
 		return model.Message{Content: "It is in hand. Next: " + out.Result.Next}
 	case strings.Contains(owner, "booking reference XY123"):
 		if !afterTool {
@@ -157,7 +159,9 @@ func TestAWeekOfWorkingTogetherThroughChat(t *testing.T) {
 	proposals := w.Of(chat.KindProposal)
 	if len(proposals) != 1 || w.Count(`SELECT COUNT(*) FROM assignments WHERE builtin IS NULL`) != 0 {
 		var status, result string
-		w.App.DB.QueryRow(`SELECT status, COALESCE(result_json, '') FROM actions WHERE tool_name = 'propose_assignment'`).Scan(&status, &result)
+		if err := w.App.DB.QueryRow(`SELECT status, COALESCE(result_json, '') FROM actions WHERE tool_name = 'propose_assignment'`).Scan(&status, &result); err != nil {
+			t.Logf("propose_assignment lookup: %v", err)
+		}
 		t.Logf("propose_assignment: %s %s", status, result)
 		t.Fatalf("after the request: %d proposals, assignments exist too early", len(proposals))
 	}
@@ -173,7 +177,9 @@ func TestAWeekOfWorkingTogetherThroughChat(t *testing.T) {
 		t.Fatalf("assignments after the crash = %d, want exactly one", n)
 	}
 	var project string
-	w.App.DB.QueryRow(`SELECT id FROM assignments WHERE builtin IS NULL`).Scan(&project)
+	if err := w.App.DB.QueryRow(`SELECT id FROM assignments WHERE builtin IS NULL`).Scan(&project); err != nil {
+		t.Fatal(err)
+	}
 
 	// The first email waits for an approval decided from the thread.
 	approvals := w.Of(chat.KindApproval)
@@ -215,7 +221,9 @@ func TestAWeekOfWorkingTogetherThroughChat(t *testing.T) {
 	}
 	w.Settle()
 	var delivered string
-	w.App.DB.QueryRow(`SELECT body FROM owner_notes WHERE task_id IN (SELECT id FROM tasks WHERE assignment_id = ?)`, project).Scan(&delivered)
+	if err := w.App.DB.QueryRow(`SELECT body FROM owner_notes WHERE task_id IN (SELECT id FROM tasks WHERE assignment_id = ?)`, project).Scan(&delivered); err != nil {
+		t.Fatal(err)
+	}
 	if delivered != note.Text() {
 		t.Fatalf("note delivered as %q", delivered)
 	}
@@ -297,7 +305,9 @@ func TestAWeekOfWorkingTogetherThroughChat(t *testing.T) {
 		t.Fatalf("metrics = %s", report)
 	}
 	var text int
-	w.App.DB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE payload_json LIKE '%booking reference%' OR payload_json LIKE '%cancelled flight LH123%'`).Scan(&text)
+	if err := w.App.DB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE payload_json LIKE '%booking reference%' OR payload_json LIKE '%cancelled flight LH123%'`).Scan(&text); err != nil {
+		t.Fatal(err)
+	}
 	if text != 0 {
 		t.Fatal("the audit log holds message text")
 	}

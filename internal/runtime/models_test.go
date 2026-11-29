@@ -41,7 +41,9 @@ func withModels(t *testing.T, h *harness, cloud model.Provider, local model.Prov
 
 func (h *harness) runModel() string {
 	var id string
-	h.db.QueryRow(`SELECT model_id FROM runs WHERE task_id = ?`, h.taskID).Scan(&id)
+	if err := h.db.QueryRow(`SELECT model_id FROM runs WHERE task_id = ?`, h.taskID).Scan(&id); err != nil {
+		h.t.Fatal(err)
+	}
 	return id
 }
 
@@ -63,7 +65,7 @@ func TestOutageBeforeTheFirstReplyFallsBack(t *testing.T) {
 func TestNoSwitchAfterTheRunHasStarted(t *testing.T) {
 	h := newHarness(t, airline.Script)
 	withModels(t, h, &outage{failAfter: 1, inner: h.model}, h.model, nil)
-	h.app.Runtime.RunOnce(context.Background(), "w")
+	_, _ = h.app.Runtime.RunOnce(context.Background(), "w") // the model fails on purpose; the pinned run model is what is checked
 	if got := h.runModel(); got != "anthropic" {
 		t.Fatalf("run model = %q, want it pinned once a reply exists", got)
 	}
@@ -77,7 +79,7 @@ func TestLocalOnlyAssignmentNeverReachesTheCloud(t *testing.T) {
 	cloud := &outage{failAfter: 1000, inner: h.model}
 	local := &outage{failAfter: 0}
 	withModels(t, h, cloud, local, func(p *policy.Policy) { p.Models.LocalOnly = true })
-	h.app.Runtime.RunOnce(context.Background(), "w")
+	_, _ = h.app.Runtime.RunOnce(context.Background(), "w") // the local model fails on purpose; which model was called is what is checked
 	if cloud.calls.Load() != 0 {
 		t.Fatal("a local-only assignment called the cloud model")
 	}

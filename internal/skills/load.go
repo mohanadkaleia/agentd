@@ -20,7 +20,7 @@ func LoadDir(r Registry, dir string) error {
 		if e.IsDir() || filepath.Ext(e.Name()) != ".md" {
 			continue
 		}
-		body, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		body, err := os.ReadFile(filepath.Join(dir, e.Name())) //nolint:gosec // G304: reading the owner-configured skills directory is the purpose
 		if err != nil {
 			return err
 		}

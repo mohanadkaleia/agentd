@@ -53,7 +53,7 @@ func terminalConsole() mcpConsole {
 			fmt.Fprintln(os.Stdout)
 			return strings.TrimSpace(string(b)), err
 		},
-		open: func(url string) error { return exec.Command("/usr/bin/open", url).Run() },
+		open: func(url string) error { return exec.CommandContext(context.Background(), "/usr/bin/open", url).Run() }, //nolint:gosec // fixed binary, the sign-in URL is one argument, no shell
 	}
 }
 
@@ -128,7 +128,7 @@ const mcpAddUsage = `usage: agentd mcp add <name> <https-url> [-token | -oauth [
   -client-secret    ask for the OAuth client secret (needs -client-id)
   -no-review        add the server and leave every tool for agentd mcp review`
 
-func parseMCPAdd(args []string) (mcpAddOptions, error) {
+func parseMCPAdd(args []string) (mcpAddOptions, error) { //nolint:gocyclo // a flat flag-parsing loop, one case per flag
 	var o mcpAddOptions
 	var positional []string
 	for i := 0; i < len(args); i++ {
@@ -232,7 +232,7 @@ func storeSecret(c mcpConsole, server, what, prompt string, stored *[]string) (m
 	return mcp.Secret{Keychain: "agentd/" + account}, nil
 }
 
-func mcpAdd(ctx context.Context, db *sql.DB, dataDir, path string, o mcpAddOptions, c mcpConsole) (err error) {
+func mcpAdd(ctx context.Context, db *sql.DB, dataDir, path string, o mcpAddOptions, c mcpConsole) (err error) { //nolint:gocyclo // one linear interactive flow; each step is a short prompt and check
 	cfg, err := mcp.LoadOrEmpty(path)
 	if err != nil {
 		return err
@@ -244,7 +244,9 @@ func mcpAdd(ctx context.Context, db *sql.DB, dataDir, path string, o mcpAddOptio
 	defer func() {
 		if err != nil {
 			for _, account := range stored {
-				keychainDelete("agentd", account)
+				if derr := keychainDelete("agentd", account); derr != nil {
+					fmt.Fprintf(c.out, "could not delete the stored secret %s: %v\n", account, derr)
+				}
 			}
 		}
 	}()
@@ -407,12 +409,14 @@ func reviewTools(ctx context.Context, db *sql.DB, c mcpConsole, s *mcp.ServerCon
 			continue
 		}
 		var d mcp.Definition
-		json.Unmarshal(p.Definition, &d)
+		// A definition that does not parse is reviewed with no hints.
+		_ = json.Unmarshal(p.Definition, &d)
 		var hints struct {
 			ReadOnly    *bool `json:"readOnlyHint"`
 			Destructive *bool `json:"destructiveHint"`
 		}
-		json.Unmarshal(d.Annotations, &hints)
+		// Hints are advisory only; unreadable ones are simply not shown.
+		_ = json.Unmarshal(d.Annotations, &hints)
 		hint := ""
 		switch {
 		case hints.Destructive != nil && *hints.Destructive:
@@ -523,7 +527,9 @@ func mcpRemove(ctx context.Context, db *sql.DB, path, name string, yes bool, c m
 			fmt.Fprintf(c.out, "could not delete the stored secret %s: %v\n", account, err)
 		}
 	}
-	mcp.Removed(ctx, db, name)
+	if err := mcp.Removed(ctx, db, name); err != nil {
+		fmt.Fprintf(c.out, "could not record that %s was removed: %v\n", name, err)
+	}
 	fmt.Fprintf(c.out, "Removed %s.\n", name)
 	if note := reloadNote(ctx, db, path, ""); note != "" {
 		fmt.Fprintln(c.out, note)

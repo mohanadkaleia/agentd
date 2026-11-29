@@ -96,6 +96,7 @@ func (s *Service) SubscribeDeltas() (<-chan Delta, func()) {
 // ConversationOf returns the conversation a turn belongs to, or "".
 func (s *Service) ConversationOf(ctx context.Context, taskID string) string {
 	var conv string
-	s.DB.QueryRowContext(ctx, `SELECT conversation_id FROM conversation_messages WHERE turn_task_id = ? LIMIT 1`, taskID).Scan(&conv)
+	// No row means the task is not a chat turn; callers treat "" as that, and a failed read the same way.
+	_ = s.DB.QueryRowContext(ctx, `SELECT conversation_id FROM conversation_messages WHERE turn_task_id = ? LIMIT 1`, taskID).Scan(&conv)
 	return conv
 }

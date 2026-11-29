@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -134,8 +135,8 @@ func TestNewChatAnswersAndApprovesFromACard(t *testing.T) {
 		}
 	}
 	var status, actor string
-	w.db.QueryRow(`SELECT status FROM approvals`).Scan(&status)
-	w.db.QueryRow(`SELECT actor FROM audit_log WHERE operation = 'approval.approved'`).Scan(&actor)
+	must(t, w.db.QueryRow(`SELECT status FROM approvals`).Scan(&status))
+	must(t, w.db.QueryRow(`SELECT actor FROM audit_log WHERE operation = 'approval.approved'`).Scan(&actor))
 	if status != "approved" || actor != "owner:cli" {
 		t.Fatalf("approval = %s by %s", status, actor)
 	}
@@ -152,7 +153,7 @@ func TestNewChatNeverApprovesFromALetterInsideAMessage(t *testing.T) {
 	s.say("approve it a")
 	s.leave()
 	var status string
-	w.db.QueryRow(`SELECT status FROM approvals`).Scan(&status)
+	must(t, w.db.QueryRow(`SELECT status FROM approvals`).Scan(&status))
 	if status != "pending" {
 		t.Fatalf("approval = %s after letters typed when a reply, not the card, was last", status)
 	}
@@ -282,7 +283,7 @@ func TestNewChatDecidesFromTheDialog(t *testing.T) {
 	s.waitFor("Approved [1]")
 	s.leave()
 	var status string
-	w.db.QueryRow(`SELECT status FROM approvals`).Scan(&status)
+	must(t, w.db.QueryRow(`SELECT status FROM approvals`).Scan(&status))
 	if status != "approved" {
 		t.Fatalf("approval = %s; a typed r must not reject, and enter on Yes must approve", status)
 	}
@@ -381,7 +382,7 @@ func TestNewChatStreamsFromARunningServer(t *testing.T) {
 		srv.Close()
 	})
 	tokenFile := filepath.Join(t.TempDir(), "api-token")
-	os.WriteFile(tokenFile, []byte(token+"\n"), 0o600)
+	must(t, os.WriteFile(tokenFile, []byte(token+"\n"), 0o600))
 	if err := system.Beat(w.ctx, w.db, system.Liveness{PID: 1, Build: buildMark(), At: time.Now(), Listen: strings.TrimPrefix(srv.URL, "http://"), TokenFile: tokenFile}); err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +394,9 @@ func TestNewChatStreamsFromARunningServer(t *testing.T) {
 	var turn string
 	deadline := time.Now().Add(10 * time.Second)
 	for turn == "" && time.Now().Before(deadline) {
-		w.db.QueryRow(`SELECT turn_task_id FROM conversation_messages WHERE author = 'owner'`).Scan(&turn)
+		if err := w.db.QueryRow(`SELECT turn_task_id FROM conversation_messages WHERE author = 'owner'`).Scan(&turn); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			t.Fatal(err)
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	for !strings.Contains(s.view(), "● written so far") {
@@ -429,7 +432,7 @@ func TestStartServerUsesTheLastLaunch(t *testing.T) {
 	old, had := serveCommand, serveHasModel
 	t.Cleanup(func() { serveCommand, serveHasModel = old, had })
 	serveCommand, serveHasModel = []string{"/usr/bin/true", "serve"}, false
-	if _, err := startServer(w.ctx, w.db, ""); err != errNoModel {
+	if _, err := startServer(w.ctx, w.db, ""); !errors.Is(err, errNoModel) {
 		t.Fatalf("with no model and no earlier launch: %v", err)
 	}
 	if err := system.Launched(w.ctx, w.db, system.Launch{Args: []string{"-model", "ollama/x", "serve"}, Dir: t.TempDir()}, time.Now()); err != nil {
@@ -493,7 +496,7 @@ func TestNewChatModelPicker(t *testing.T) {
 		t.Fatalf("choosing Sonnet: %#v", posted)
 	}
 	var model string
-	w.db.QueryRow(`SELECT COALESCE(model, '') FROM conversations WHERE id = ?`, c.conv).Scan(&model)
+	must(t, w.db.QueryRow(`SELECT COALESCE(model, '') FROM conversations WHERE id = ?`, c.conv).Scan(&model))
 	if model != "sonnet" {
 		t.Fatalf("conversation model is %q, want sonnet", model)
 	}
@@ -573,9 +576,9 @@ func TestNewChatRestartSaysWhyTheServerDidNotStart(t *testing.T) {
 	w := newChatWorld(t, false)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	s := w.tui()
-	os.MkdirAll(stateDir(), 0o700)
+	must(t, os.MkdirAll(stateDir(), 0o700))
 	log := filepath.Join(stateDir(), "serve.log")
-	os.WriteFile(log, []byte("agentd: unknown model provider \"bogus\"\n"), 0o600)
+	must(t, os.WriteFile(log, []byte("agentd: unknown model provider \"bogus\"\n"), 0o600))
 	s.ui.startServer = func(context.Context, *sql.DB, string) (*launched, error) {
 		done := make(chan struct{})
 		close(done)

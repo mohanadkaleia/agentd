@@ -156,10 +156,10 @@ func next(a assignments.Assignment, halted system.Status, unresolved string, blo
 		timed = append(timed, Expected{At: ob.DueAt, What: "due: " + ob.Description})
 	}
 	for _, t := range open {
-		switch {
-		case t.Status == "running":
+		switch t.Status {
+		case "running":
 			return Expected{At: now, What: "working on: " + t.Title}
-		case t.Status == "ready" || t.Status == "retryable":
+		case "ready", "retryable":
 			at := t.NextRunAt
 			if at.Before(now) {
 				at = now

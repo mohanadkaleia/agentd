@@ -40,7 +40,7 @@ func (st *store) setState(ctx context.Context, server, state, transport, lastErr
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // a no-op once the transaction commits
 	var previous string
 	err = tx.QueryRowContext(ctx, `SELECT state FROM mcp_servers WHERE server = ?`, server).Scan(&previous)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

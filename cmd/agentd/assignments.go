@@ -19,7 +19,7 @@ func readJob(path string) (app.Spec, error) {
 	if info.Size() > app.MaxJobFile {
 		return app.Spec{}, fmt.Errorf("%s is larger than %d KB", path, app.MaxJobFile>>10)
 	}
-	body, err := os.ReadFile(path)
+	body, err := os.ReadFile(path) //nolint:gosec // the job file is one the owner named on the command line
 	if err != nil {
 		return app.Spec{}, err
 	}

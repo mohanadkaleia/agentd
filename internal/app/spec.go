@@ -99,7 +99,7 @@ func (a *App) Create(ctx context.Context, s Spec) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	id, err := a.CreateTx(ctx, tx, s)
 	if err != nil {
 		return "", err
@@ -115,7 +115,7 @@ func (a *App) CreateTx(ctx context.Context, tx *sql.Tx, s Spec) (string, error) 
 	}
 	for _, names := range s.skillNames() {
 		if _, err := a.Skills.Resolve(names); err != nil {
-			return "", fmt.Errorf("%w: %v", assignments.ErrInvalid, err)
+			return "", fmt.Errorf("%w: %w", assignments.ErrInvalid, err)
 		}
 	}
 	var id string

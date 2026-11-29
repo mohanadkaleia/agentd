@@ -3,6 +3,7 @@ package outcomes_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -117,12 +118,14 @@ func TestSentEmailAloneLeavesTheProjectOpenUntilTheOwnerConfirms(t *testing.T) {
 	if _, err := w.app.Tasks.Create(ctx, tasks.NewTask{AssignmentID: w.project, Title: "send dispute", Objective: "o"}); err != nil {
 		t.Fatal(err)
 	}
-	w.app.DB.Exec(`UPDATE tasks SET status = 'completed'`)
+	if _, err := w.app.DB.Exec(`UPDATE tasks SET status = 'completed'`); err != nil {
+		t.Fatal(err)
+	}
 	w.tick()
 	if w.status() != assignments.Active {
 		t.Fatal("a finished task completed the project")
 	}
-	if err := w.app.Outcomes.Confirm(ctx, w.project, "2", "cli", ""); err != outcomes.ErrUnknownCriterion {
+	if err := w.app.Outcomes.Confirm(ctx, w.project, "2", "cli", ""); !errors.Is(err, outcomes.ErrUnknownCriterion) {
 		t.Fatalf("confirming an unknown criterion err = %v", err)
 	}
 	if err := w.app.Outcomes.Confirm(ctx, w.project, "1", "cli", "refund on statement"); err != nil {
@@ -139,24 +142,34 @@ func TestUnresolvedActionAndPauseHoldCompletion(t *testing.T) {
 	ctx := context.Background()
 	taskID, _ := w.app.Tasks.Create(ctx, tasks.NewTask{AssignmentID: w.project, Title: "t", Objective: "o"})
 	now := w.clock.Now().UnixMilli()
-	w.app.DB.Exec(`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run_1', ?, 'm', 'blocked', ?)`, taskID, now)
+	if _, err := w.app.DB.Exec(`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run_1', ?, 'm', 'blocked', ?)`, taskID, now); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := w.app.DB.Exec(`INSERT INTO actions (id, run_id, task_id, assignment_id, tool_name, arguments_json, arguments_hash, resource,
 		policy_version, status, idempotency_key, created_at, updated_at)
 		VALUES ('act_1', 'run_1', ?, ?, 'gmail_send', '{}', 'h', '', 1, 'needs_reconciliation', 'run_1:1:c', ?, ?)`, taskID, w.project, now, now); err != nil {
 		t.Fatal(err)
 	}
-	w.app.Outcomes.Confirm(ctx, w.project, "1", "cli", "")
+	if err := w.app.Outcomes.Confirm(ctx, w.project, "1", "cli", ""); err != nil {
+		t.Fatal(err)
+	}
 	w.tick()
 	if w.status() != assignments.Active {
 		t.Fatal("completed while an action's outcome was unknown")
 	}
-	w.app.DB.Exec(`UPDATE actions SET status = 'succeeded'`)
-	w.app.Assignments.Pause(ctx, w.project, assignments.PausedByUser, "", "cli")
+	if _, err := w.app.DB.Exec(`UPDATE actions SET status = 'succeeded'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.app.Assignments.Pause(ctx, w.project, assignments.PausedByUser, "", "cli"); err != nil {
+		t.Fatal(err)
+	}
 	w.tick()
 	if w.status() != assignments.Paused {
 		t.Fatal("a paused project was completed")
 	}
-	w.app.Assignments.Resume(ctx, w.project, "cli")
+	if err := w.app.Assignments.Resume(ctx, w.project, "cli"); err != nil {
+		t.Fatal(err)
+	}
 	w.tick()
 	if w.status() != assignments.Completed {
 		t.Fatalf("status = %s, want completed once resumed with nothing unresolved", w.status())

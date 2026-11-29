@@ -45,7 +45,7 @@ func (c *Channel) Send(ctx context.Context, m notify.Message) (string, error) {
 		if errors.As(err, &uerr) {
 			err = uerr.Err
 		}
-		return "", fmt.Errorf("ntfy unreachable: %v", err)
+		return "", fmt.Errorf("ntfy unreachable: %w", err)
 	}
 	defer resp.Body.Close()
 	switch {
@@ -53,7 +53,7 @@ func (c *Channel) Send(ctx context.Context, m notify.Message) (string, error) {
 		var out struct {
 			ID string `json:"id"`
 		}
-		json.NewDecoder(resp.Body).Decode(&out)
+		_ = json.NewDecoder(resp.Body).Decode(&out) // the message was accepted; a missing id only means there is none to report
 		return out.ID, nil
 	case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode >= 500:
 		return "", fmt.Errorf("ntfy returned %d", resp.StatusCode)

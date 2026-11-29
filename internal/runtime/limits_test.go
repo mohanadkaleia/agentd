@@ -113,7 +113,9 @@ func TestToolRateLimitDeniesThenRecovers(t *testing.T) {
 		t.Fatalf("send_email actions = %v, want the third denied", statuses)
 	}
 	var reason string
-	h.db.QueryRow(`SELECT result_json FROM actions WHERE status = 'denied'`).Scan(&reason)
+	if err := h.db.QueryRow(`SELECT result_json FROM actions WHERE status = 'denied'`).Scan(&reason); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(reason, "rate limit reached: 2 send_email per 24h") {
 		t.Fatalf("denial reason = %s", reason)
 	}
@@ -176,7 +178,9 @@ func TestPeriodicBudgetPausesThenAutoResumes(t *testing.T) {
 	if err := h.app.Assignments.Pause(ctx, h.assignmentID, "user", "", "test"); err != nil {
 		t.Fatal(err)
 	}
-	h.app.Runtime.ResumeWithinBudget(ctx)
+	if err := h.app.Runtime.ResumeWithinBudget(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if a, _ := h.app.Assignments.Get(ctx, h.assignmentID); a.Status != "paused" {
 		t.Fatal("budget housekeeping resumed an assignment the user paused")
 	}
@@ -227,7 +231,9 @@ func TestConcurrentWorkersCannotOvercommitBudget(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		h.app.Runtime.RunOnce(ctx, "w1")
+		if _, err := h.app.Runtime.RunOnce(ctx, "w1"); err != nil {
+			t.Error(err)
+		}
 	}()
 	<-provider.entered
 

@@ -49,17 +49,23 @@ func TestAssignmentsRebuildPreservesData(t *testing.T) {
 		}
 	}
 	var kind, objective, pausedBy string
-	db.QueryRowContext(ctx, `SELECT kind, objective, COALESCE(paused_by, '') FROM assignments WHERE id = 'p2'`).Scan(&kind, &objective, &pausedBy)
+	if err := db.QueryRowContext(ctx, `SELECT kind, objective, COALESCE(paused_by, '') FROM assignments WHERE id = 'p2'`).Scan(&kind, &objective, &pausedBy); err != nil {
+		t.Fatal(err)
+	}
 	if kind != "project" || objective != "g" || pausedBy != "budget" {
 		t.Fatalf("p2 = %s %q paused_by=%q", kind, objective, pausedBy)
 	}
 	var ddl string
-	db.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE name = 'tasks'`).Scan(&ddl)
+	if err := db.QueryRowContext(ctx, `SELECT sql FROM sqlite_master WHERE name = 'tasks'`).Scan(&ddl); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(ddl, "REFERENCES \"assignments\"") && !strings.Contains(ddl, "REFERENCES assignments") {
 		t.Fatalf("tasks foreign key was not retargeted:\n%s", ddl)
 	}
 	var fk int
-	db.QueryRowContext(ctx, `SELECT foreign_keys FROM pragma_foreign_keys`).Scan(&fk)
+	if err := db.QueryRowContext(ctx, `SELECT foreign_keys FROM pragma_foreign_keys`).Scan(&fk); err != nil {
+		t.Fatal(err)
+	}
 	if fk != 1 {
 		t.Fatal("foreign keys were left off after the rebuild")
 	}

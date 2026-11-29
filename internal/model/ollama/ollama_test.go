@@ -18,8 +18,11 @@ func TestCompleteTranslatesToolTurn(t *testing.T) {
 			t.Errorf("path = %s", r.URL.Path)
 		}
 		body, _ := io.ReadAll(r.Body)
-		json.Unmarshal(body, &got)
-		io.WriteString(w, `{"message":{"role":"assistant","content":"",
+		if err := json.Unmarshal(body, &got); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		// A failed write surfaces as an error in the client under test.
+		_, _ = io.WriteString(w, `{"message":{"role":"assistant","content":"",
 			"tool_calls":[{"function":{"name":"send_email","arguments":{"to":"a@b.c","subject":"s","body":"b"}}}]},
 			"done":true,"done_reason":"stop","prompt_eval_count":50,"eval_count":12}`)
 	}))

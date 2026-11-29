@@ -177,7 +177,8 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(v)
+	// The status line is already sent; an encode error means the client went away.
+	_ = json.NewEncoder(w).Encode(v)
 }
 
 func ok(w http.ResponseWriter, v any) error {
@@ -459,7 +460,8 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) error {
 		where, args = append(where, "status = ?"), append(args, v)
 	}
 	if len(where) > 0 {
-		q += " WHERE " + strings.Join(where, " AND ")
+		// where holds only the constant fragments above; values go through args.
+		q += " WHERE " + strings.Join(where, " AND ") //nolint:gosec // G202: only constant "col = ?" fragments are joined
 	}
 	limit, err := limitParam(r, 100, 500)
 	if err != nil {
@@ -1009,14 +1011,14 @@ func (s *Server) systemResume(w http.ResponseWriter, r *http.Request) error {
 	return s.systemStatus(w, r)
 }
 
-func limitParam(r *http.Request, def, max int) (int, error) {
+func limitParam(r *http.Request, def, maxN int) (int, error) {
 	v := r.URL.Query().Get("limit")
 	if v == "" {
 		return def, nil
 	}
 	n, err := strconv.Atoi(v)
-	if err != nil || n < 1 || n > max {
-		return 0, badRequest("limit must be between 1 and %d", max)
+	if err != nil || n < 1 || n > maxN {
+		return 0, badRequest("limit must be between 1 and %d", maxN)
 	}
 	return n, nil
 }

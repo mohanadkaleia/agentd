@@ -90,7 +90,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var since int
-		fmt.Sscan(q.Get("startHistoryId"), &since)
+		_, _ = fmt.Sscan(q.Get("startHistoryId"), &since) // a missing or bad id lists the whole history
 		var entries []any
 		for i, id := range f.history {
 			if 101+i > since {
@@ -111,7 +111,7 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.SendCalls++
 		if f.FailSend {
 			f.store(r, []string{"SENT"})
-			http.Error(w, "upstream timeout", 503)
+			http.Error(w, "upstream timeout", http.StatusServiceUnavailable)
 			return
 		}
 		writeJSON(w, map[string]string{"id": f.store(r, []string{"SENT"}).ID})
@@ -119,7 +119,10 @@ func (f *Fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Message json.RawMessage `json:"message"`
 		}
-		json.NewDecoder(r.Body).Decode(&body)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		r.Body = readCloser(body.Message)
 		m := f.store(r, []string{"DRAFT"})
 		f.drafts["d-"+m.ID] = m.ID
@@ -182,7 +185,7 @@ func (f *Fake) store(r *http.Request, labels []string) *Message {
 		Raw      string `json:"raw"`
 		ThreadID string `json:"threadId"`
 	}
-	json.NewDecoder(r.Body).Decode(&body)
+	_ = json.NewDecoder(r.Body).Decode(&body) // a malformed body stores an empty message, which the test then sees
 	raw, _ := base64.URLEncoding.DecodeString(body.Raw)
 	parsed, _ := mail.ReadMessage(strings.NewReader(string(raw)))
 	f.nextID++
@@ -233,7 +236,7 @@ func has(list []string, v string) bool {
 
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(v)
+	_ = json.NewEncoder(w).Encode(v) // a failed write only means the client went away
 }
 
 type rc struct{ *strings.Reader }

@@ -56,7 +56,7 @@ func (c *Chat) add(name, description string, h func(map[string]any) (any, error)
 	c.Server.AddTool(&mcp.Tool{Name: name, Description: description, InputSchema: object},
 		func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			var args map[string]any
-			json.Unmarshal(req.Params.Arguments, &args)
+			_ = json.Unmarshal(req.Params.Arguments, &args) // the SDK has already checked the arguments against the schema
 			c.mu.Lock()
 			c.calls[name]++
 			c.mu.Unlock()
@@ -199,7 +199,7 @@ func (c *Chat) Redefine(tool, description string) {
 // ServeStdio runs the chat server on standard input and output until they close, for
 // tests that start an MCP server as a child process.
 func ServeStdio() {
-	NewChat().Server.Run(context.Background(), &mcp.StdioTransport{})
+	_ = NewChat().Server.Run(context.Background(), &mcp.StdioTransport{}) // it returns once the parent closes the pipes
 }
 
 // Offline drops every session and refuses new ones until Online.

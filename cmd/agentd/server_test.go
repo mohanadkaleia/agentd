@@ -25,8 +25,13 @@ func TestStopServerStopsTheRecordedProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	exited := make(chan struct{})
-	go func() { proc.Wait(); close(exited) }()
-	t.Cleanup(func() { proc.Process.Kill() })
+	go func() {
+		_ = proc.Wait() // the test kills it, so it always exits with an error
+		close(exited)
+	}()
+	t.Cleanup(func() {
+		_ = proc.Process.Kill() // it has usually exited already
+	})
 	if err := system.Beat(w.ctx, w.db, system.Liveness{PID: proc.Process.Pid, At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
@@ -68,8 +73,8 @@ func TestLogsPrintsTheTail(t *testing.T) {
 	if err := serverCommand(t.Context(), nil, "logs", nil, &out); err == nil || !strings.Contains(err.Error(), "no log") {
 		t.Fatalf("with no log: %v", err)
 	}
-	os.MkdirAll(stateDir(), 0o700)
-	os.WriteFile(filepath.Join(stateDir(), "serve.log"), []byte("one\ntwo\nthree \x1b[2Jfour\n"), 0o600)
+	must(t, os.MkdirAll(stateDir(), 0o700))
+	must(t, os.WriteFile(filepath.Join(stateDir(), "serve.log"), []byte("one\ntwo\nthree \x1b[2Jfour\n"), 0o600))
 	if err := serverCommand(t.Context(), nil, "logs", []string{"-n", "2"}, &out); err != nil || out.String() != "two\nthree four\n" {
 		t.Fatalf("logs -n 2: %q, %v", out.String(), err)
 	}
@@ -140,10 +145,10 @@ func serviceWorld(t *testing.T) *[]string {
 	if got := defaultDB(); !strings.HasSuffix(got, filepath.Join(".local", "share", "agentd", "agentd.db")) {
 		t.Fatalf("default database without the service: %s", got)
 	}
-	os.MkdirAll(filepath.Dir(servicePlist()), 0o755)
-	os.MkdirAll(filepath.Dir(serviceBinary()), 0o755)
-	os.WriteFile(servicePlist(), []byte("<plist/>"), 0o644)
-	os.WriteFile(serviceDB(), nil, 0o600)
+	must(t, os.MkdirAll(filepath.Dir(servicePlist()), 0o755))
+	must(t, os.MkdirAll(filepath.Dir(serviceBinary()), 0o755))
+	must(t, os.WriteFile(servicePlist(), []byte("<plist/>"), 0o644))
+	must(t, os.WriteFile(serviceDB(), nil, 0o600))
 	return &calls
 }
 
@@ -153,7 +158,7 @@ func TestTheLoginServiceIsTheOneAgent(t *testing.T) {
 		t.Fatalf("default database with the service installed: %s", got)
 	}
 	dbFile = filepath.Join(t.TempDir(), "other.db")
-	os.WriteFile(dbFile, nil, 0o600)
+	must(t, os.WriteFile(dbFile, nil, 0o600))
 	if serviceManaged() {
 		t.Fatal("another database counts as the service's")
 	}
@@ -164,8 +169,8 @@ func TestTheLoginServiceIsTheOneAgent(t *testing.T) {
 
 	// Starting gives the service this build, then loads it; nothing else is run.
 	old := time.Now().Add(-time.Hour)
-	os.WriteFile(serviceBinary(), []byte("old build"), 0o755)
-	os.Chtimes(serviceBinary(), old, old)
+	must(t, os.WriteFile(serviceBinary(), []byte("old build"), 0o755))
+	must(t, os.Chtimes(serviceBinary(), old, old))
 	l, err := startServer(t.Context(), nil, "")
 	if err != nil || l.log != serviceLog() {
 		t.Fatalf("start: %+v, %v", l, err)
@@ -186,23 +191,31 @@ func TestStoppingTheLoginServiceUnloadsIt(t *testing.T) {
 	calls := serviceWorld(t)
 	w := newChatWorld(t, false)
 	dbFile = serviceDB()
-	launchctl("bootstrap")
+	if _, err := launchctl("bootstrap"); err != nil {
+		t.Fatal(err)
+	}
 	proc := exec.Command("sleep", "60")
 	if err := proc.Start(); err != nil {
 		t.Fatal(err)
 	}
-	go proc.Wait()
-	t.Cleanup(func() { proc.Process.Kill() })
+	go func() {
+		_ = proc.Wait() // the test kills it, so it always exits with an error
+	}()
+	t.Cleanup(func() {
+		_ = proc.Process.Kill() // it has usually exited already
+	})
 	if err := system.Beat(w.ctx, w.db, system.Liveness{PID: proc.Process.Pid, At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	// launchd, not a signal from here, ends the process: stand in for it.
-	real := launchctl
+	recorded := launchctl
 	launchctl = func(args ...string) (string, error) {
 		if args[0] == "bootout" {
-			proc.Process.Kill()
+			if err := proc.Process.Kill(); err != nil {
+				return "", err
+			}
 		}
-		return real(args...)
+		return recorded(args...)
 	}
 	var out bytes.Buffer
 	if err := serverCommand(w.ctx, w.db, "stop", nil, &out); err != nil || !strings.Contains(out.String(), "login service") {

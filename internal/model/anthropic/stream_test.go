@@ -46,7 +46,9 @@ var sameTurnEvents = []string{
 func TestStreamReturnsWhatCompleteReturns(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body map[string]any
-		json.NewDecoder(r.Body).Decode(&body)
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
 		if body["stream"] != true {
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, sameTurn)
@@ -55,7 +57,9 @@ func TestStreamReturnsWhatCompleteReturns(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		for _, ev := range sameTurnEvents {
 			var head struct{ Type string }
-			json.Unmarshal([]byte(ev), &head)
+			if err := json.Unmarshal([]byte(ev), &head); err != nil {
+				t.Errorf("decode event %s: %v", ev, err)
+			}
 			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", head.Type, ev)
 		}
 	}))
@@ -82,15 +86,22 @@ func TestStreamReturnsWhatCompleteReturns(t *testing.T) {
 		t.Fatalf("tool calls = %+v", streamed.Message.ToolCalls)
 	}
 	var a, b any
-	json.Unmarshal(streamed.Message.ToolCalls[0].Arguments, &a)
-	json.Unmarshal(whole.Message.ToolCalls[0].Arguments, &b)
+	mustUnmarshal(t, streamed.Message.ToolCalls[0].Arguments, &a)
+	mustUnmarshal(t, whole.Message.ToolCalls[0].Arguments, &b)
 	if !reflect.DeepEqual(a, b) {
 		t.Fatalf("arguments %s vs %s", streamed.Message.ToolCalls[0].Arguments, whole.Message.ToolCalls[0].Arguments)
 	}
 	var na, nb any
-	json.Unmarshal(streamed.Message.Native.Payload, &na)
-	json.Unmarshal(whole.Message.Native.Payload, &nb)
+	mustUnmarshal(t, streamed.Message.Native.Payload, &na)
+	mustUnmarshal(t, whole.Message.Native.Payload, &nb)
 	if !reflect.DeepEqual(na, nb) {
 		t.Fatalf("native payload differs:\n%s\n%s", streamed.Message.Native.Payload, whole.Message.Native.Payload)
+	}
+}
+
+func mustUnmarshal(t *testing.T, data []byte, v any) {
+	t.Helper()
+	if err := json.Unmarshal(data, v); err != nil {
+		t.Fatalf("unmarshal %s: %v", data, err)
 	}
 }

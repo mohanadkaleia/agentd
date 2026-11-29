@@ -172,7 +172,9 @@ func TestResponsibilityEndToEnd(t *testing.T) {
 		t.Fatalf("state messages = %q, want the saved state as a labelled data message", w.stateMsgs)
 	}
 	var audited string
-	w.app.DB.QueryRow(`SELECT payload_json FROM audit_log WHERE operation = 'assignment.state_updated' LIMIT 1`).Scan(&audited)
+	if err := w.app.DB.QueryRow(`SELECT payload_json FROM audit_log WHERE operation = 'assignment.state_updated' LIMIT 1`).Scan(&audited); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(audited, "item-a") {
 		t.Fatalf("state change not captured in the audit log: %s", audited)
 	}

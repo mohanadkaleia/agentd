@@ -299,7 +299,9 @@ func TestCancelDeniesWhatHasNotBeenDispatched(t *testing.T) {
 	lease := f.claim(t, "a")
 	db := f.tasks.DB
 	now := f.clock.Now().UnixMilli()
-	db.Exec(`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run1', ?, 'm', 'running', ?)`, id, now)
+	if _, err := db.Exec(`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run1', ?, 'm', 'running', ?)`, id, now); err != nil {
+		t.Fatal(err)
+	}
 	for _, a := range [][2]string{{"act-prepared", "prepared"}, {"act-asking", "pending_approval"}, {"act-sent", "dispatching"}} {
 		if _, err := db.Exec(`INSERT INTO actions (id, run_id, task_id, assignment_id, tool_name, arguments_json, arguments_hash,
 			policy_version, status, idempotency_key, created_at, updated_at) VALUES (?, 'run1', ?, ?, 'x', '{}', 'h', 1, ?, ?, ?, ?)`,
@@ -307,7 +309,9 @@ func TestCancelDeniesWhatHasNotBeenDispatched(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	db.Exec(`INSERT INTO approvals (id, action_id, arguments_hash, status, requested_at, expires_at) VALUES ('apr1', 'act-asking', 'h', 'pending', ?, ?)`, now, now+1000)
+	if _, err := db.Exec(`INSERT INTO approvals (id, action_id, arguments_hash, status, requested_at, expires_at) VALUES ('apr1', 'act-asking', 'h', 'pending', ?, ?)`, now, now+1000); err != nil {
+		t.Fatal(err)
+	}
 	var released []tasks.Released
 	f.tasks.OnRelease = func(_ context.Context, _ *sql.Tx, r tasks.Released) error {
 		released = append(released, r)
@@ -317,18 +321,28 @@ func TestCancelDeniesWhatHasNotBeenDispatched(t *testing.T) {
 		t.Fatal(err)
 	}
 	status := map[string]string{}
-	rows, _ := db.Query(`SELECT id, status FROM actions`)
+	rows, err := db.Query(`SELECT id, status FROM actions`)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for rows.Next() {
 		var a, s string
-		rows.Scan(&a, &s)
+		if err := rows.Scan(&a, &s); err != nil {
+			t.Fatal(err)
+		}
 		status[a] = s
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 	rows.Close()
 	if status["act-prepared"] != "denied" || status["act-asking"] != "denied" || status["act-sent"] != "dispatching" {
 		t.Fatalf("actions after cancel = %v", status)
 	}
 	var approval string
-	db.QueryRow(`SELECT status FROM approvals WHERE id = 'apr1'`).Scan(&approval)
+	if err := db.QueryRow(`SELECT status FROM approvals WHERE id = 'apr1'`).Scan(&approval); err != nil {
+		t.Fatal(err)
+	}
 	if approval != "rejected" || len(released) != 1 || released[0].Status != tasks.Cancelled {
 		t.Fatalf("approval = %s, released = %+v", approval, released)
 	}

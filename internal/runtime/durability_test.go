@@ -76,7 +76,9 @@ func TestLostLeaseStopsDispatch(t *testing.T) {
 	ctx := context.Background()
 	mailbox, _ := tools.NewMailbox(ctx, h.db, 0)
 	withTool(h, "send_email", stealingTool{mailbox, func() {
-		h.db.Exec(`UPDATE tasks SET version = version + 1, lease_owner = 'someone-else' WHERE status = 'running'`)
+		if _, err := h.db.Exec(`UPDATE tasks SET version = version + 1, lease_owner = 'someone-else' WHERE status = 'running'`); err != nil {
+			t.Error(err)
+		}
 	}})
 	worked, err := h.app.Runtime.RunOnce(ctx, "w")
 	if !worked || !errors.Is(err, tasks.ErrLeaseLost) {
@@ -121,16 +123,20 @@ func TestHeartbeatStopsWorkOnAnyRenewalError(t *testing.T) {
 	mailbox, _ := tools.NewMailbox(ctx, h.db, 0)
 	var cancelled bool
 	withTool(h, "send_email", blockingMailbox{mailbox, func(ctx context.Context) {
-		h.db.Exec(`CREATE TRIGGER refuse_renewal BEFORE UPDATE OF lease_until ON tasks
-			BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`)
+		if _, err := h.db.Exec(`CREATE TRIGGER refuse_renewal BEFORE UPDATE OF lease_until ON tasks
+			BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END`); err != nil {
+			t.Error(err)
+		}
 		select {
 		case <-ctx.Done():
 			cancelled = true
 		case <-time.After(2 * time.Second):
 		}
-		h.db.Exec(`DROP TRIGGER refuse_renewal`)
+		if _, err := h.db.Exec(`DROP TRIGGER refuse_renewal`); err != nil {
+			t.Error(err)
+		}
 	}})
-	h.app.Runtime.RunOnce(ctx, "w")
+	_, _ = h.app.Runtime.RunOnce(ctx, "w") // renewal is made to fail, so the attempt errors; what matters is that the work was cancelled
 	if !cancelled {
 		t.Fatal("work kept running after the heartbeat failed to renew the lease")
 	}
@@ -150,7 +156,9 @@ func TestLostLeaseStopsModelStepWrite(t *testing.T) {
 	h := newHarness(t, airline.Script)
 	ctx := context.Background()
 	h.app.Runtime.Model = priced{inner: scripted.Provider(func(req model.Request) model.Message {
-		h.db.Exec(`UPDATE tasks SET version = version + 1, lease_owner = 'someone-else' WHERE status = 'running'`)
+		if _, err := h.db.Exec(`UPDATE tasks SET version = version + 1, lease_owner = 'someone-else' WHERE status = 'running'`); err != nil {
+			t.Error(err)
+		}
 		return airline.Script(req)
 	}), cost: 900}
 	if _, err := h.app.Runtime.RunOnce(ctx, "w"); !errors.Is(err, tasks.ErrLeaseLost) {
@@ -168,7 +176,9 @@ func TestReclaimedTaskResumesItsLatestRunEvenIfMarkedFinished(t *testing.T) {
 	h := newHarness(t, airline.Script)
 	h.drain()
 	h.decideOnly(true)
-	h.db.Exec(`UPDATE runs SET status = 'completed', finished_at = 1`)
+	if _, err := h.db.Exec(`UPDATE runs SET status = 'completed', finished_at = 1`); err != nil {
+		t.Fatal(err)
+	}
 	h.drain()
 	h.expectStatus(tasks.Completed)
 	if got := h.count(`SELECT COUNT(*) FROM runs`); got != 1 {
@@ -183,7 +193,9 @@ func TestApprovalDecidedBeforeTheTaskSleepsStillWakesIt(t *testing.T) {
 	h := newHarness(t, airline.Script)
 	ctx := context.Background()
 	lease, _ := h.app.Tasks.ClaimReady(ctx, "w", time.Minute)
-	h.db.Exec(`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run_x', ?, 'm', 'running', 1)`, h.taskID)
+	if _, err := h.db.Exec(`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run_x', ?, 'm', 'running', 1)`, h.taskID); err != nil {
+		t.Fatal(err)
+	}
 	args, _ := json.Marshal(map[string]string{"to": airline.AirlineClaims, "subject": "s", "body": "b"})
 	out, err := h.app.Gateway.Handle(ctx, gateway.Call{RunID: "run_x", TaskID: h.taskID, AssignmentID: h.assignmentID, Seq: 2,
 		Call: model.ToolCall{ID: "c", Name: "send_email", Arguments: args}, Lease: *lease})

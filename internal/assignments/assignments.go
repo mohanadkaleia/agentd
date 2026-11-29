@@ -169,11 +169,11 @@ type Store struct {
 
 func (s *Store) validate(p policy.Policy) error {
 	if err := p.Validate(); err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalid, err)
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	if s.Check != nil {
 		if err := s.Check(p); err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalid, err)
+			return fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
 	}
 	return nil
@@ -217,7 +217,7 @@ func (s *Store) inTx(ctx context.Context, f func(*sql.Tx) (string, error)) (stri
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	id, err := f(tx)
 	if err != nil {
 		return "", err
@@ -343,7 +343,7 @@ func (s *Store) withTx(ctx context.Context, f func(*sql.Tx) error) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if err := f(tx); err != nil {
 		return err
 	}
@@ -389,7 +389,8 @@ func (s *Store) transitionTx(ctx context.Context, tx *sql.Tx, id, actor, operati
 	} else if err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE assignments SET `+set+`, updated_at = ? WHERE id = ? AND `+guard,
+	// set and guard are constant SQL fragments from this file's callers; values go through args.
+	res, err := tx.ExecContext(ctx, `UPDATE assignments SET `+set+`, updated_at = ? WHERE id = ? AND `+guard, //nolint:gosec // G202: only constant fragments are concatenated
 		append(args, now.UnixMilli(), id)...)
 	if err != nil {
 		return err
@@ -449,7 +450,7 @@ func (s *Store) SetState(ctx context.Context, id string, state json.RawMessage, 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	res, err := tx.ExecContext(ctx, `UPDATE assignments SET state_json = ?, updated_at = ? WHERE id = ?`, string(state), now.UnixMilli(), id)
 	if err != nil {
 		return err

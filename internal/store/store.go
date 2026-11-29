@@ -75,7 +75,7 @@ func migrateThrough(ctx context.Context, db *sql.DB, last string) error {
 
 const foreignKeysOff = "-- agentd:foreign_keys=off"
 
-func apply(ctx context.Context, db *sql.DB, name, body string) error {
+func apply(ctx context.Context, db *sql.DB, name, body string) (err error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return err
@@ -86,13 +86,19 @@ func apply(ctx context.Context, db *sql.DB, name, body string) error {
 		if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
 			return err
 		}
-		defer conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA foreign_keys = ON`)
+		// The connection goes back to the pool, so a failure to turn foreign keys back on
+		// must fail the migration rather than leave a connection without them.
+		defer func() {
+			if _, ferr := conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA foreign_keys = ON`); ferr != nil && err == nil {
+				err = fmt.Errorf("migration %s: re-enable foreign keys: %w", name, ferr)
+			}
+		}()
 	}
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if _, err := tx.ExecContext(ctx, body); err != nil {
 		return fmt.Errorf("migration %s: %w", name, err)
 	}

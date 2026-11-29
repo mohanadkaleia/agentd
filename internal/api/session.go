@@ -100,6 +100,9 @@ func (s *Server) cookieAuth(r *http.Request) bool {
 }
 
 func setSessionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
+	// Secure only over TLS: the UI is also served over plain HTTP on localhost and Tailscale,
+	// where a Secure cookie would never be sent back.
+	//nolint:gosec // G124: HttpOnly and SameSite=Strict are set; Secure is set whenever the request came over TLS
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: value, Path: "/", MaxAge: maxAge,
 		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: r.TLS != nil})
 }

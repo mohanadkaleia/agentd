@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"golang.org/x/term"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -18,6 +17,8 @@ import (
 	"syscall"
 	"text/tabwriter"
 	"time"
+
+	"golang.org/x/term"
 
 	"agentd/internal/app"
 	"agentd/internal/ask"
@@ -49,6 +50,8 @@ Server
   agentd status                   the server, jobs, tasks and what waits on you
 
 Jobs
+  agentd jobs [recurring|projects|all]   your jobs, when each runs next
+  agentd approvals                what waits for your decision
   agentd create job.md            create a job from a file (docs/guide.md); or ask in the chat
   agentd show | pause | resume <job-id>
   agentd approve | reject <approval-id>
@@ -100,6 +103,8 @@ commands:
   show <assignment-id>                 state, spend, open tasks, recent activity, next expected action
   start | stop | restart               the background server (the chat starts it by itself)
   logs [-f] [-n 40]                    what the background server wrote
+  jobs [recurring|projects|all]        your jobs: what runs on a schedule, when it runs next, and your projects
+  approvals                            what waits for your decision
   status [-all]                        the server, your jobs and what waits on you; -all lists every record
   help [all] | version
   retry <task-id> [note]               continue a blocked task in its existing run
@@ -150,7 +155,7 @@ type exitError struct {
 
 func (e *exitError) Error() string { return e.msg }
 
-func run() error {
+func run() error { //nolint:gocyclo // the top-level command dispatch: one case per subcommand, each short
 	syscall.Umask(0o077)
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
@@ -397,7 +402,7 @@ func run() error {
 			if err != nil {
 				return err
 			}
-			return syscall.Exec(exe, os.Args, os.Environ())
+			return syscall.Exec(exe, os.Args, os.Environ()) //nolint:gosec // re-executes this same agentd binary with its own arguments to reload config
 		}
 		log.Info("agentd stopped")
 		return nil
@@ -441,6 +446,16 @@ func run() error {
 			return err
 		}
 		fmt.Println(msg)
+		return nil
+	case "jobs", "approvals":
+		out, err := a.Chat.Command(ctx, "", "cli", "/"+strings.Join(args, " "))
+		if err != nil {
+			return &exitError{code: 1, msg: err.Error()}
+		}
+		fmt.Print(sanitize(out))
+		if !strings.HasSuffix(out, "\n") {
+			fmt.Println()
+		}
 		return nil
 	case "status":
 		if *all {
@@ -562,7 +577,7 @@ func run() error {
 }
 
 // commands is every command name, to tell a typing mistake from a real command.
-var commands = strings.Fields(`chat serve start stop restart logs gmail ntfy mcp halt unhalt create export show status
+var commands = strings.Fields(`chat serve start stop restart logs jobs approvals gmail ntfy mcp halt unhalt create export show status
 	retry resolve channel models task tell answer approve reject policy pause resume confirm complete cancel revoke
 	notifications event route schedule`)
 
@@ -730,7 +745,7 @@ func defaultDB() string {
 		dir = filepath.Join(home, ".local", "share")
 	}
 	dir = filepath.Join(dir, "agentd")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil { //nolint:gosec // XDG_DATA_HOME or the home directory is the owner's own choice of data location
 		return "agentd.db"
 	}
 	return filepath.Join(dir, "agentd.db")

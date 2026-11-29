@@ -135,7 +135,9 @@ func (h *harness) actionStatuses(tool string) []string {
 	var out []string
 	for rows.Next() {
 		var s string
-		rows.Scan(&s)
+		if err := rows.Scan(&s); err != nil {
+			h.t.Fatal(err)
+		}
 		out = append(out, s)
 	}
 	return out
@@ -168,7 +170,7 @@ func TestCrashAfterSendDoesNotDuplicate(t *testing.T) {
 	crashed := make(chan struct{})
 	go func() {
 		defer close(crashed)
-		h.app.Runtime.RunOnce(context.Background(), "doomed")
+		_, _ = h.app.Runtime.RunOnce(context.Background(), "doomed") // never returns: AfterExecute ends the goroutine to simulate a crash
 	}()
 	<-crashed
 
@@ -277,7 +279,9 @@ func TestPausedProjectTakesNoNewActions(t *testing.T) {
 	if h.sent(airline.AirlineClaims) != 0 {
 		t.Fatal("paused project sent an email")
 	}
-	h.app.Assignments.Resume(context.Background(), h.assignmentID, "test")
+	if err := h.app.Assignments.Resume(context.Background(), h.assignmentID, "test"); err != nil {
+		t.Fatal(err)
+	}
 	h.drain()
 	h.expectStatus(tasks.Completed)
 }
@@ -396,7 +400,9 @@ func TestRefusalIsRetriedNotTreatedAsCompletion(t *testing.T) {
 	h.drain()
 	h.expectStatus(tasks.Retryable)
 	var msgs int
-	h.db.QueryRow(`SELECT COUNT(*) FROM run_messages`).Scan(&msgs)
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM run_messages`).Scan(&msgs); err != nil {
+		t.Fatal(err)
+	}
 	if msgs != 2 {
 		t.Fatalf("checkpointed messages = %d, want only system+user (refusal not persisted)", msgs)
 	}

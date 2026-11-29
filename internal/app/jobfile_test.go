@@ -113,7 +113,7 @@ func TestBadJobFilesNameTheLine(t *testing.T) {
 		t.Fatalf("valid file: %v", err)
 	}
 	for name, tc := range map[string]struct{ file, want string }{
-		"unknown key":     {strings.Replace(ok, "name: x", "nmae: x", 1), `line 3: unknown key "nmae"`},
+		"unknown key":     {strings.Replace(ok, "name: x", "nmae: x", 1), `line 3: unknown key "nmae"`}, //nolint:misspell // the misspelt key is the input under test
 		"duplicate key":   {strings.Replace(ok, "name: x", "name: x\nname: y", 1), `line 4: key "name" appears twice`},
 		"unknown mode":    {strings.Replace(ok, "notify: allow", "notify: approve", 1), `line 6: tool "notify": mode "approve"`},
 		"body and key":    {strings.Replace(ok, "name: x", "name: x\nobjective: also", 1), "line 4: the objective is the text after the header"},
@@ -154,7 +154,9 @@ func TestCheckCreatesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	var n int
-	a.DB.QueryRow(`SELECT COUNT(*) FROM assignments WHERE builtin IS NULL`).Scan(&n)
+	if err := a.DB.QueryRow(`SELECT COUNT(*) FROM assignments WHERE builtin IS NULL`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
 	if n != 0 {
 		t.Fatalf("a dry run created %d assignments", n)
 	}

@@ -106,17 +106,17 @@ func (f *Forward) Resource(raw json.RawMessage) (string, error) {
 func (f *Forward) Execute(ctx context.Context, call tools.Invocation) (tools.Result, error) {
 	var in forwardArgs
 	if err := json.Unmarshal(call.Arguments, &in); err != nil {
-		return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
 	text, err := f.ownerText(ctx, call.TaskID, in.MessageID)
 	if err != nil {
-		return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
 	var out string
 	if in.QuestionID != "" {
 		q, err := ask.Answer(ctx, f.s.DB, f.s.Now(), in.QuestionID, text, "owner (forwarded)")
 		if err != nil {
-			return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+			return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 		}
 		if _, err := f.s.DB.ExecContext(ctx, `UPDATE questions SET source_message_id = ? WHERE id = ?`, in.MessageID, q.ID); err != nil {
 			return tools.Result{}, err
@@ -129,7 +129,7 @@ func (f *Forward) Execute(ctx context.Context, call tools.Invocation) (tools.Res
 		}
 		task, when, err := f.s.Runtime.Tell(ctx, runtime.Note{Target: target, Text: text, Source: in.MessageID, By: "owner (forwarded)"})
 		if err != nil {
-			return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+			return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 		}
 		out = "Sent the owner's message to " + task + ". " + when
 	}
@@ -152,7 +152,9 @@ func (f *Forward) ownerText(ctx context.Context, turn, messageID string) (string
 
 func (f *Forward) Reconcile(ctx context.Context, call tools.Invocation) (tools.Result, tools.Finding, error) {
 	var in forwardArgs
-	json.Unmarshal(call.Arguments, &in)
+	if err := json.Unmarshal(call.Arguments, &in); err != nil {
+		return tools.Result{}, tools.Unknown, fmt.Errorf("decode forward arguments: %w", err)
+	}
 	var n int
 	if err := f.s.DB.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM owner_notes WHERE source_message_id = ?)
 		+ (SELECT COUNT(*) FROM questions WHERE source_message_id = ?)`, in.MessageID, in.MessageID).Scan(&n); err != nil {

@@ -70,7 +70,7 @@ func (g *Gateway) requestApproval(ctx context.Context, a *Action) (Outcome, bool
 	if err != nil {
 		return Outcome{}, false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if _, err := tx.ExecContext(ctx, `INSERT INTO approvals (id, action_id, arguments_hash, status, requested_at, expires_at)
 		VALUES (?, ?, ?, 'pending', ?, ?)`, id, a.ID, a.ArgumentsHash, now.UnixMilli(), now.Add(g.ApprovalTTL).UnixMilli()); err != nil {
 		return Outcome{}, false, err
@@ -99,7 +99,7 @@ func (g *Gateway) Decide(ctx context.Context, approvalID string, approve bool, b
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	var status, actionID, assignmentID string
 	var expires int64
 	err = tx.QueryRowContext(ctx, `SELECT ap.status, ap.action_id, ap.expires_at, a.assignment_id
@@ -140,7 +140,7 @@ func (g *Gateway) ExpireApprovals(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	rows, err := tx.QueryContext(ctx, `UPDATE approvals SET status = 'expired', decided_at = ?, decided_by = 'system'
 		WHERE status = 'pending' AND expires_at <= ? RETURNING id, action_id`, now.UnixMilli(), now.UnixMilli())
 	if err != nil {

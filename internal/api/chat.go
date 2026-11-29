@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -198,7 +199,7 @@ func (s *Server) conversationStream(w http.ResponseWriter, r *http.Request) erro
 		wrote := false
 		send := func(event string, id int64, v any) {
 			body, _ := json.Marshal(v)
-			fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", id, event, body)
+			fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", id, event, body) //nolint:gosec // G705: JSON-encoded body on a text/event-stream response, never rendered as HTML
 			wrote = true
 		}
 		msgs, err := s.App.Chat.Messages(ctx, conv, after, 200)
@@ -215,20 +216,12 @@ func (s *Server) conversationStream(w http.ResponseWriter, r *http.Request) erro
 				open[m.Seq] = m
 			}
 		}
-		if len(open) > 0 {
-			cards := make([]chat.Message, 0, len(open))
-			for _, m := range open {
-				cards = append(cards, m)
-			}
-			if err := s.App.Chat.Live(ctx, cards); err != nil {
-				return nil
-			}
-			for _, m := range cards {
-				if m.Status != open[m.Seq].Status {
-					send("message", after, m)
-					delete(open, m.Seq)
-				}
-			}
+		settled, err := s.settledCards(ctx, open)
+		if err != nil {
+			return nil
+		}
+		for _, m := range settled {
+			send("message", after, m)
 		}
 		state, tools, err := s.turnActivity(r, conv, actions)
 		if err != nil {
@@ -262,7 +255,7 @@ func (s *Server) conversationStream(w http.ResponseWriter, r *http.Request) erro
 				if d.Restarted {
 					event = "turn"
 				}
-				fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", after, event, body)
+				fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", after, event, body) //nolint:gosec // G705: JSON-encoded body on a text/event-stream response, never rendered as HTML
 				flusher.Flush()
 				quiet = time.Now()
 			case <-changed:
@@ -272,6 +265,29 @@ func (s *Server) conversationStream(w http.ResponseWriter, r *http.Request) erro
 			}
 		}
 	}
+}
+
+// settledCards refreshes the open cards and returns those whose status changed, removing
+// them from open.
+func (s *Server) settledCards(ctx context.Context, open map[int64]chat.Message) ([]chat.Message, error) {
+	if len(open) == 0 {
+		return nil, nil
+	}
+	cards := make([]chat.Message, 0, len(open))
+	for _, m := range open {
+		cards = append(cards, m)
+	}
+	if err := s.App.Chat.Live(ctx, cards); err != nil {
+		return nil, err
+	}
+	var settled []chat.Message
+	for _, m := range cards {
+		if m.Status != open[m.Seq].Status {
+			settled = append(settled, m)
+			delete(open, m.Seq)
+		}
+	}
+	return settled, nil
 }
 
 // turnActivity reports whether a turn of the conversation is working, and tool calls its

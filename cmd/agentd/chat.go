@@ -327,7 +327,9 @@ func settles(sent, msg chat.Message) (bool, outcome) {
 
 func failedText(m chat.Message) bool {
 	var t chat.Text
-	json.Unmarshal(m.Body, &t)
+	if err := json.Unmarshal(m.Body, &t); err != nil {
+		return false
+	}
 	return t.Failed
 }
 
@@ -501,7 +503,7 @@ func (c *chatClient) card(m chat.Message) string {
 
 func (c *chatClient) details(m chat.Message) string {
 	card := m.Card()
-	args, _ := json.MarshalIndent(json.RawMessage(card.Arguments), "    ", "  ")
+	args, _ := json.MarshalIndent(card.Arguments, "    ", "  ")
 	return fmt.Sprintf("[%d] %s %s\n    arguments:\n    %s\n    sha256: %s", card.N, sanitize(card.Tool), sanitize(card.Resource),
 		sanitize(string(args)), card.ArgumentsHash)
 }
@@ -513,7 +515,8 @@ func (c *chatClient) emit(m chat.Message) {
 		kind = "card"
 	}
 	var body map[string]any
-	json.Unmarshal(m.Body, &body)
+	// An unreadable body is emitted as null rather than printed unsanitized.
+	_ = json.Unmarshal(m.Body, &body)
 	for k, v := range body {
 		if s, ok := v.(string); ok {
 			body[k] = sanitize(s)
@@ -593,7 +596,7 @@ func sanitize(s string) string {
 		case r == 0x1b:
 			i = skipEscape(rs, i)
 		case r == 0x9b || r == 0x9d:
-			for i+1 < len(rs) && !(rs[i+1] >= 0x40 && rs[i+1] <= 0x7e) && rs[i+1] != 0x07 {
+			for i+1 < len(rs) && (rs[i+1] < 0x40 || rs[i+1] > 0x7e) && rs[i+1] != 0x07 {
 				i++
 			}
 			i++
@@ -615,7 +618,7 @@ func skipEscape(rs []rune, i int) int {
 	switch rs[i+1] {
 	case '[':
 		j := i + 2
-		for j < len(rs) && !(rs[j] >= 0x40 && rs[j] <= 0x7e) {
+		for j < len(rs) && (rs[j] < 0x40 || rs[j] > 0x7e) {
 			j++
 		}
 		return min(j, len(rs)-1)

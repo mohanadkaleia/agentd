@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,7 +15,8 @@ import (
 // It implements runtime.ModelChooser.
 func (s *Service) ConversationModel(ctx context.Context, taskID string) string {
 	var model string
-	s.DB.QueryRowContext(ctx, `SELECT COALESCE(c.model, '') FROM conversations c WHERE c.id = (
+	// "" means automatic choice, which is also the safe answer when the read fails.
+	_ = s.DB.QueryRowContext(ctx, `SELECT COALESCE(c.model, '') FROM conversations c WHERE c.id = (
 		SELECT conversation_id FROM conversation_messages WHERE turn_task_id = ? LIMIT 1)`, taskID).Scan(&model)
 	return model
 }
@@ -69,7 +71,9 @@ func (s *Service) cmdModel(ctx context.Context, c call) (string, error) {
 	case len(c.args) == 0:
 		var b strings.Builder
 		var current string
-		s.DB.QueryRowContext(ctx, `SELECT COALESCE(model, '') FROM conversations WHERE id = ?`, c.conv).Scan(&current)
+		if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(model, '') FROM conversations WHERE id = ?`, c.conv).Scan(&current); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", fmt.Errorf("model of conversation %s: %w", c.conv, err)
+		}
 		if current == "" {
 			fmt.Fprintf(&b, "This conversation: automatic (fast tier: %s)\n", s.Runtime.Describe("fast"))
 		} else {

@@ -83,7 +83,9 @@ func TestToolReconcilesInsteadOfResending(t *testing.T) {
 		t.Fatal("reconcile missed the sent notification")
 	}
 	var n int
-	o.DB.QueryRow(`SELECT COUNT(*) FROM notifications`).Scan(&n)
+	if err := o.DB.QueryRow(`SELECT COUNT(*) FROM notifications`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
 	if n != 1 {
 		t.Fatalf("notifications = %d", n)
 	}

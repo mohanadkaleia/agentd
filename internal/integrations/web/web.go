@@ -162,14 +162,16 @@ type page struct {
 
 func (r *Reader) Execute(ctx context.Context, call tools.Invocation) (tools.Result, error) {
 	var in args
-	json.Unmarshal(call.Arguments, &in)
+	if err := json.Unmarshal(call.Arguments, &in); err != nil {
+		return tools.Result{}, fmt.Errorf("%w: arguments: %w", tools.ErrNotExecuted, err)
+	}
 	u, err := r.normalize(in.URL)
 	if err != nil {
-		return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
-		return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
 	req.Header.Set("User-Agent", "agentd-web-read/1")
 	req.Header.Set("Accept", "text/html, text/plain;q=0.9, application/json;q=0.8")
@@ -182,7 +184,7 @@ func (r *Reader) Execute(ctx context.Context, call tools.Invocation) (tools.Resu
 		if errors.As(err, &uerr) {
 			err = uerr.Err
 		}
-		return tools.Result{}, fmt.Errorf("%w: could not fetch %s: %v", tools.ErrNotExecuted, u.Hostname(), err)
+		return tools.Result{}, fmt.Errorf("%w: could not fetch %s: %w", tools.ErrNotExecuted, u.Hostname(), err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 {
@@ -194,7 +196,7 @@ func (r *Reader) Execute(ctx context.Context, call tools.Invocation) (tools.Resu
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return tools.Result{}, fmt.Errorf("%w: reading %s: %v", tools.ErrNotExecuted, u.Hostname(), err)
+		return tools.Result{}, fmt.Errorf("%w: reading %s: %w", tools.ErrNotExecuted, u.Hostname(), err)
 	}
 	p := page{URL: u.String(), FinalURL: resp.Request.URL.String(), Status: resp.StatusCode,
 		FetchedAt: r.Now().UTC().Format(time.RFC3339), Truncated: len(body) > maxBytes}

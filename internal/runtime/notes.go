@@ -66,7 +66,7 @@ func (r *Runtime) Tell(ctx context.Context, n Note) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	id := ids.New("note")
 	if _, err := tx.ExecContext(ctx, `INSERT INTO owner_notes (id, assignment_id, task_id, source_message_id, body, created_at)
 		VALUES (?, ?, ?, NULLIF(?, ''), ?, ?)`, id, t.AssignmentID, taskID, n.Source, text, now.UnixMilli()); err != nil {
@@ -130,7 +130,7 @@ func (r *Runtime) deliverNotes(ctx context.Context, lease tasks.Lease, runID str
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if err := tasks.HoldsLease(ctx, tx, lease, now); err != nil {
 		return 0, err
 	}

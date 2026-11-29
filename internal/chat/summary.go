@@ -26,7 +26,9 @@ func (s *Service) summary(ctx context.Context, conv string) (string, error) {
 		return "", err
 	}
 	var t Text
-	json.Unmarshal([]byte(raw), &t)
+	if err := json.Unmarshal([]byte(raw), &t); err != nil {
+		return "", fmt.Errorf("decode summary of %s: %w", conv, err)
+	}
 	return t.Text, nil
 }
 
@@ -77,9 +79,10 @@ func (s *Service) summaryOpening(ctx context.Context, t tasks.Task) ([]model.Mes
 	var b strings.Builder
 	for _, m := range older {
 		line := render(m).Content
-		if m.Author == Owner {
+		switch m.Author {
+		case Owner:
 			line = "owner: " + line
-		} else if m.Author == Agent {
+		case Agent:
 			line = "agent: " + line
 		}
 		if len(line) > summaryLineBytes {
@@ -92,7 +95,9 @@ func (s *Service) summaryOpening(ctx context.Context, t tasks.Task) ([]model.Mes
 		b.WriteString(line + "\n")
 	}
 	var prev Text
-	json.Unmarshal([]byte(raw), &prev)
+	if err := json.Unmarshal([]byte(raw), &prev); err != nil {
+		return nil, false, fmt.Errorf("decode summary: %w", err)
+	}
 	return []model.Message{
 		{Role: model.RoleSystem, Content: strings.TrimSpace(summaryPrompt)},
 		{Role: model.RoleUser, Content: "Earlier summary (data):\n" + prev.Text},
@@ -108,7 +113,7 @@ func (s *Service) summaryReleased(ctx context.Context, tx *sql.Tx, r tasks.Relea
 	var res struct {
 		Summary string `json:"summary"`
 	}
-	json.Unmarshal(r.Result, &res)
+	_ = json.Unmarshal(r.Result, &res) // a result without a summary leaves an empty one, and the summary task is still cleared
 	_, err := tx.ExecContext(ctx, `UPDATE conversations SET summary_json = ?, summary_through_seq = summary_target_seq,
 		summary_task_id = NULL WHERE summary_task_id = ?`, string(body(res.Summary)), r.TaskID)
 	return err

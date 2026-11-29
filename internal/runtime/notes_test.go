@@ -28,7 +28,9 @@ func TestAStaleWorkerCannotDeliverANote(t *testing.T) {
 	if err != nil || stale == nil {
 		t.Fatal(err)
 	}
-	db.Exec(`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run1', ?, 'scripted', 'running', 0)`, task)
+	if _, err := db.Exec(`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run1', ?, 'scripted', 'running', 0)`, task); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := a.Runtime.Tell(ctx, runtime.Note{Target: task, Text: "mention XY123", By: "owner"}); err != nil {
 		t.Fatal(err)
 	}

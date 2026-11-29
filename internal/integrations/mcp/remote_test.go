@@ -109,7 +109,7 @@ func (r *remote) serveMCP(w http.ResponseWriter, req *http.Request) {
 			resource = r.url()
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"resource": resource, "authorization_servers": []string{r.as.URL}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"resource": resource, "authorization_servers": []string{r.as.URL}})
 		return
 	}
 	if r.oauth || r.bearer != "" {
@@ -144,7 +144,7 @@ func (r *remote) serveAS(w http.ResponseWriter, req *http.Request) {
 	switch req.URL.Path {
 	case "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration":
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{
+		_ = json.NewEncoder(w).Encode(map[string]any{
 			"issuer": r.as.URL, "authorization_endpoint": r.as.URL + "/authorize", "token_endpoint": r.as.URL + "/token",
 			"registration_endpoint": r.as.URL + "/register", "response_types_supported": []string{"code"},
 			"grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"},
@@ -153,7 +153,7 @@ func (r *remote) serveAS(w http.ResponseWriter, req *http.Request) {
 	case "/register":
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		json.NewEncoder(w).Encode(map[string]any{"client_id": "registered-client", "redirect_uris": []string{"http://127.0.0.1/callback"}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"client_id": "registered-client", "redirect_uris": []string{"http://127.0.0.1/callback"}})
 	case "/authorize":
 		q := req.URL.Query()
 		if q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" {
@@ -166,7 +166,10 @@ func (r *remote) serveAS(w http.ResponseWriter, req *http.Request) {
 		r.mu.Unlock()
 		http.Redirect(w, req, q.Get("redirect_uri")+"?code="+code+"&state="+q.Get("state"), http.StatusFound)
 	case "/token":
-		req.ParseForm()
+		if err := req.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		ttl := 3600
@@ -183,7 +186,7 @@ func (r *remote) serveAS(w http.ResponseWriter, req *http.Request) {
 			if !r.refresh[req.Form.Get("refresh_token")] {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusBadRequest)
-				w.Write([]byte(`{"error":"invalid_grant"}`))
+				_, _ = w.Write([]byte(`{"error":"invalid_grant"}`)) // a failed write only means the client went away
 				return
 			}
 			r.refreshes.Add(1)
@@ -195,7 +198,7 @@ func (r *remote) serveAS(w http.ResponseWriter, req *http.Request) {
 		r.issued = append(r.issued, access, refresh)
 		r.valid[access], r.refresh[refresh] = true, true
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": ttl,
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": ttl,
 			"refresh_token": refresh, "scope": "read"})
 	default:
 		http.NotFound(w, req)
@@ -388,8 +391,8 @@ func TestSignInNotificationIsSentOnce(t *testing.T) {
 	acceptAll(t, w.app.DB, "remote")
 	echo := index(found)["remote__echo"]
 	r.revokeAll()
-	call(t, echo, `{}`)
-	call(t, echo, `{}`)
+	_, _ = call(t, echo, `{}`) // both calls fail: the credentials were revoked
+	_, _ = call(t, echo, `{}`)
 	if n := w.count(`SELECT COUNT(*) FROM notifications WHERE dedup_key = 'mcp-auth:remote'`); n != 1 {
 		t.Fatalf("sign-in notifications = %d, want 1", n)
 	}
@@ -431,7 +434,7 @@ func TestRemoteServerDownIsNotSentAndSessionLossReconnects(t *testing.T) {
 	go s.supervise(ctx)
 
 	r.swap(true)
-	call(t, echo, `{}`)
+	_, _ = call(t, echo, `{}`) // may fail while the session is replaced; the check below waits for success
 	eventually(t, "a call to succeed after the server lost the session", func() bool {
 		_, err := call(t, echo, `{}`)
 		return err == nil

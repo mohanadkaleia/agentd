@@ -44,7 +44,7 @@ func ParseJSON(data []byte) (Spec, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&s); err != nil {
-		return s, fmt.Errorf("%w: %v", assignments.ErrInvalid, err)
+		return s, fmt.Errorf("%w: %w", assignments.ErrInvalid, err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return s, fmt.Errorf("%w: trailing data after the spec", assignments.ErrInvalid)
@@ -157,7 +157,9 @@ func yamlError(err error) error {
 	msg := strings.TrimPrefix(err.Error(), "yaml: ")
 	if m := regexp.MustCompile(`^line (\d+): (.*)$`).FindStringSubmatch(msg); m != nil {
 		var n int
-		fmt.Sscan(m[1], &n)
+		if _, err := fmt.Sscan(m[1], &n); err != nil {
+			return lineErr(0, "%s", msg)
+		}
 		return lineErr(n+1, "%s", m[2])
 	}
 	return lineErr(0, "%s", msg)
@@ -266,7 +268,9 @@ func (s Spec) Markdown() (string, error) {
 		return "", err
 	}
 	var header map[string]any
-	json.Unmarshal(raw, &header)
+	if err := json.Unmarshal(raw, &header); err != nil {
+		return "", err
+	}
 	delete(header, "objective")
 	prune(header)
 	if p, ok := header["policy"].(map[string]any); ok {
@@ -282,7 +286,7 @@ func (s Spec) Markdown() (string, error) {
 	b.WriteString("---\n")
 	enc := yaml.NewEncoder(&b)
 	enc.SetIndent(2)
-	if err := enc.Encode(ordered(map[string]any(header))); err != nil {
+	if err := enc.Encode(ordered(header)); err != nil {
 		return "", err
 	}
 	enc.Close()
@@ -362,7 +366,7 @@ func ordered(v any) *yaml.Node {
 		}
 	}
 	var n yaml.Node
-	n.Encode(v)
+	_ = n.Encode(v) // v is a JSON scalar (string, number, bool or null), which always encodes
 	return &n
 }
 
@@ -422,7 +426,7 @@ func ParsePolicy(name string, data []byte) (policy.Policy, error) {
 		dec := json.NewDecoder(bytes.NewReader(data))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&p); err != nil {
-			return p, fmt.Errorf("%w: %v", assignments.ErrInvalid, err)
+			return p, fmt.Errorf("%w: %w", assignments.ErrInvalid, err)
 		}
 		return p, nil
 	}
@@ -443,7 +447,7 @@ func (a *App) Check(s Spec) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	_, err = a.CreateTx(context.Background(), tx, s)
 	return err
 }

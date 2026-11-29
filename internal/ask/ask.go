@@ -140,7 +140,7 @@ func outcome(q Question) (tools.Result, error) {
 func (t *Tool) ask(ctx context.Context, call tools.Invocation) (tools.Result, error) {
 	var in args
 	if err := json.Unmarshal(call.Arguments, &in); err != nil {
-		return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
 	timeout := defaultTimeout
 	if in.Timeout != "" {
@@ -151,7 +151,7 @@ func (t *Tool) ask(ctx context.Context, call tools.Invocation) (tools.Result, er
 	if err != nil {
 		return tools.Result{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	var open int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM questions WHERE assignment_id = ? AND status = 'open'`,
 		call.AssignmentID).Scan(&open); err != nil {
@@ -203,7 +203,8 @@ func (t *Tool) Reconcile(ctx context.Context, call tools.Invocation) (tools.Resu
 	}
 	res, err := outcome(q)
 	if err != nil {
-		return tools.Result{}, tools.NotHappened, nil
+		// Only a withdrawn question errors here: nothing was answered, so the ask did not happen.
+		return tools.Result{}, tools.NotHappened, nil //nolint:nilerr // a withdrawn question is a finding, not a failure
 	}
 	return res, tools.Happened, nil
 }
@@ -218,7 +219,7 @@ func Answer(ctx context.Context, db *sql.DB, now time.Time, id, answer, via stri
 	if err != nil {
 		return Question{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	q, err := byID(ctx, tx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return q, ErrNotFound
@@ -286,7 +287,7 @@ func (t *Tool) settle(ctx context.Context, q Question, status string, now time.T
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	res, err := tx.ExecContext(ctx, `UPDATE questions SET status = ?, answered_at = ? WHERE id = ? AND status = 'open'`,
 		status, now.UnixMilli(), q.ID)
 	if err != nil {
@@ -352,13 +353,18 @@ func scan(row interface{ Scan(...any) error }) (Question, error) {
 	var answered sql.NullInt64
 	err := row.Scan(&q.ID, &q.ActionID, &q.AssignmentID, &q.TaskID, &q.Question, &choices, &q.Context, &q.Default, &q.Status,
 		&q.Answer, &q.AnsweredVia, &created, &expires, &answered)
-	json.Unmarshal([]byte(choices), &q.Choices)
+	if err != nil {
+		return q, err
+	}
+	if err := json.Unmarshal([]byte(choices), &q.Choices); err != nil {
+		return q, fmt.Errorf("question %s choices: %w", q.ID, err)
+	}
 	q.CreatedAt, q.ExpiresAt = time.UnixMilli(created), time.UnixMilli(expires)
 	if answered.Valid {
 		at := time.UnixMilli(answered.Int64)
 		q.AnsweredAt = &at
 	}
-	return q, err
+	return q, nil
 }
 
 func byID(ctx context.Context, q querier, id string) (Question, error) {

@@ -108,7 +108,7 @@ type Describer interface {
 // RateLimited tools have a rate limit that applies when the policy sets none.
 type RateLimited interface {
 	Tool
-	DefaultRate() (max int, per time.Duration)
+	DefaultRate() (limit int, per time.Duration)
 }
 
 // Rendered tools can show a call's arguments as a readable file for the owner. The

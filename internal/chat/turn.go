@@ -91,7 +91,7 @@ func (s *Service) window(ctx context.Context, conv, turn string, through int64) 
 	used := 0
 	for _, m := range recent {
 		used += len(m.Body)
-		if used > budget && len(out) > 0 && !(m.Author == Owner && m.TurnTaskID == turn) {
+		if used > budget && len(out) > 0 && (m.Author != Owner || m.TurnTaskID != turn) {
 			break
 		}
 		out = append(out, m)
@@ -198,7 +198,9 @@ func (s *Service) situation(ctx context.Context, local bool) (string, error) {
 				LocalOnly bool `json:"local_only"`
 			} `json:"models"`
 		}
-		json.Unmarshal([]byte(e.policy), &p)
+		if err := json.Unmarshal([]byte(e.policy), &p); err != nil {
+			return "", fmt.Errorf("decode policy of %s: %w", e.id, err)
+		}
 		switch {
 		case p.Models.LocalOnly && !local:
 			line += "; details withheld: it keeps its data on this machine and this conversation uses a cloud model"
@@ -241,7 +243,7 @@ func (s *Service) Released(ctx context.Context, tx *sql.Tx, r tasks.Released) er
 		var res struct {
 			Summary string `json:"summary"`
 		}
-		json.Unmarshal(r.Result, &res)
+		_ = json.Unmarshal(r.Result, &res) // a result without a summary posts an empty reply rather than losing the turn
 		m.Author, m.Kind, m.Body = Agent, KindText, body(res.Summary)
 	case tasks.Cancelled:
 		m.Author, m.Kind, m.Body = System, KindNotice, body("Stopped. Your messages are kept; send another when you are ready.")
@@ -322,7 +324,7 @@ func explain(r tasks.Released) string {
 	var res struct {
 		Error string `json:"error"`
 	}
-	json.Unmarshal(r.Result, &res)
+	_ = json.Unmarshal(r.Result, &res) // without an error text the generic explanation below applies
 	cause := res.Error
 	retry := "Send your message again, or run: agentd retry " + r.TaskID
 	switch {
@@ -413,11 +415,11 @@ func (s *Service) Tick(ctx context.Context) error {
 			return err
 		}
 		if err := s.explainWait(ctx, tx, chatAsg, conv); err != nil {
-			tx.Rollback()
+			_ = tx.Rollback() // the original error is what the caller needs
 			return err
 		}
 		if err := s.startNext(ctx, tx, conv); err != nil {
-			tx.Rollback()
+			_ = tx.Rollback() // the original error is what the caller needs
 			return err
 		}
 		if err := tx.Commit(); err != nil {

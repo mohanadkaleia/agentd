@@ -14,7 +14,9 @@ the chat budget is used up:
 
 | Command | |
 |---|---|
-| `/status`, `/show <job>`, `/waiting`, `/usage` | what is going on, what waits on you, spend |
+| `/jobs`, `/jobs recurring`, `/jobs projects` | your jobs by name: how often each runs, what it does next and when |
+| `/approvals` (or `/waiting`) | what waits for your decision, each with the command that decides it |
+| `/status`, `/show <job>`, `/usage` | what is going on, one job in detail, spend |
 | `/approve <n>`, `/reject <n>` | decide a card (the number shown on it) |
 | `/answer <n> <text>` | answer a question a task asked you |
 | `/tell <task or job> <text>` | send your words to running work |

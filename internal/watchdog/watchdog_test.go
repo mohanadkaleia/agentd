@@ -51,6 +51,13 @@ func (w *world) tick() {
 	}
 }
 
+func (w *world) exec(q string, args ...any) {
+	w.t.Helper()
+	if _, err := w.app.DB.Exec(q, args...); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
 func (w *world) count(q string, args ...any) int {
 	var n int
 	if err := w.app.DB.QueryRow(q, args...).Scan(&n); err != nil {
@@ -111,18 +118,18 @@ func TestRemediationIsOnePerMissedInterval(t *testing.T) {
 	w := setup(t, daily)
 	w.clock.Advance(27 * time.Hour)
 	w.tick()
-	w.app.DB.Exec(`UPDATE tasks SET status = 'completed'`)
+	w.exec(`UPDATE tasks SET status = 'completed'`)
 	w.tick()
 	if got := w.remediations(); got != 1 {
 		t.Fatalf("remediations = %d, want no second task in the same interval", got)
 	}
-	w.app.DB.Exec(`UPDATE tasks SET status = 'blocked'`)
+	w.exec(`UPDATE tasks SET status = 'blocked'`)
 	w.clock.Advance(24 * time.Hour)
 	w.tick()
 	if got := w.remediations(); got != 1 {
 		t.Fatal("a new task was spawned while the previous remediation was blocked")
 	}
-	w.app.DB.Exec(`UPDATE tasks SET status = 'completed'`)
+	w.exec(`UPDATE tasks SET status = 'completed'`)
 	w.tick()
 	if got := w.remediations(); got != 2 {
 		t.Fatalf("remediations = %d, want a second one for the next missed interval", got)
@@ -151,7 +158,9 @@ func TestConcurrentTicksCreateOneRemediation(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			w.app.Watchdog.Tick(context.Background())
+			if err := w.app.Watchdog.Tick(context.Background()); err != nil {
+				t.Error(err)
+			}
 		}()
 	}
 	wg.Wait()
@@ -164,12 +173,20 @@ func TestPausedRevokedAndHaltedCreateNothing(t *testing.T) {
 	w := setup(t, daily)
 	ctx := context.Background()
 	w.clock.Advance(27 * time.Hour)
-	system.Halt(ctx, w.app.DB, w.clock.Now(), "user", "test")
+	if err := system.Halt(ctx, w.app.DB, w.clock.Now(), "user", "test"); err != nil {
+		t.Fatal(err)
+	}
 	w.tick()
-	system.Resume(ctx, w.app.DB, w.clock.Now(), "user")
-	w.app.Assignments.Pause(ctx, w.id, assignments.PausedByBudget, "budget", "budget")
+	if err := system.Resume(ctx, w.app.DB, w.clock.Now(), "user"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.app.Assignments.Pause(ctx, w.id, assignments.PausedByBudget, "budget", "budget"); err != nil {
+		t.Fatal(err)
+	}
 	w.tick()
-	w.app.Assignments.Revoke(ctx, w.id, "user")
+	if err := w.app.Assignments.Revoke(ctx, w.id, "user"); err != nil {
+		t.Fatal(err)
+	}
 	w.tick()
 	if w.remediations() != 0 || w.count(`SELECT COUNT(*) FROM notifications`) != 0 {
 		t.Fatal("watchdog acted on a halted, paused or revoked responsibility")

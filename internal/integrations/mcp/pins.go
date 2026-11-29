@@ -173,7 +173,7 @@ func (st *store) sync(ctx context.Context, server, instructions string, tools ma
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // a no-op once the transaction commits
 	if _, err := tx.ExecContext(ctx, `INSERT INTO mcp_servers (server, instructions, seen_at) VALUES (?, ?, ?)
 		ON CONFLICT (server) DO UPDATE SET instructions = excluded.instructions, seen_at = excluded.seen_at`,
 		server, instructions, now.UnixMilli()); err != nil {
@@ -369,7 +369,7 @@ func Accept(ctx context.Context, db *sql.DB, now time.Time, server, tool, hash, 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // a no-op once the transaction commits
 	res, err := tx.ExecContext(ctx, `UPDATE mcp_tools SET status = 'accepted', accepted_hash = definition_hash,
 		accepted_json = definition_json, accepted_at = ?, accepted_by = ?
 		WHERE server = ? AND tool = ? AND definition_hash = ? AND status != 'removed'`,

@@ -26,7 +26,7 @@ func server(t *testing.T, status int) (*ntfy.Channel, *[]received) {
 		title, _ := new(mime.WordDecoder).DecodeHeader(r.Header.Get("Title"))
 		got = append(got, received{title, r.Header.Get("Priority"), string(body)})
 		w.WriteHeader(status)
-		io.WriteString(w, `{"id":"msg-1"}`)
+		_, _ = io.WriteString(w, `{"id":"msg-1"}`) // a failed write only means the client went away
 	}))
 	t.Cleanup(srv.Close)
 	return &ntfy.Channel{HTTP: srv.Client(), TopicURL: srv.URL + "/agentd-secret-topic"}, &got

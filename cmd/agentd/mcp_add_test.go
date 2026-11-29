@@ -37,7 +37,7 @@ func TestMCPAddStoresSecretsReviewsToolsAndRemoveUndoesIt(t *testing.T) {
 	db := testutil.Open(t, testutil.DBPath(t))
 	dir := t.TempDir()
 	secrets := filepath.Join(dir, "secrets")
-	os.Mkdir(secrets, 0o700)
+	must(t, os.Mkdir(secrets, 0o700))
 	t.Setenv("AGENTD_SECRETS_DIR", secrets)
 	path := defaultMCPConfig(dir)
 
@@ -109,7 +109,7 @@ func TestMCPAddSavesNothingWhenTheServerDoesNotAnswer(t *testing.T) {
 	db := testutil.Open(t, testutil.DBPath(t))
 	dir := t.TempDir()
 	secrets := filepath.Join(dir, "secrets")
-	os.Mkdir(secrets, 0o700)
+	must(t, os.Mkdir(secrets, 0o700))
 	t.Setenv("AGENTD_SECRETS_DIR", secrets)
 	o, _ := parseMCPAdd([]string{"broken", "-env", "API_KEY", "--", "/usr/bin/false"})
 	console, _ := scriptedConsole("", "value")
@@ -188,7 +188,7 @@ func TestMCPConfigChangeIsNoticedOnlyWhenValid(t *testing.T) {
 	changed := make(chan struct{})
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	go watchMCPConfig(ctx, db, path, fileSignature(path), 10*time.Millisecond, time.Second, quiet, func() { close(changed) })
-	os.WriteFile(path, []byte(`{"servers":{"Bad Name":{"command":"/bin/cat"}}}`), 0o600)
+	must(t, os.WriteFile(path, []byte(`{"servers":{"Bad Name":{"command":"/bin/cat"}}}`), 0o600))
 	select {
 	case <-changed:
 		t.Fatal("an invalid config triggered a reload")

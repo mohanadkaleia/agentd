@@ -69,7 +69,7 @@ func (r *Runtime) openRun(ctx context.Context, t tasks.Task) (run, error) {
 	if err != nil {
 		return rn, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if _, err := tx.ExecContext(ctx, `INSERT INTO runs (id, task_id, model_id, requested_model, status, started_at) VALUES (?, ?, ?, ?, 'running', ?)`,
 		rn.ID, t.ID, rn.Model, rn.Requested, now.UnixMilli()); err != nil {
 		return rn, err
@@ -169,7 +169,7 @@ func (r *Runtime) appendModelMessage(ctx context.Context, lease tasks.Lease, t t
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if err := r.recordUsage(ctx, tx, t, *rn, reservationID, resp); err != nil {
 		return err
 	}
@@ -303,7 +303,7 @@ func (r *Runtime) reserve(ctx context.Context, t tasks.Task, runID string, provi
 	if err != nil {
 		return reservation{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	b, err := r.budgetOn(ctx, tx, a)
 	if err != nil {
 		return reservation{}, err

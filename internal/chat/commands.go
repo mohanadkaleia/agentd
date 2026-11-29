@@ -35,24 +35,26 @@ var commands map[string]command
 
 func init() {
 	commands = map[string]command{
-		"help":    {usage: "/help", help: "this list", run: (*Service).cmdHelp},
-		"status":  {usage: "/status", help: "assignments, their next step, and what waits on you", run: (*Service).cmdStatus},
-		"show":    {usage: "/show <assignment>", help: "one assignment in detail, as agentd show", run: (*Service).cmdShow},
-		"waiting": {usage: "/waiting", help: "approvals, unknown outcomes and blocked tasks", run: (*Service).cmdWaiting},
-		"approve": {usage: "/approve <n or id>", help: "approve an item", run: decideWith(true)},
-		"reject":  {usage: "/reject <n or id>", help: "reject an item", run: decideWith(false)},
-		"pause":   {usage: "/pause <assignment>", help: "stop new work on an assignment", run: (*Service).cmdPause},
-		"resume":  {usage: "/resume <assignment>", help: "let a paused assignment work again", run: (*Service).cmdResume},
-		"halt":    {usage: "/halt [reason]", help: "emergency stop: nothing runs", run: (*Service).cmdHalt},
-		"unhalt":  {usage: "/unhalt", help: "lift the emergency stop", run: (*Service).cmdUnhalt},
-		"retry":   {usage: "/retry <task> [note]", help: "continue a blocked task", starts: true, run: (*Service).cmdRetry},
-		"usage":   {usage: "/usage", help: "spend per assignment", run: (*Service).cmdUsage},
-		"new":     {usage: "/new", help: "start a new conversation", run: (*Service).cmdNew},
-		"mcp":     {usage: "/mcp", help: "connected MCP servers and how to add one", run: (*Service).cmdMCP},
-		"model":   {usage: "/model [task] [model|tier|auto]", help: "see or choose the model for this conversation or a task", run: (*Service).cmdModel},
-		"answer":  {usage: "/answer <n or id> <text>", help: "answer a question a task asked you", run: (*Service).cmdAnswer},
-		"tell":    {usage: "/tell <task or assignment> <text>", help: "send a note to running work, word for word", run: (*Service).cmdTell},
-		"edit":    {usage: "/edit <n> <job file or json>", help: "replace a proposal with your edited version, which takes effect at once", run: (*Service).cmdEdit},
+		"help":      {usage: "/help", help: "this list", run: (*Service).cmdHelp},
+		"status":    {usage: "/status", help: "assignments, their next step, and what waits on you", run: (*Service).cmdStatus},
+		"show":      {usage: "/show <assignment>", help: "one assignment in detail, as agentd show", run: (*Service).cmdShow},
+		"jobs":      {usage: "/jobs [recurring|projects|all]", help: "your jobs: what runs on a schedule, when it runs next, and your projects", run: (*Service).cmdJobs},
+		"approvals": {usage: "/approvals", help: "what waits for your decision; the same list as /waiting", run: (*Service).cmdWaiting},
+		"waiting":   {usage: "/waiting", help: "approvals, questions, unknown outcomes and blocked tasks", run: (*Service).cmdWaiting},
+		"approve":   {usage: "/approve <n or id>", help: "approve an item", run: decideWith(true)},
+		"reject":    {usage: "/reject <n or id>", help: "reject an item", run: decideWith(false)},
+		"pause":     {usage: "/pause <assignment>", help: "stop new work on an assignment", run: (*Service).cmdPause},
+		"resume":    {usage: "/resume <assignment>", help: "let a paused assignment work again", run: (*Service).cmdResume},
+		"halt":      {usage: "/halt [reason]", help: "emergency stop: nothing runs", run: (*Service).cmdHalt},
+		"unhalt":    {usage: "/unhalt", help: "lift the emergency stop", run: (*Service).cmdUnhalt},
+		"retry":     {usage: "/retry <task> [note]", help: "continue a blocked task", starts: true, run: (*Service).cmdRetry},
+		"usage":     {usage: "/usage", help: "spend per assignment", run: (*Service).cmdUsage},
+		"new":       {usage: "/new", help: "start a new conversation", run: (*Service).cmdNew},
+		"mcp":       {usage: "/mcp", help: "connected MCP servers and how to add one", run: (*Service).cmdMCP},
+		"model":     {usage: "/model [task] [model|tier|auto]", help: "see or choose the model for this conversation or a task", run: (*Service).cmdModel},
+		"answer":    {usage: "/answer <n or id> <text>", help: "answer a question a task asked you", run: (*Service).cmdAnswer},
+		"tell":      {usage: "/tell <task or assignment> <text>", help: "send a note to running work, word for word", run: (*Service).cmdTell},
+		"edit":      {usage: "/edit <n> <job file or json>", help: "replace a proposal with your edited version, which takes effect at once", run: (*Service).cmdEdit},
 	}
 }
 
@@ -65,7 +67,14 @@ func Commands() []CommandHelp {
 	for name, c := range commands {
 		out = append(out, CommandHelp{Name: name, Usage: c.usage, Help: c.help})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	// By name, except that /approve stays ahead of /approvals: it is the one typed in a hurry.
+	key := func(name string) string {
+		if name == "approvals" {
+			return "approvf"
+		}
+		return name
+	}
+	sort.Slice(out, func(i, j int) bool { return key(out[i].Name) < key(out[j].Name) })
 	return out
 }
 
@@ -94,17 +103,17 @@ func (s *Service) Command(ctx context.Context, conv, channel, line string) (stri
 }
 
 func suggest(name string) string {
-	var close []string
+	var near []string
 	for c := range commands {
 		if strings.HasPrefix(c, name) || strings.HasPrefix(name, c) || distance(c, name) <= 2 {
-			close = append(close, "/"+c)
+			near = append(near, "/"+c)
 		}
 	}
-	sort.Strings(close)
-	if len(close) == 0 {
+	sort.Strings(near)
+	if len(near) == 0 {
 		return "; /help lists the commands"
 	}
-	return "; did you mean " + strings.Join(close, " or ") + "?"
+	return "; did you mean " + strings.Join(near, " or ") + "?"
 }
 
 func distance(a, b string) int {
@@ -226,7 +235,11 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 		if card, err := s.findCard(ctx, c.conv, p.ID); err == nil && card.ConversationID == c.conv {
 			label = fmt.Sprintf("[%d]", card.Card().N)
 		}
-		fmt.Fprintf(&b, "%s approve? %s %s (expires %s)\n", label, p.ToolName, p.Resource, p.ExpiresAt.Local().Format("01-02 15:04"))
+		how := fmt.Sprintf("; agentd approve %s", p.ID)
+		if n := strings.Trim(label, "[]"); n != label {
+			how = fmt.Sprintf("; /approve %s or /reject %s", n, n)
+		}
+		fmt.Fprintf(&b, "%s approve? %s %s (expires %s%s)\n", label, p.ToolName, p.Resource, whenWords(p.ExpiresAt, s.Runtime.Now()), how)
 	}
 	questions, err := ask.OpenFor(ctx, s.DB, "")
 	if err != nil {

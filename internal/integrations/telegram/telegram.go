@@ -74,7 +74,7 @@ func (b *Bot) call(ctx context.Context, method string, body any, out any) error 
 		if errors.As(err, &ue) {
 			err = ue.Err
 		}
-		return fmt.Errorf("telegram %s: %v", method, err)
+		return fmt.Errorf("telegram %s: %w", method, err)
 	}
 	defer resp.Body.Close()
 	var r response

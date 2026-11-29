@@ -300,7 +300,9 @@ func TestEmergencyStopHaltsMidRunAndResumes(t *testing.T) {
 		t.Fatalf("task after halt = %s, want ready", task.Status)
 	}
 	var n int
-	e.app.DB.QueryRow(`SELECT COUNT(*) FROM actions WHERE status != 'prepared'`).Scan(&n)
+	if err := e.app.DB.QueryRow(`SELECT COUNT(*) FROM actions WHERE status != 'prepared'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
 	if n != 0 {
 		t.Fatalf("%d actions progressed past prepared while halted", n)
 	}
@@ -321,7 +323,9 @@ func TestEmergencyStopHaltsMidRunAndResumes(t *testing.T) {
 		t.Fatalf("task after resume = %s, want waiting_approval", task.Status)
 	}
 	var calls int
-	e.app.DB.QueryRow(`SELECT COUNT(*) FROM model_usage`).Scan(&calls)
+	if err := e.app.DB.QueryRow(`SELECT COUNT(*) FROM model_usage`).Scan(&calls); err != nil {
+		t.Fatal(err)
+	}
 	if calls != 3 {
 		t.Fatalf("model calls = %d, want 3 (the halted step is not repeated)", calls)
 	}
@@ -427,7 +431,9 @@ func TestMCPServersOverHTTP(t *testing.T) {
 	if code := e.do("POST", "/api/mcp/servers/nope/restart", nil, nil); code != 404 {
 		t.Fatalf("restart of an unknown server = %d, want 404", code)
 	}
-	e.app.DB.Exec(`INSERT INTO mcp_servers (server, seen_at, state, transport, last_error) VALUES ('chat', 0, 'failed', 'stdio', 'boom')`)
+	if _, err := e.app.DB.Exec(`INSERT INTO mcp_servers (server, seen_at, state, transport, last_error) VALUES ('chat', 0, 'failed', 'stdio', 'boom')`); err != nil {
+		t.Fatal(err)
+	}
 	var servers []mcp.ServerStatus
 	if code := e.do("GET", "/api/mcp/servers", nil, &servers); code != 200 || len(servers) != 1 || servers[0].State != "failed" {
 		t.Fatalf("servers = %d %+v", code, servers)
@@ -436,7 +442,9 @@ func TestMCPServersOverHTTP(t *testing.T) {
 		t.Fatalf("restart = %d", code)
 	}
 	var flag int
-	e.app.DB.QueryRow(`SELECT restart_requested FROM mcp_servers WHERE server = 'chat'`).Scan(&flag)
+	if err := e.app.DB.QueryRow(`SELECT restart_requested FROM mcp_servers WHERE server = 'chat'`).Scan(&flag); err != nil {
+		t.Fatal(err)
+	}
 	if flag != 1 {
 		t.Fatal("restart was not requested")
 	}
