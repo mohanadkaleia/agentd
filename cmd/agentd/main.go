@@ -55,6 +55,7 @@ Jobs
   agentd approvals                what waits for your decision
   agentd create job.md            create a job from a file (docs/guide.md); or ask in the chat
   agentd show | pause | resume <job-id>
+  agentd show <task-id>           what a task did and why, step by step
   agentd approve | reject <approval-id>
   agentd halt [reason] | unhalt   emergency stop: nothing runs until lifted
 
@@ -102,6 +103,7 @@ commands:
   create [-dry-run] <job.md|job.json>  create a project or responsibility, with its routes and schedules
   export <assignment-id> [-format md]  write an assignment back as a job file (md or json)
   show <assignment-id>                 state, spend, open tasks, recent activity, next expected action
+  show <task-id>                       what the task did and why, one line per step
   start | stop | restart               the background server (the chat starts it by itself)
   logs [-f] [-n 40]                    what the background server wrote
   open                                 open the web app in your browser, signed in
@@ -506,7 +508,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 		return export(ctx, a, cmd.Arg(0), *format)
 	case "show":
 		if cmd.NArg() != 1 {
-			return fmt.Errorf("show needs an assignment id")
+			return fmt.Errorf("show needs an assignment or task id")
 		}
 		return show(ctx, a, cmd.Arg(0))
 	case "notifications":

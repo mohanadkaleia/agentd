@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 	"text/tabwriter"
 
 	"agentd/internal/app"
@@ -71,11 +73,37 @@ func export(ctx context.Context, a *app.App, id, format string) error {
 }
 
 func show(ctx context.Context, a *app.App, id string) error {
+	if strings.HasPrefix(id, "tsk_") {
+		return showTask(ctx, os.Stdout, a, id)
+	}
 	o, err := overview.Get(ctx, a.Runner, id)
 	if err != nil {
 		return err
 	}
 	return overview.Write(os.Stdout, o)
+}
+
+// showTask prints a task and what its agent wrote at each step about what it did and why.
+func showTask(ctx context.Context, out io.Writer, a *app.App, id string) error {
+	t, err := a.Tasks.Get(ctx, id)
+	if err != nil {
+		return fmt.Errorf("show task %s: %w", id, err)
+	}
+	notes, err := a.Runner.StepNotes(ctx, id)
+	if err != nil {
+		return fmt.Errorf("show task %s: %w", id, err)
+	}
+	fmt.Fprintf(out, "%s  %s  (%s)\n", t.ID, sanitize(t.Title), t.Status)
+	if len(notes) == 0 {
+		fmt.Fprintln(out, "no step notes")
+		return nil
+	}
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	for _, n := range notes {
+		fmt.Fprintf(w, "%s\tstep %d\t%s\t%s\n", n.At.Local().Format("01-02 15:04"), n.Step,
+			sanitize(strings.Join(n.Tools, ",")), sanitize(n.Text))
+	}
+	return w.Flush()
 }
 
 func notifications(ctx context.Context, a *app.App) error {

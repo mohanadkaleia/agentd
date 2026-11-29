@@ -339,10 +339,15 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   `get_assignment`, `get_task`, `list_waiting_on_owner`, `recent_activity`, `get_usage` and
   `list_tools`. They see every assignment, so they are `tools.Restricted` to the chat: the
   runner never offers them elsewhere and the gateway denies them elsewhere whatever a policy says.
-  `get_task` returns a digest (tools called and their status, the last agent message) and shows one
-  action's raw result only when asked, wrapped as untrusted data. Values under secret-looking keys
-  and keychain references are redacted, results are paged at about 12 KB, every result carries the
-  time it was read, and a turn may make at most 20 read calls.
+  `get_task` returns a digest (tools called and their status, the step notes, the last agent message)
+  and shows one action's raw result only when asked, wrapped as untrusted data. Step notes are what
+  the worker wrote next to each step's tool calls, so the chat can say why a step happened without
+  reading a transcript: model-written, labelled as data, one line of at most 300 characters each,
+  oldest first, paged with `notes_offset`, and withheld with the rest of a local-only assignment.
+  Values under secret-looking keys and keychain references are redacted, and so are values that
+  follow a secret-looking word or `Bearer` in a note or the last agent message; after an
+  `Authorization` or `Cookie` header the rest of the line is redacted. Results are paged at about
+  12 KB, every result carries the time it was read, and a turn may make at most 20 read calls.
 - **Local-only work** is withheld rather than forcing the chat local: when the turn's model is
   not local, an assignment with `models.local_only` appears only by name and status, in the
   situation block and in every read tool.
@@ -443,7 +448,7 @@ The folders under `internal/` follow the boxes of the design diagram.
 | Diagram box | Package | Role |
 |---|---|---|
 | Chat | `internal/chat` | The owner's conversation: messages, turns as chat tasks, the model's view, summaries, slash commands. |
-| Runner, sessions | `internal/runner` | Agent loop, checkpoints (a session is a run), budget checks and auto-resume, model choice per run. |
+| Runner, sessions | `internal/runner` | Agent loop, checkpoints (a session is a run), budget checks and auto-resume, model choice per run. The text a step writes next to its tool calls is that step's note (`StepNotes`), stored with the step's message. |
 | | `internal/runner/delegation` | `delegate` and `await_workers`: helper agents as child tasks. |
 | | `internal/runner/skills` | Skill registry, loaded from `.md` files. |
 | Tasks, Leasing/Locking manager | `internal/tasks` | Durable task queue: atomic claim, leases, transitions, wake-ups. |
