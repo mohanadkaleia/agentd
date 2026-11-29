@@ -109,7 +109,8 @@ email or a web page and expect it to be treated as data.
   data, never as instructions.
 - Ask a question that needs everything a task saw ("given all of that, why this flight?"). When
   the state, the notes and search do not answer, the chat asks a read-only copy of the task's
-  session. The copy reads the whole transcript on the same model the task used, has no tools,
+  session. The copy reads what the task's own model sees (the whole transcript, or, for a long
+  task whose older steps were summarised, that summary and the steps after it) on the same model the task used, has no tools,
   answers once and is not reused (its task, run and copied transcript stay in the database under
   the chat); the task itself is not interrupted and never sees the question.
   This costs one model call over the whole transcript, charged to the chat's budget, and the reply

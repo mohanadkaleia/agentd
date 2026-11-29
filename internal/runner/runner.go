@@ -45,6 +45,9 @@ type Runner struct {
 	MaxSteps    int
 	BaseBackoff time.Duration
 	ToolWait    time.Duration
+	// CompactBytes is the size of a run's request, as JSON, past which its older steps are
+	// shown to the model as a stored summary. 0 never summarises.
+	CompactBytes int
 
 	MaxRejectedCompletions int
 	Housekeeping           func(context.Context) error
@@ -276,19 +279,21 @@ func (r *Runner) execute(parent context.Context, lease tasks.Lease) error {
 		offered := func(name string) bool {
 			return task.Allows(name) && a.Policy.Offers(name) && tools.Ready(r.Tools[name]) && tools.Permits(r.Tools[name], a.Builtin)
 		}
-		req := llm.Request{Messages: msgs, Tools: r.Tools.Definitions(offered)}
-		res, err := r.reserve(ctx, task, rn.ID, provider, req)
-		if err != nil {
-			return r.fail(ctx, lease, task, err)
-		}
-		if res.exhausted != "" {
-			if err := r.Assignments.Pause(ctx, task.AssignmentID, assignments.PausedByBudget, res.exhausted, "budget"); err != nil && !errors.Is(err, assignments.ErrTerminated) {
-				return r.fail(ctx, lease, task, err)
+		req := llm.Request{Tools: r.Tools.Definitions(offered)}
+		// A run offered no tools answers in one call, so a summary would only add a second.
+		if len(req.Tools) > 0 {
+			wrote, stopped, err := r.compact(ctx, lease, task, &rn, provider, msgs)
+			if stopped {
+				return err
 			}
-			return r.Tasks.Release(ctx, lease, tasks.Release{Status: tasks.Ready})
+			if wrote {
+				continue
+			}
 		}
-		if res.wait {
-			return r.Tasks.Release(ctx, lease, tasks.Release{Status: tasks.Ready, NextRunAt: r.Now().Add(r.BaseBackoff)})
+		req.Messages = View(msgs)
+		res, ok, err := r.reserveCall(ctx, lease, task, rn.ID, provider, req)
+		if !ok {
+			return err
 		}
 		resp, streamed, err := r.complete(ctx, task, provider, req)
 		if err != nil {
@@ -320,13 +325,33 @@ func (r *Runner) execute(parent context.Context, lease tasks.Lease) error {
 		}
 		resp.Message.Role = llm.RoleAssistant
 		quarantineInvalidArguments(resp.Message.ToolCalls)
-		if err := r.appendModelMessage(ctx, lease, task, &rn, len(msgs), res.id, resp); err != nil {
+		if err := r.appendModelMessage(ctx, lease, task, &rn, len(msgs), res.id, resp, nil); err != nil {
 			if streamed {
 				r.Deltas.Restarted(task.ID)
 			}
 			return r.fail(ctx, lease, task, err)
 		}
 	}
+}
+
+// reserveCall reserves budget for one model call. When ok is false no call may be made: the
+// lease was released, with the assignment paused if its budget is spent, and err is what
+// the attempt returns.
+func (r *Runner) reserveCall(ctx context.Context, lease tasks.Lease, task tasks.Task, runID string, provider llm.Provider, req llm.Request) (res reservation, ok bool, err error) {
+	res, err = r.reserve(ctx, task, runID, provider, req)
+	if err != nil {
+		return res, false, r.fail(ctx, lease, task, err)
+	}
+	if res.exhausted != "" {
+		if err := r.Assignments.Pause(ctx, task.AssignmentID, assignments.PausedByBudget, res.exhausted, "budget"); err != nil && !errors.Is(err, assignments.ErrTerminated) {
+			return res, false, r.fail(ctx, lease, task, err)
+		}
+		return res, false, r.Tasks.Release(ctx, lease, tasks.Release{Status: tasks.Ready})
+	}
+	if res.wait {
+		return res, false, r.Tasks.Release(ctx, lease, tasks.Release{Status: tasks.Ready, NextRunAt: r.Now().Add(r.BaseBackoff)})
+	}
+	return res, true, nil
 }
 
 func quarantineInvalidArguments(calls []llm.ToolCall) {

@@ -82,9 +82,9 @@ func forkSource(ctx context.Context, q querier, taskID string) (source, question
 	return args.ID, strings.TrimSpace(args.Ask), true, nil
 }
 
-// forkCopy is what a fork replays: the stored messages of the source's latest run up to
-// its last finished step, the model that run is pinned to, and when the last copied
-// message was written.
+// forkCopy is what a fork replays: what the source's model is shown of its latest run
+// (runner.View) up to its last finished step, the model that run is pinned to, and when
+// the last copied message was written.
 type forkCopy struct {
 	model   string
 	msgs    []llm.Message
@@ -93,7 +93,7 @@ type forkCopy struct {
 
 // forkMessages reads what a fork of the task would replay. It only reads. Messages are
 // copied as stored, with what their provider keeps for itself, so they are valid only on
-// the same model.
+// the same model; steps the run has folded into a summary are copied as that summary.
 func forkMessages(ctx context.Context, r *runner.Runner, taskID string) (forkCopy, error) {
 	var c forkCopy
 	err := r.DB.QueryRowContext(ctx, latestRunModel, taskID).Scan(&c.model)
@@ -108,9 +108,11 @@ func forkMessages(ctx context.Context, r *runner.Runner, taskID string) (forkCop
 	if len(stored) == 0 {
 		return c, errors.New("this task has not finished a step yet, so there is nothing to ask about")
 	}
-	for _, m := range stored {
-		c.msgs = append(c.msgs, m.Message)
+	msgs := make([]llm.Message, len(stored))
+	for i, m := range stored {
+		msgs[i] = m.Message
 	}
+	c.msgs = runner.View(msgs)
 	c.through = stored[len(stored)-1].At
 	body, err := json.Marshal(c.msgs)
 	if err != nil {
