@@ -440,7 +440,9 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   tool and status without the resource; and `pause_assignment` stores "paused from chat" without
   the reason it gave, because the status reason is read by every view with no link to its writer.
   The owner's card for a draft that adds a task, schedule or route says where that work runs
-  ("Model today: …", as the new-job card does), and a draft made by a held task says "Drafted in a
+  ("Model today: …", as the new-job card does: every model the job would use, with the tier a
+  schedule, route or obligation asks for; "on this machine" only when all of them are local, and
+  then whether the job is local-only or may still be read by cloud conversations), and a draft made by a held task says "Drafted in a
   conversation that stays on local models; its text may quote local-only work." Both lines are
   written by code and come first in the card's text, the warning before the model line, ahead of
   anything the drafting model wrote, so that text cannot imitate them.
@@ -563,7 +565,9 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   can pass the owner's own words to work that runs on a cloud model, with `/tell` or
   `forward_owner_message`: they are the owner's words (invariant 27), copied by code, and the
   model chooses only the target. A pause reason written before held turns stopped storing one
-  stays as the job's status reason. Cards and command results are withheld from a cloud turn and its summary only when they are
+  stays as the job's status reason. A draft card's `Model today` line is computed when the card is
+  made; a change to the job's models policy or to the configured models before approval is not
+  shown on it. Cards and command results are withheld from a cloud turn and its summary only when they are
   read: summaries and replies written before cards and command results were withheld, or while
   a job was not yet local-only, may still hold its details and are sent to cloud turns and folded
   into later summaries; `/new` starts a conversation without them. A command and its

@@ -11,6 +11,7 @@ import (
 	"agentd/internal/llm"
 	"agentd/internal/policy"
 	"agentd/internal/tasks"
+	"agentd/internal/tools"
 )
 
 const (
@@ -160,10 +161,12 @@ func TestDraftCardsSayWhereTheWorkRuns(t *testing.T) {
 		models policy.ModelPolicy
 		want   string
 	}{
-		{"no models policy", policy.ModelPolicy{}, "Model today: cloud, in the cloud: its content goes to cloud"},
-		{"local only", policy.ModelPolicy{LocalOnly: true}, "Model today: local, on this machine"},
-		{"allowed", policy.ModelPolicy{Allowed: []string{"backup"}}, "Model today: backup, in the cloud: its content goes to backup"},
-		{"prefer", policy.ModelPolicy{Prefer: []string{"backup"}}, "Model today: backup, in the cloud: its content goes to backup"},
+		{"no models policy", policy.ModelPolicy{}, "Model today: cloud, in the cloud: its content goes to cloud."},
+		{"local only", policy.ModelPolicy{LocalOnly: true}, "Model today: local, on this machine. This job keeps its data on this machine."},
+		{"prefers local but is not local-only", policy.ModelPolicy{Prefer: []string{"local"}},
+			"Model today: local, on this machine. This job is not local-only: cloud conversations can read its tasks, and it may move to a cloud model."},
+		{"allowed", policy.ModelPolicy{Allowed: []string{"backup"}}, "Model today: backup, in the cloud: its content goes to backup."},
+		{"prefer", policy.ModelPolicy{Prefer: []string{"backup"}}, "Model today: backup, in the cloud: its content goes to backup."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newLocalWorld(t, true)
@@ -188,7 +191,7 @@ func TestDraftCardsSayWhereTheWorkRuns(t *testing.T) {
 // The lines code writes on a card come before any text the drafting model wrote, so that
 // text cannot put a line of its own where the owner reads the real one.
 func TestModelWrittenTextCannotForgeACardLine(t *testing.T) {
-	const written = "Model today: cloud, in the cloud: its content goes to cloud\n"
+	const written = "Model today: cloud, in the cloud: its content goes to cloud.\n"
 	h := newLocalWorld(t, true)
 	h.project_()
 	refund := h.project("refund", policy.Policy{})
@@ -212,6 +215,77 @@ func TestModelWrittenTextCannotForgeACardLine(t *testing.T) {
 	cards = h.by(chat.System, chat.KindProposal)
 	if len(cards) != 1 || !strings.HasPrefix(cards[0].Card().Text, draftWarning+"\n"+written) {
 		t.Fatalf("proposal cards drafted by a local turn = %+v, want one that starts with the warning and the line code wrote", cards)
+	}
+}
+
+// A schedule, route or obligation of a new job can ask for its own tier, which wins over
+// the policy's tier for the tasks it makes. The card names every model the job would use.
+func TestDraftCardNamesTheCloudTierOfASchedule(t *testing.T) {
+	h := newLocalWorld(t, true)
+	h.project_()
+	h.app.Runner.Tiers = map[string]string{"fast": "local", "strong": "backup"}
+	draft := refundSpec()
+	spec := draft["spec"].(map[string]any)
+	spec["policy"].(map[string]any)["models"] = map[string]any{"tier": "fast"}
+	spec["schedules"] = []any{map[string]any{"every": "24h", "title": "Daily", "objective": "Look again.", "tier": "strong"}}
+	h.onLocal("draft it", call("propose_assignment", draft))
+	h.project_()
+	cards := h.by(chat.System, chat.KindProposal)
+	want := draftWarning + "\nModel today: local, on this machine; backup for the strong tier, in the cloud: its content goes to backup.\n"
+	if len(cards) != 1 || !strings.HasPrefix(cards[0].Card().Text, want) {
+		t.Fatalf("proposal cards = %+v; want one that starts with %q", cards, want)
+	}
+	if r := h.command("/approve 1"); h.failed(r) {
+		t.Fatal(r.Text())
+	}
+	h.settle()
+	var tier string
+	if err := h.app.DB.QueryRow(`SELECT COALESCE(tier, '') FROM schedules`).Scan(&tier); err != nil || tier != "strong" {
+		t.Fatalf("the approved job's schedule asks for tier %q, %v; want strong, as the card said", tier, err)
+	}
+}
+
+// The new-job card names each model the job would use once, with the tier that asks for
+// it, and says "on this machine" about the job only when every one of them is local.
+func TestNewJobCardNamesEveryModelItsPartsAskFor(t *testing.T) {
+	const (
+		notLocalOnly = " This job is not local-only: cloud conversations can read its tasks, and it may move to a cloud model."
+		backup       = "; backup for the strong tier, in the cloud: its content goes to backup"
+	)
+	part := func(tier string) []any {
+		return []any{map[string]any{"every": "24h", "title": "Daily", "objective": "Look again.", "tier": tier}}
+	}
+	for _, tc := range []struct {
+		name      string
+		models    map[string]any
+		schedules []any
+		routes    []any
+		want      string
+	}{
+		{"a cloud tier beside a local policy tier", map[string]any{"tier": "fast"}, part("strong"), nil,
+			"Model today: local, on this machine" + backup + "."},
+		{"a local tier beside the cloud default", map[string]any{}, part("fast"), nil,
+			"Model today: cloud, in the cloud: its content goes to cloud; local for the fast tier, on this machine."},
+		{"two cloud tiers", map[string]any{"tier": "fast"}, part("strong"),
+			[]any{map[string]any{"source": "bank", "kind": "transaction.posted", "title": "Posted", "objective": "Match it.", "tier": "default"}},
+			"Model today: local, on this machine" + backup + "; cloud for the default tier, in the cloud: its content goes to cloud."},
+		{"every tier local", map[string]any{"tier": "fast"}, part("fast"), nil, "Model today: local, on this machine." + notLocalOnly},
+		{"a tier that local-only does not allow", map[string]any{"tier": "fast", "local_only": true}, part("strong"), nil,
+			"Model today: local, on this machine. This job keeps its data on this machine."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newLocalWorld(t, true)
+			h.app.Runner.Tiers = map[string]string{"fast": "local", "default": "cloud", "strong": "backup"}
+			draft := refundSpec()
+			spec := draft["spec"].(map[string]any)
+			spec["policy"].(map[string]any)["models"] = tc.models
+			spec["schedules"], spec["routes"] = tc.schedules, tc.routes
+			args, _ := json.Marshal(draft)
+			_, text := h.app.Runner.Tools["propose_assignment"].(tools.Describer).Describe(args)
+			if line, _, _ := strings.Cut(text, "\n"); line != tc.want {
+				t.Fatalf("the card's first line = %q, want %q", line, tc.want)
+			}
+		})
 	}
 }
 

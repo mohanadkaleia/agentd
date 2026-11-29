@@ -150,7 +150,9 @@ email or a web page and expect it to be treated as data.
   too: its pending drafts are listed to them without tool, target or text, a draft you decided is
   mentioned without its target, and when it pauses a job the reason it gave is not stored (the job
   shows "paused from chat"). Every card for a new task, schedule or route says where that work
-  will run ("Model today: …"); a card drafted in such a conversation also says "Drafted in a
+  will run ("Model today: …": each model it would use, and when all are on this machine, whether
+  the job keeps its data here or is not local-only, in which case cloud conversations can read its
+  tasks and it may move to a cloud model; the line is worked out when the card is made); a card drafted in such a conversation also says "Drafted in a
   conversation that stays on local models; its text may quote local-only work." agentd writes
   these lines first on the card, above the draft's own text; a line like them further down was
   written by the model. Read them before you

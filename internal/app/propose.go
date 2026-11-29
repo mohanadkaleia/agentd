@@ -485,26 +485,53 @@ func (a *App) proposals() []tools.Tool {
 }
 
 // modelToday is the card line that says where work under a policy would run now, ending
-// in a line break; empty when no model is configured.
-func (a *App) modelToday(p policy.Policy) string {
+// in a line break; empty when no model is configured. tiers are the tiers that parts of
+// the job ask for themselves (a schedule, a route, an obligation): each wins over the
+// policy's tier for the tasks it makes, so each model they resolve to is named. Only a
+// job whose every model is local is said to run on this machine, and only one that is
+// local-only is said to keep its data here.
+func (a *App) modelToday(p policy.Policy, tiers ...string) string {
 	if a.Runner.ModelID == "" {
 		return ""
 	}
-	res, err := a.Runner.Preview(context.Background(), p, "")
+	ctx := context.Background()
+	res, err := a.Runner.Preview(ctx, p, "")
 	if err != nil {
 		return "Model today: none allowed by its models policy\n"
 	}
-	where := "in the cloud: its content goes to " + strings.SplitN(res.Model, "/", 2)[0]
-	if a.Runner.IsLocal(res.Model) {
-		where = "on this machine"
+	where := func(model string) string {
+		if a.Runner.IsLocal(model) {
+			return ", on this machine"
+		}
+		return ", in the cloud: its content goes to " + strings.SplitN(model, "/", 2)[0]
 	}
-	return fmt.Sprintf("Model today: %s, %s\n", res.Model, where)
+	line := "Model today: " + res.Model + where(res.Model)
+	models := []string{res.Model}
+	for _, tier := range tiers {
+		// A tier that resolves to no model is refused when its task starts; the card names what would run.
+		r, err := a.Runner.Preview(ctx, p, tier)
+		if tier == "" || err != nil || slices.Contains(models, r.Model) {
+			continue
+		}
+		models = append(models, r.Model)
+		line += fmt.Sprintf("; %s for the %s tier%s", r.Model, tier, where(r.Model))
+	}
+	line += "."
+	switch {
+	case slices.ContainsFunc(models, func(m string) bool { return !a.Runner.IsLocal(m) }):
+	case p.Models.LocalOnly:
+		line += " This job keeps its data on this machine."
+	default:
+		line += " This job is not local-only: cloud conversations can read its tasks, and it may move to a cloud model."
+	}
+	return line + "\n"
 }
 
 // modelOf is modelToday for the assignment a draft adds work to; empty when the
 // assignment cannot be read, which check has already refused. A card's text starts with
 // it: a line code wrote comes before any text the drafting model wrote, which could
-// otherwise imitate it.
+// otherwise imitate it. A drafted schedule or route is stored without a tier of its own
+// (see their apply), so none is previewed.
 func (a *App) modelOf(id string) string {
 	got, err := a.Assignments.Get(context.Background(), id)
 	if err != nil {
@@ -624,7 +651,17 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 	s := in.Spec
 	var b strings.Builder
 	// First, before any text the drafting model wrote: that text cannot imitate this line.
-	b.WriteString(a.modelToday(s.Policy))
+	var tiers []string
+	for _, sc := range s.Schedules {
+		tiers = append(tiers, sc.Tier)
+	}
+	for _, r := range s.Routes {
+		tiers = append(tiers, r.Tier)
+	}
+	for _, o := range s.Obligations {
+		tiers = append(tiers, o.Tier)
+	}
+	b.WriteString(a.modelToday(s.Policy, tiers...))
 	fmt.Fprintf(&b, "Objective: %s\n", s.Objective)
 	free, ask := rules(s.Policy)
 	fmt.Fprintf(&b, "May do without asking: %s\n", list(free))
