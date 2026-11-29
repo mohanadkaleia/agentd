@@ -366,7 +366,7 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   database under the chat. A fork is a child task of the chat, created by that
   tool call, whose opening messages are the stored messages of the task's latest run up to its
   last finished step (an agent message whose tool calls are not all answered is left out), then
-  the question, framed by code. It has an empty tool allowlist, so it is offered no tool and the
+  the question, framed by code; the framing tells the fork never to repeat a credential. It has an empty tool allowlist, so it is offered no tool and the
   gateway denies any call it makes (invariant 7); it cannot ask the owner, notify, delegate or
   save state. It only reads the task's run and messages: the working run, its checkpoints and
   its lease are never written, and the task never sees the question. The fork has its own lease,
@@ -381,12 +381,17 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   sent to a fallback. A local-only task is therefore forked only on its local model: the
   question is refused before a fork exists when the task's assignment is local-only and the
   model of its run is not local, and again when the fork's run opens. A turn on a cloud model
-  gets the withheld note and no fork.
+  gets the withheld note and no fork. The question is text written by the turn's model, so a
+  turn on a local model never asks a fork on a cloud model, whether or not it has read
+  local-only work: the call is refused before a fork exists, and again when the fork's run
+  opens, against the model of the turn's run at that moment. To ask, the owner starts a new
+  conversation and chooses that model there; local-only details are withheld from it. Switching
+  the same conversation would carry its earlier messages to that model.
   The turn waits for the fork holding no lease, as a task waits for `ask_owner`, and the fork's
   end wakes it; the fork is an interactive task, so the worker that runs turns runs it too and
   the reply does not wait behind background work. One call makes at most one fork across crashes, a turn at most two, and stopping
-  the turn stops its fork. The answer comes back only as that call's tool result: redacted like
-  other reads, cut at about 12 KB, labelled as untrusted data, with the task, the model, the time
+  the turn stops its fork. The answer comes back only as that call's tool result: passed through
+  the same pattern redaction as other reads, which is best effort here (see Known limits), cut at about 12 KB, labelled as untrusted data, with the task, the model, the time
   of the last copied message and the time it was read. It is never posted as a message and never
   streamed, so it cannot be read as the owner's words, approve or propose anything. A copy
   larger than 360 KB is refused with a pointer to `search`; each question is a new fork.
@@ -486,6 +491,16 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   its run opened on, but a chat turn has no such rule: a turn opened on a local model that holds
   local-only details can still be moved to a cloud model by a model change, a policy edit or a
   fallback. That exists without forks, is not changed by them, and is tracked as a separate issue.
+  Changing a conversation's model from a local to a cloud one sends that conversation's earlier
+  messages, which may quote local-only work, to the cloud model; this exists on main, is not
+  changed here, and is tracked in the same issue.
+  A fork reads the task's transcript unredacted, including values `search` and the action view
+  hide. Its answer is redacted by pattern only, so a fork can restate a secret in a form no
+  pattern matches (spaced out, encoded, described); the code-written instruction not to repeat
+  credentials lowers the chance and guarantees nothing. Such a value reaches the chat's model
+  and its provider, which may not be the task's, and the turn's stored messages; it cannot
+  leave through a tool without an approval card. A conversation on a local model cannot ask a
+  task that ran on a cloud model.
   A fork offers no tools, so its request does not share a provider's prompt cache with the
   task's own calls. For Anthropic, a history with tool calls and no tools is sent with one
   placeholder tool and `tool_choice: none`; this request shape is tested only against a fake

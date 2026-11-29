@@ -257,6 +257,10 @@ func TestForkAnswersFromTheTranscriptOnly(t *testing.T) {
 		msgs[4].Content != "Booked." || !strings.HasPrefix(msgs[5].Content, forkMarker) || !strings.HasSuffix(msgs[5].Content, "Question: Why this flight?") {
 		t.Fatalf("fork opening = %+v, want the task's messages and then the question", msgs)
 	}
+	rule, asks := strings.Index(msgs[5].Content, "never repeat a password"), strings.Index(msgs[5].Content, "Question: ")
+	if rule < 0 || rule > asks {
+		t.Fatalf("fork framing = %q, want the rule about credentials before the question", msgs[5].Content)
+	}
 	if len(got.results) != 1 {
 		t.Fatalf("results = %v", got.results)
 	}
@@ -547,60 +551,177 @@ func TestForkOfLocalOnlyWorkStaysOnALocalModel(t *testing.T) {
 		w.cloudSaw("KL1234")
 	})
 
+	limit := func(w *world, project string) {
+		w.t.Helper()
+		if _, err := w.app.Assignments.SetPolicy(w.ctx, project, localOnly, "owner"); err != nil {
+			w.t.Fatal(err)
+		}
+	}
+
 	// The task ran on the cloud model before its project was limited to local models: its
 	// transcript is replayed only on the cloud model, which the project no longer allows.
-	for _, tc := range []struct {
-		name    string
-		created bool // the fork exists before the project becomes local-only
-	}{
-		{"project made local-only before the question", false},
-		{"project made local-only after the fork exists, before it runs", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			w := newWorld(t)
-			local := w.withLocal()
-			project, task := w.flight(policy.Policy{}, "cloud")
-			if r := w.command("/model local"); w.failed(r) {
-				t.Fatal(r.Text())
-			}
-			limit := func() {
-				if _, err := w.app.Assignments.SetPolicy(w.ctx, project, localOnly, "owner"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			got := w.script(says("Because KL1234 was cheapest."), []llm.ToolCall{askCall(task, "Why this flight?")}, local)
-			if !tc.created {
-				limit()
-			}
-			w.say("why?")
-			w.attempt()
-			if tc.created {
-				if forks := w.forks(); len(forks) != 1 || forks[0].Status != tasks.Ready {
-					t.Fatalf("forks = %+v, want one that has not run", forks)
-				}
-				limit()
-			}
-			w.settle()
+	t.Run("project made local-only before the question", func(t *testing.T) {
+		w := newWorld(t)
+		local := w.withLocal()
+		project, task := w.flight(policy.Policy{}, "cloud")
+		if r := w.command("/model local"); w.failed(r) {
+			t.Fatal(r.Text())
+		}
+		got := w.script(says("Because KL1234 was cheapest."), []llm.ToolCall{askCall(task, "Why this flight?")}, local)
+		limit(w, project)
+		w.say("why?")
+		w.settle()
 
-			forks := w.forks()
-			if tc.created && (len(forks) != 1 || forks[0].Status != tasks.Blocked) {
-				t.Fatalf("forks = %+v, want the one fork blocked", forks)
-			}
-			if !tc.created && len(forks) != 0 {
-				t.Fatalf("forks = %+v, want the question refused before a fork exists", forks)
-			}
-			if len(got.forks) != 0 || w.model.count() != 0 {
-				t.Fatalf("fork requests = %d, cloud calls = %d; want none", len(got.forks), w.model.count())
-			}
-			if len(got.results) != 1 || !strings.HasPrefix(got.results[0], `{"error":`) ||
-				!strings.Contains(got.results[0], "task "+task+" keeps its data on this machine and cloud is not a local model") {
-				t.Fatalf("results = %v, want a tool error saying the task's data stays on this machine", got.results)
-			}
-			if reply := w.by(chat.Agent, chat.KindText); len(reply) != 1 {
-				t.Fatalf("replies = %d, want the turn to answer after the refusal", len(reply))
-			}
-		})
-	}
+		if forks := w.forks(); len(forks) != 0 {
+			t.Fatalf("forks = %+v, want the question refused before a fork exists", forks)
+		}
+		if len(got.forks) != 0 || w.model.count() != 0 {
+			t.Fatalf("fork requests = %d, cloud calls = %d; want none", len(got.forks), w.model.count())
+		}
+		if len(got.results) != 1 || !strings.HasPrefix(got.results[0], `{"error":`) ||
+			!strings.Contains(got.results[0], "task "+task+" keeps its data on this machine and cloud is not a local model") {
+			t.Fatalf("results = %v, want a tool error saying the task's data stays on this machine", got.results)
+		}
+		if reply := w.by(chat.Agent, chat.KindText); len(reply) != 1 {
+			t.Fatalf("replies = %d, want the turn to answer after the refusal", len(reply))
+		}
+	})
+
+	// Only a turn on the cloud model can start a fork of a task that ran on the cloud model.
+	// The project is limited after the fork exists: the fork is refused when its run opens,
+	// and the turn, itself on the cloud model, is then told nothing about the task.
+	t.Run("project made local-only after the fork exists, before it runs", func(t *testing.T) {
+		w := newWorld(t)
+		project := w.project("flight", policy.Policy{})
+		task := w.done(project, "cloud", step("c1", "read_file", "Reading the notes."),
+			result("c1", `{"note":"PRIVATE-FACT-41"}`), llm.Message{Role: llm.RoleAssistant, Content: "Booked."})
+		got := w.script(says("Because of PRIVATE-FACT-41."), []llm.ToolCall{askCall(task, "Why this flight?")})
+		w.say("why?")
+		w.attempt()
+		if forks := w.forks(); len(forks) != 1 || forks[0].Status != tasks.Ready {
+			t.Fatalf("forks = %+v, want one that has not run", forks)
+		}
+		limit(w, project)
+		w.settle()
+
+		forks := w.forks()
+		if len(forks) != 1 || forks[0].Status != tasks.Blocked ||
+			!strings.Contains(string(forks[0].Result), "task "+task+" keeps its data on this machine and cloud is not a local model") {
+			t.Fatalf("forks = %+v, want the one fork blocked because the task's data stays on this machine", forks)
+		}
+		if n := w.count(`SELECT COUNT(*) FROM runs WHERE task_id = ?`, forks[0].ID); n != 0 || len(got.forks) != 0 {
+			t.Fatalf("the refused fork has %d runs and made %d model calls, want none", n, len(got.forks))
+		}
+		w.cloudSaw("PRIVATE-FACT-41", forkMarker)
+		if len(got.results) != 1 || strings.Contains(got.results[0], `"error"`) ||
+			!strings.Contains(got.results[0], `"withheld":"details withheld: this assignment keeps its data on this machine`) {
+			t.Fatalf("results = %v, want only the withheld note for a turn on the cloud model", got.results)
+		}
+		if reply := w.by(chat.Agent, chat.KindText); len(reply) != 1 {
+			t.Fatalf("replies = %d, want the turn to answer after the refusal", len(reply))
+		}
+	})
+}
+
+// A question is text written by the turn's model. A turn on a local model may hold
+// local-only work, so it never asks a fork that runs on a cloud model.
+func TestLocalTurnNeverAsksACloudFork(t *testing.T) {
+	const marker = "LOCALONLY-DIAGNOSIS-7"
+	question := "Does " + marker + " explain this flight?"
+	const refusal = "this conversation is on a local model and task %s ran on the cloud model cloud"
+
+	t.Run("refused at the call", func(t *testing.T) {
+		w := newWorld(t)
+		local := w.withLocal()
+		private := w.project("clinic", policy.Policy{Models: policy.ModelPolicy{LocalOnly: true}})
+		diagnosis := w.done(private, "local", llm.Message{Role: llm.RoleAssistant, Content: "The diagnosis is " + marker + "."})
+		_, task := w.flight(policy.Policy{}, "cloud")
+		if r := w.command("/model local"); w.failed(r) {
+			t.Fatal(r.Text())
+		}
+		read := call("get_task", map[string]string{"id": diagnosis})
+		got := w.script(says("Because."), []llm.ToolCall{read, askCall(task, question)}, local)
+		w.say("why?")
+		w.settle()
+
+		if len(got.results) != 2 || !strings.Contains(got.results[0], marker) {
+			t.Fatalf("results = %v, want the local turn to have read the local-only task", got.results)
+		}
+		if forks := w.forks(); len(forks) != 0 || len(got.forks) != 0 || w.model.count() != 0 {
+			t.Fatalf("forks = %+v, fork requests = %d, cloud calls = %d; want none", forks, len(got.forks), w.model.count())
+		}
+		w.cloudSaw(marker)
+		if !strings.HasPrefix(got.results[1], `{"error":`) || !strings.Contains(got.results[1], fmt.Sprintf(refusal, task)) ||
+			!strings.Contains(got.results[1], "/new") || !strings.Contains(got.results[1], "/model cloud") {
+			t.Fatalf("result = %s, want a tool error that names /new and /model cloud", got.results[1])
+		}
+		if reply := w.by(chat.Agent, chat.KindText); len(reply) != 1 {
+			t.Fatalf("replies = %d, want the turn to answer after the refusal", len(reply))
+		}
+
+		// The remedy the refusal names: in a new conversation on the cloud model the
+		// local-only task is withheld and the question is answered. Nothing of the first
+		// conversation, whose reply quoted the local-only task, goes with it.
+		first := w.conv
+		if r := w.command("/new"); w.failed(r) {
+			t.Fatal(r.Text())
+		}
+		if err := w.app.DB.QueryRow(`SELECT id FROM conversations WHERE id != ?`, first).Scan(&w.conv); err != nil {
+			t.Fatal(err)
+		}
+		if r := w.command("/model cloud"); w.failed(r) {
+			t.Fatal(r.Text())
+		}
+		got = w.script(says("Because it was cheapest."), []llm.ToolCall{read, askCall(task, "Why this flight?")}, local)
+		w.say("why?")
+		w.settle()
+		if len(got.results) != 2 || !strings.Contains(got.results[0], "details withheld") || strings.Contains(got.results[0], marker) {
+			t.Fatalf("results = %v, want the local-only task withheld from the cloud turn", got.results)
+		}
+		a := decodeAnswer(t, got.results[1])
+		if forks := w.forks(); len(forks) != 1 || forks[0].Status != tasks.Completed || len(got.forks) != 1 ||
+			a.Result.Ask.Model != "cloud" || !strings.Contains(a.Result.Ask.Answer, "cheapest") {
+			t.Fatalf("forks = %+v, answer = %s; want one fork answered on the cloud model", forks, got.results[1])
+		}
+		if reply := w.by(chat.Agent, chat.KindText); len(reply) != 1 || !strings.Contains(reply[0].Text(), "cheapest") {
+			t.Fatalf("replies in the new conversation = %+v, want the answer", reply)
+		}
+		if w.model.count() == 0 {
+			t.Fatal("the cloud model was never called in the new conversation")
+		}
+		w.cloudSaw(marker)
+	})
+
+	// The fork is made while the task's run is on the local model; by the time the fork's
+	// run opens the task's latest run is on the cloud model.
+	t.Run("refused when the fork opens", func(t *testing.T) {
+		w := newWorld(t)
+		local := w.withLocal()
+		_, task := w.flight(policy.Policy{}, "local")
+		if r := w.command("/model local"); w.failed(r) {
+			t.Fatal(r.Text())
+		}
+		got := w.script(says("Because."), []llm.ToolCall{askCall(task, question)}, local)
+		w.say("why?")
+		w.attempt()
+		if forks := w.forks(); len(forks) != 1 || forks[0].Status != tasks.Ready {
+			t.Fatalf("forks = %+v, want one that has not run", forks)
+		}
+		w.exec(`UPDATE runs SET model_id = 'cloud' WHERE task_id = ?`, task)
+		w.settle()
+
+		forks := w.forks()
+		if len(forks) != 1 || forks[0].Status != tasks.Blocked || len(got.forks) != 0 || w.model.count() != 0 {
+			t.Fatalf("forks = %+v, fork requests = %d, cloud calls = %d; want the one fork blocked and no call", forks, len(got.forks), w.model.count())
+		}
+		w.cloudSaw(marker, forkMarker)
+		if len(got.results) != 1 || !strings.HasPrefix(got.results[0], `{"error":`) || !strings.Contains(got.results[0], fmt.Sprintf(refusal, task)) {
+			t.Fatalf("results = %v, want a tool error saying the conversation is on a local model", got.results)
+		}
+		if reply := w.by(chat.Agent, chat.KindText); len(reply) != 1 {
+			t.Fatalf("replies = %d, want the turn to answer after the refusal", len(reply))
+		}
+	})
 }
 
 func TestForkNeverMovesToAnotherModelAfterItsRunOpens(t *testing.T) {

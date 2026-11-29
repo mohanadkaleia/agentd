@@ -115,7 +115,12 @@ email or a web page and expect it to be treated as data.
   This costs one model call over the whole transcript, charged to the chat's budget, and the reply
   takes longer; the chat refuses when the call would not fit its budget or the transcript is over
   360 KB. A task that keeps its data on this machine is only asked on its local model, so switch
-  the conversation to it first (`/model`). Interrupting the turn (**Esc**) stops the question too.
+  the conversation to it first (`/model`). A conversation on a local model cannot ask a task that
+  ran on a cloud model, because the question itself would leave this machine; start a new
+  conversation (`/new`) and choose that model there with `/model` to ask; switching this
+  conversation instead would send its earlier messages to that model. The answer has
+  secret-looking values redacted, but this is best effort: the copy reads everything the task
+  read and may restate a secret in another form. Interrupting the turn (**Esc**) stops the question too.
 - `/tell <task or assignment> <text>` sends your words to running work; `agentd tell` does the same
   from the shell. When a task asks you something, a QUESTION card appears: answer with
   `/answer <n> <text>`, or `agentd answer <question-id> "text"`.
