@@ -143,7 +143,7 @@ func (s *Service) command(ctx context.Context, conv, channel, line string) (stri
 	c.args = fields[1:]
 	c.rest = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "/")), fields[0]))
 	out, err := cmd.run(s, ctx, c)
-	if !c.src.known {
+	if c.src.Assignments == nil {
 		return out, nil, err
 	}
 	return out, c.src, err

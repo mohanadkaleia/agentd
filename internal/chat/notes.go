@@ -154,6 +154,9 @@ func (f *Forward) ownerText(ctx context.Context, turn, messageID string) (string
 	if m.Author != Owner || m.Kind != KindText {
 		return "", fmt.Errorf("message %s is not the owner's own message; only those can be forwarded", messageID)
 	}
+	if m.TurnTaskID == "" {
+		return "", fmt.Errorf("message %s is a command or a reply to a card, which agentd already handled; only messages a turn answers can be forwarded", messageID)
+	}
 	return m.Text(), nil
 }
 

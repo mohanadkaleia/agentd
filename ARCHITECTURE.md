@@ -465,7 +465,9 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
 - **Talking to running work.** `/tell <task or assignment> <text>` gives a task the owner's words:
   a running or ready task reads them at its next step, a task waiting for an event is woken, one
   waiting for an approval reads them after the decision, a blocked one continues through `retry`,
-  and a finished one refuses. **`ask_owner`** lets any assignment whose policy allows it ask a
+  and a finished one refuses. The chat's `forward_owner_message` passes on only a message a turn
+  answers: a command line or a reply to a card cannot be forwarded, because code already handled
+  it and its text may be withheld from the turn. **`ask_owner`** lets any assignment whose policy allows it ask a
   question and wait: the call stays open, the task waits with no model calls, and the answer
   (`/answer`, a reply to the question card, `agentd answer`, or the API) becomes the tool result in
   the same run. At most 3 open questions per assignment and 5 a day by default; unanswered

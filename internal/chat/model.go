@@ -41,8 +41,11 @@ func (s *Service) KeepsModel(ctx context.Context, taskID string) (bool, error) {
 }
 
 const (
-	// localOnlyWork reports whether some assignment, in any status, keeps its data on this machine.
-	localOnlyWork = `SELECT EXISTS (SELECT 1 FROM assignments WHERE json_extract(policy_json, '$.models.local_only'))`
+	// keepsDataHere is true for an assignment, in any status, that keeps its data on this machine.
+	keepsDataHere = `json_extract(policy_json, '$.models.local_only')`
+	// localOnlyWork reports whether there is such an assignment; localOnlyAssignments lists them.
+	localOnlyWork        = `SELECT EXISTS (SELECT 1 FROM assignments WHERE ` + keepsDataHere + `)`
+	localOnlyAssignments = `SELECT id, name FROM assignments WHERE ` + keepsDataHere
 	// A run's models are the one it is on and the one it was resolved to, which a fallback
 	// after an error does not change.
 	runModels             = `SELECT DISTINCT model_id, COALESCE(requested_model, model_id) FROM runs WHERE task_id = ?`

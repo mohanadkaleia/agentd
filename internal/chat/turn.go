@@ -129,8 +129,6 @@ const (
 	cardWithheld = "details withheld: it keeps its data on this machine and this conversation uses a cloud model"
 	heldWithheld = "details withheld: it was written in a conversation that stays on local models and this conversation uses a cloud model"
 	textWithheld = "text withheld: some work keeps its data on this machine and this conversation uses a cloud model"
-	// localOnlyAssignments lists the assignments, in any status, that keep their data on this machine.
-	localOnlyAssignments = `SELECT id, name FROM assignments WHERE json_extract(policy_json, '$.models.local_only')`
 )
 
 // withheld gives, for each message, why a view that is not local does not get its details,
@@ -198,7 +196,8 @@ func (s *Service) withheld(ctx context.Context, msgs []Message, local bool) ([]s
 					why[i] = heldWithheld
 				}
 			}
-		case m.Kind == KindApproval, m.Kind == KindProposal, m.Kind == KindQuestion, m.Kind == KindNotification, m.Kind == KindReport:
+		// Every other message code wrote about work is a card, whatever its kind.
+		case m.Author == System && m.Kind != KindError && m.Kind != KindNotice:
 			c := m.Card()
 			if _, ok := names[c.AssignmentID]; ok {
 				why[i] = cardWithheld

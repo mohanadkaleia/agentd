@@ -100,12 +100,11 @@ type Text struct {
 type Sources struct {
 	Assignments []string `json:"assignments"`
 	Tasks       []string `json:"tasks,omitempty"`
-	// known is set once a command has said what it reads; until then nothing is recorded.
-	known bool
 }
 
+// add records an assignment and a task; with neither, that there is none to record, which
+// makes Assignments an empty list and not nil.
 func (src *Sources) add(assignment, task string) {
-	src.known = true
 	if src.Assignments == nil {
 		src.Assignments = []string{}
 	}

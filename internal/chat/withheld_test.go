@@ -426,3 +426,126 @@ func TestCommandOnADraftOfAHeldConversationIsWithheld(t *testing.T) {
 		t.Fatalf("the cloud turn saw %q and %q, want /reject and its result withheld as written in a held conversation", typed, result)
 	}
 }
+
+// The owner's line for a command is handled by code and is not a message a turn answers.
+// Its id is not offered to a cloud turn when withheld, but ids are not secret: forwarding
+// it is refused, so its text cannot be sent to work on a cloud model.
+func TestCommandLineCannotBeForwarded(t *testing.T) {
+	h := newLocalWorld(t, true)
+	refund := h.project("refund", policy.Policy{})
+	task, err := h.app.Tasks.Create(h.ctx, tasks.NewTask{AssignmentID: refund, Title: "Email the airline", Objective: "o"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.exec(`UPDATE tasks SET status = 'waiting_event' WHERE id = ?`, task)
+	h.command("/tell clinic remember " + secret)
+	owner := h.by(chat.Owner, chat.KindText)
+	forward := func(message string) string {
+		args, _ := json.Marshal(map[string]string{"message_id": message, "task_id": task})
+		return h.ask("send that to the refund task", llm.ToolCall{Name: chat.ForwardTool, Arguments: args})[0]
+	}
+	got := forward(owner[len(owner)-1].ID)
+	if notes := h.count(`SELECT COUNT(*) FROM owner_notes WHERE task_id = ?`, task); notes != 0 || !strings.Contains(got, "which agentd already handled") {
+		t.Fatalf("forwarding a command line = %s with %d notes for the task, want it refused", got, notes)
+	}
+	h.cloudNeverSaw()
+	plain := h.say("please hurry")
+	h.drain()
+	if got := forward(plain.ID); !strings.Contains(got, "Sent the owner's message") ||
+		h.count(`SELECT COUNT(*) FROM owner_notes WHERE task_id = ? AND body = 'please hurry'`, task) != 1 {
+		t.Fatalf("forwarding a plain owner message = %s, want it sent", got)
+	}
+}
+
+// A helper or follow-up started by a turn on a local model opens with what that turn
+// wrote. A card it raises lands in the most recently used conversation, which may be on a
+// cloud model.
+func TestCardOfAHeldChatTaskIsWithheld(t *testing.T) {
+	h := newLocalWorld(t, true)
+	h.project_()
+	h.allowInChat("delegate")
+	h.starting(starters[0].call)
+	if r := h.command("/model local"); h.failed(r) {
+		t.Fatal(r.Text())
+	}
+	h.say("what is the diagnosis?")
+	h.settle()
+	var helper string
+	if err := h.app.DB.QueryRow(`SELECT id FROM tasks WHERE parent_task_id IS NOT NULL`).Scan(&helper); err != nil || h.startedOn() != "local" {
+		t.Fatalf("helper of the local turn: %v, on %q; want one on local", err, h.startedOn())
+	}
+	h.offCloud()
+	h.startNew()
+	if _, err := h.app.Outbox.Notify(h.ctx, notify.Notification{AssignmentID: h.chatAsg, TaskID: helper, DedupKey: "helper",
+		Severity: assignments.SeverityAction, Title: "Checked: " + secret, Body: "Read " + secret}); err != nil {
+		t.Fatal(err)
+	}
+	h.project_()
+	if cards := h.by(chat.System, chat.KindNotification); len(cards) != 1 || !strings.Contains(string(cards[0].Body), secret) {
+		t.Fatalf("notification cards in the new conversation = %+v, want the helper's, with the secret", cards)
+	}
+	for _, p := range []*provider{h.model, h.local, h.backup} {
+		h.set(p, h.quoting)
+	}
+	_, turn := h.cloudTurn("what is new?")
+	h.cloudNeverSaw()
+	if l := line(turn, "[notification "); !strings.Contains(l, "it was written in a conversation that stays on local models") {
+		t.Fatalf("the helper's card as the cloud turn saw it = %q, want it withheld as written in a held conversation", l)
+	}
+}
+
+// A card or a command result that names a task which no longer exists cannot be judged:
+// the turn still opens, and their details stay here.
+func TestCardWhoseTaskIsGoneIsWithheld(t *testing.T) {
+	h := newLocalWorld(t, true)
+	card, _ := json.Marshal(chat.Card{Title: "Card of " + secret, Text: "Read " + secret, Assignment: "gone", TaskID: "tsk_gone"})
+	result, _ := json.Marshal(chat.Text{Text: "Result of " + secret, Sources: &chat.Sources{Assignments: []string{}, Tasks: []string{"tsk_gone"}}})
+	for i, m := range []struct{ id, kind, body string }{
+		{"msg_gone_card", chat.KindReport, string(card)}, {"msg_gone_result", chat.KindCommandResult, string(result)},
+	} {
+		h.exec(`INSERT INTO conversation_messages (id, conversation_id, seq, author, kind, body_json, channel, created_at)
+			VALUES (?, ?, ?, 'system', ?, ?, 'cli', ?)`, m.id, h.conv, i+1, m.kind, m.body, h.clock.Now().UnixMilli())
+	}
+	_, turn := h.cloudTurn("what is new?")
+	h.cloudNeverSaw()
+	if c, r := line(turn, "[report "), line(turn, "[system command_result"); !strings.Contains(c, "withheld") || !strings.Contains(r, "withheld") {
+		t.Fatalf("the cloud turn saw %q and %q, want the card and the result withheld", c, r)
+	}
+}
+
+func TestCommandsAboutLocalOnlyWorkAreWithheld(t *testing.T) {
+	blocked := func(h *localWorld) string {
+		var id string
+		if err := h.app.DB.QueryRow(`SELECT id FROM tasks WHERE status = 'blocked'`).Scan(&id); err != nil {
+			h.t.Fatal(err)
+		}
+		return id
+	}
+	for _, tc := range []struct {
+		name    string
+		command func(h *localWorld) string
+	}{
+		{"waiting", func(*localWorld) string { return "/waiting" }},
+		{"approve falls back to the list", func(*localWorld) string { return "/approve 99" }},
+		{"jobs", func(*localWorld) string { return "/jobs" }},
+		{"jobs all", func(*localWorld) string { return "/jobs all" }},
+		{"usage", func(*localWorld) string { return "/usage" }},
+		{"pause", func(*localWorld) string { return "/pause clinic" }},
+		{"retry", func(h *localWorld) string { return "/retry " + blocked(h) + " try " + secret }},
+		{"model of a task", func(h *localWorld) string { return "/model " + h.task + " local" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newLocalWorld(t, true)
+			h.raise(true)
+			typed := tc.command(h)
+			h.command(typed)
+			_, turn := h.cloudTurn("what is new?")
+			h.cloudNeverSaw()
+			name := strings.Fields(typed)[0]
+			if c, r := line(turn, name), line(turn, "[system command_result"); !strings.HasPrefix(c, name+" [details of clinic withheld") ||
+				!strings.HasPrefix(r, "[system command_result: details of clinic withheld") {
+				t.Fatalf("the cloud turn saw %q and %q, want %s and its result withheld for the clinic job", c, r, typed)
+			}
+		})
+	}
+}
