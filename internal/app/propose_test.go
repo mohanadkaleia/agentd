@@ -10,6 +10,7 @@ import (
 
 	"agentd/internal/app"
 	"agentd/internal/assignments"
+	"agentd/internal/assignments/watchdog"
 	"agentd/internal/policy"
 	"agentd/internal/tools"
 )
@@ -69,9 +70,9 @@ func TestPolicyCardShowsModelLimitChanges(t *testing.T) {
 // before any card is made, for a new policy and for a new job alike.
 func TestDraftWithALineBreakInAResourceOrModelIDIsRefused(t *testing.T) {
 	const (
-		badResource = "a resource cannot contain a line break, control character or bidi control, or any space other than one ordinary space between words"
-		badModel    = "a model id cannot contain a line break, control character or bidi control, or any space other than one ordinary space between words"
-		badRate     = "a tool name cannot contain a line break, control character or bidi control, or any space other than one ordinary space between words"
+		badResource = "a resource cannot contain a line break, control character or bidi control, invisible format character, or any space other than one ordinary space between words"
+		badModel    = "a model id cannot contain a line break, control character or bidi control, invisible format character, or any space other than one ordinary space between words"
+		badRate     = "a tool name cannot contain a line break, control character or bidi control, invisible format character, or any space other than one ordinary space between words"
 	)
 	rule := func(resources ...string) map[string]policy.Rule {
 		return map[string]policy.Rule{"notify": {Mode: policy.RequireApproval, Resources: resources}}
@@ -105,7 +106,11 @@ func TestDraftWithALineBreakInAResourceOrModelIDIsRefused(t *testing.T) {
 		{"resource with padding", rule("a@example.com "), nil, nil, nil, badResource},
 		{"resource with a repeated space", rule("/srv/my  file.txt"), nil, nil, nil, badResource},
 		{"resource with a no-break space", rule("a@example.com\u00a0x"), nil, nil, nil, badResource},
-		{"ordinary ids, addresses and paths", rule("a.b+c@example.com", "api.example.com", "/srv/data/my file.txt", "C123_ABC", "café", "سلام\u200cدنیا"),
+		{"model id with a zero-width space", nil, []string{"local\u200b"}, nil, nil, badModel},
+		{"model id with a right-to-left mark", nil, []string{"loc\u200fal"}, nil, nil, badModel},
+		{"resource with a byte order mark", rule("\ufeffa@example.com"), nil, nil, nil, badResource},
+		{"resource with a zero-width joiner", rule("a@exa\u200dmple.com"), nil, nil, nil, badResource},
+		{"ordinary ids, addresses and paths", rule("a.b+c@example.com", "api.example.com", "/srv/data/my file.txt", "C123_ABC", "café"),
 			[]string{"anthropic/claude-sonnet-4-5", "ollama/qwen2.5:14b", "local"}, nil, rate("notify"), ""},
 	}
 	for _, c := range cases {
@@ -167,6 +172,18 @@ func TestSpecWithALineBreakInAOneLineFieldIsRefused(t *testing.T) {
 		{"obligation description with a line break", func(s *app.Spec) {
 			s.Obligations = []app.ObligationSpec{{Description: "Brief\nBudget: $0.01", Every: policy.Duration{Duration: time.Hour}}}
 		}, false},
+		{"obligation event kind with a bidi control", func(s *app.Spec) {
+			s.Obligations = []app.ObligationSpec{{Description: "Mail arrives", Every: policy.Duration{Duration: time.Hour},
+				Evidence: watchdog.Evidence{Event: &watchdog.EventSource{Source: "gmail", Kind: "email\u202e"}}}}
+		}, false},
+		{"obligation event source with a zero-width space", func(s *app.Spec) {
+			s.Obligations = []app.ObligationSpec{{Description: "Mail arrives", Every: policy.Duration{Duration: time.Hour},
+				Evidence: watchdog.Evidence{Event: &watchdog.EventSource{Source: "gm\u200bail", Kind: "email"}}}}
+		}, false},
+		{"route kind with a byte order mark", func(s *app.Spec) {
+			s.Routes = []app.RouteSpec{{Source: "gmail", Kind: "message\ufeff", Title: "Mail", Objective: "o"}}
+		}, false},
+		{"name with a zero-width non-joiner", func(s *app.Spec) { s.Name = "می\u200cخواهم" }, true},
 		{"name joined with a zero-width joiner", func(s *app.Spec) { s.Name = "family-\U0001F468\u200d\U0001F469" }, true},
 	}
 	for _, c := range cases {
@@ -348,5 +365,33 @@ func TestRouteMatchWithABidiControlIsRefused(t *testing.T) {
 		if _, err := a.Runner.Tools[tool].Resource(b); err == nil || !strings.Contains(err.Error(), "cannot contain a line break") {
 			t.Errorf("%s = %v, want it refused", tool, err)
 		}
+	}
+}
+
+// The new-job card lists a tool that can run without asking on the first line, whatever
+// its mode for the named resources, quotes each resource, and shows every obligation.
+func TestNewJobCardRulesResourcesAndObligations(t *testing.T) {
+	a := newApp(t)
+	spec := map[string]any{"kind": "project", "name": "job", "objective": "o",
+		"policy": map[string]any{"tools": map[string]any{
+			"notify":    map[string]any{"mode": "deny", "resources": []string{"a@x.com"}, "otherwise": "allow"},
+			"ask_owner": map[string]any{"mode": "approval", "resources": []string{"a@x.com (otherwise deny); send_email"}, "otherwise": "allow"},
+		}, "limits": map[string]any{"max_llm_spend_usd": 1}},
+		"completion":  map[string]any{"criteria": []any{map[string]any{"id": "done", "description": "Done"}}},
+		"obligations": []any{map[string]any{"description": "Brief\nBudget: $0.01", "every": "24h", "on_miss": "notify", "evidence": map[string]any{"delivered": "brief:"}}},
+	}
+	args, _ := json.Marshal(map[string]any{"spec": spec})
+	_, text := a.Runner.Tools["propose_assignment"].(tools.Describer).Describe(args)
+	for _, want := range []string{
+		`May do without asking: ask_owner for "a@x.com (otherwise deny); send_email" (otherwise allow); notify for "a@x.com" (otherwise allow)`,
+		"Needs your approval: nothing",
+		`Must happen every 24h: "Brief\nBudget: $0.01"; if missed: "notify"`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("card:\n%s\nwant a line holding %s", text, want)
+		}
+	}
+	if strings.Contains(text, "\nBudget: $0.01") {
+		t.Errorf("an obligation's description added a line:\n%s", text)
 	}
 }
