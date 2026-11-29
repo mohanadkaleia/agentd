@@ -1,6 +1,13 @@
 import { createApp, h, reactive, onMounted, onUnmounted, watch } from "/vue.js";
 import { makeChat } from "/chat.js";
 import { icon } from "/icons.js";
+import { takeLoginCode } from "/text.js";
+
+// An `agentd open` link carries a single-use code in the hash. Take it and clear it from
+// the address bar before the router reads location.hash.
+const loginCode = takeLoginCode(location.hash);
+if (loginCode) history.replaceState(null, "", location.pathname + location.search);
+let linkFailed = false;
 
 const state = reactive({
   csrf: null,
@@ -180,20 +187,25 @@ function shell(content) {
   };
 }
 
+// signIn posts a token or a login code to /ui/session and starts the shell on success.
+async function signIn(body) {
+  const res = await fetch("/ui/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), credentials: "same-origin" });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "sign-in failed");
+  state.csrf = data.csrf;
+  state.signedIn = true;
+  refreshShell();
+}
+
 const Login = {
   setup() {
-    const form = reactive({ token: "", error: "", busy: false });
+    const form = reactive({ token: "", error: linkFailed ? "That sign-in link was used or expired; run `agentd open` again." : "", busy: false });
     const submit = async (e) => {
       e.preventDefault();
       form.busy = true;
       try {
-        const res = await fetch("/ui/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: form.token }), credentials: "same-origin" });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || "sign-in failed");
-        state.csrf = data.csrf;
+        await signIn({ token: form.token });
         form.token = "";
-        state.signedIn = true;
-        refreshShell();
       } catch (err) {
         form.error = err.message;
       } finally {
@@ -203,7 +215,7 @@ const Login = {
     return () => h("main", { class: "login" }, h("form", { class: "card", onSubmit: submit }, [
       h("div", { class: "brand" }, [mark(), "agentd"]),
       h("h1", "Sign in"),
-      h("p", { class: "muted" }, "Paste the API token from the api-token file. It is sent once; the browser keeps only a session cookie it cannot read."),
+      h("p", { class: "muted" }, "Run `agentd open` on the Mac, or paste the API token from the api-token file. It is sent once; the browser keeps only a session cookie it cannot read."),
       h("label", { for: "token" }, "API token"),
       h("input", { id: "token", type: "password", autocomplete: "off", value: form.token, onInput: (e) => { form.token = e.target.value; } }),
       form.error ? h("p", { class: "error", role: "alert" }, form.error) : null,
@@ -532,6 +544,14 @@ const Chat = makeChat({ state, api, say, shell, refreshShell, mark });
 const App = {
   setup() {
     onMounted(async () => {
+      if (loginCode) {
+        try {
+          await signIn({ code: loginCode });
+          return;
+        } catch {
+          linkFailed = true;
+        }
+      }
       try {
         const res = await fetch("/ui/session", { credentials: "same-origin" });
         if (res.ok) {

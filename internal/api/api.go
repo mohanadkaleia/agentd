@@ -85,6 +85,7 @@ func (s *Server) Handler() http.Handler {
 		"GET /api/mcp/servers/{server}/tools":                     s.listMCPTools,
 		"POST /api/mcp/servers/{server}/tools/{tool}/accept":      s.acceptMCPTool,
 		"POST /api/mcp/servers/{server}/restart":                  s.restartMCPServer,
+		"POST /api/ui/login-code":                                 s.loginCode,
 	}
 	for pattern, h := range routes {
 		mux.HandleFunc(pattern, s.wrap(h))

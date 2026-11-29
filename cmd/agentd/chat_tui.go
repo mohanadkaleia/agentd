@@ -278,11 +278,7 @@ func (t *tui) streamOnce() {
 	if err != nil || !alive || l.Listen == "" {
 		return
 	}
-	token := os.Getenv("AGENTD_API_TOKEN")
-	if token == "" && l.TokenFile != "" {
-		body, _ := os.ReadFile(l.TokenFile)
-		token = strings.TrimSpace(string(body))
-	}
+	token := apiToken(l)
 	if token == "" {
 		return
 	}

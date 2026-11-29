@@ -48,6 +48,7 @@ Server
   agentd start | stop | restart   the background server; jobs resume where they stopped
   agentd logs [-f] [-n 40]        what the background server wrote
   agentd status                   the server, jobs, tasks and what waits on you
+  agentd open                     open the web app in your browser, signed in
 
 Jobs
   agentd jobs [recurring|projects|all]   your jobs, when each runs next
@@ -103,6 +104,7 @@ commands:
   show <assignment-id>                 state, spend, open tasks, recent activity, next expected action
   start | stop | restart               the background server (the chat starts it by itself)
   logs [-f] [-n 40]                    what the background server wrote
+  open                                 open the web app in your browser, signed in
   jobs [recurring|projects|all]        your jobs: what runs on a schedule, when it runs next, and your projects
   approvals                            what waits for your decision
   status [-all]                        the server, your jobs and what waits on you; -all lists every record
@@ -252,6 +254,9 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 		return serverCommand(ctx, db, args[0], args[1:], os.Stdout)
 	}
 
+	if args[0] == "open" {
+		return openCommand(ctx, db, os.Stdout, launchBrowser(ctx))
+	}
 	if args[0] == "mcp" {
 		return mcpCommand(ctx, db, filepath.Dir(*dbPath), args[1:])
 	}
@@ -577,7 +582,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 }
 
 // commands is every command name, to tell a typing mistake from a real command.
-var commands = strings.Fields(`chat serve start stop restart logs jobs approvals gmail ntfy mcp halt unhalt create export show status
+var commands = strings.Fields(`chat serve start stop restart logs open jobs approvals gmail ntfy mcp halt unhalt create export show status
 	retry resolve channel models task tell answer approve reject policy pause resume confirm complete cancel revoke
 	notifications event route schedule`)
 

@@ -101,9 +101,9 @@ new post."* agentd drafts the job and shows it as a **proposal**: what it may do
 what needs your approval, its budget, and when it runs. Nothing happens until you approve it:
 press **Enter** on *Yes, approve* (or type `/approve 1`). Then ask *"how is it going?"* whenever you like.
 
-The same conversation is in the web app: open http://127.0.0.1:7777 and paste the token that
-`cat api-token` prints (the file sits next to `agentd.db`). Type `/help` for commands that always
-work, even without a model.
+The same conversation is in the web app: run `agentd open` and it opens in your browser, already
+signed in. On another device (a phone over Tailscale), paste the token that `cat api-token` prints
+(the file sits next to `agentd.db`). Type `/help` for commands that always work, even without a model.
 
 Drafting a job needs a capable model. In our tests `qwen3.5:27b` drafted, corrected and confirmed a
 job (slowly, on a Mac mini), while `qwen2.5:7b` usually wrote the draft as text instead; agentd

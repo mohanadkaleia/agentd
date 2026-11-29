@@ -115,3 +115,10 @@ export function suggest(text) {
   if (!text.startsWith("/") || text.includes(" ")) return [];
   return commands.filter((c) => c.startsWith(text.toLowerCase()) && c !== text);
 }
+
+// takeLoginCode returns the single-use sign-in code from an `agentd open` link
+// (#login=<64 lowercase hex>), or "" for any other hash.
+export function takeLoginCode(hash) {
+  const m = /^#login=([0-9a-f]{64})$/.exec(String(hash ?? ""));
+  return m ? m[1] : "";
+}

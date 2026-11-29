@@ -299,7 +299,7 @@ notification outbox, event intake, the audit log as a live SSE stream, usage, an
 The command center (`internal/api/ui`, served at `/`) opens on the conversation (`/api/conversations/...`,
 with a per-conversation SSE stream that wakes on in-process changes and resumes by message sequence)
 and renders every model, tool and project text as text nodes through a small allow-list Markdown
-reader that never produces HTML, images or links. It is a client of this same API through a browser session (HttpOnly cookie plus a CSRF header); it is the only way a phone or dashboard reaches agentd; it holds no state of its own and goes through
+reader that never produces HTML, images or links. It is a client of this same API through a browser session (HttpOnly cookie plus a CSRF header), started from the API token or from a single-use, one-minute login code that only a bearer-token caller (`agentd open`) can mint; it is the only way a phone or dashboard reaches agentd; it holds no state of its own and goes through
 the same stores and gateway as the runtime. Provider-native model payloads never leave the process.
 
 ## Conversation

@@ -112,7 +112,10 @@ email or a web page and expect it to be treated as data.
 
 ## In the web app
 
-The command center opens on the same conversation: http://<address>:7777 after signing in. Cards
+The command center opens on the same conversation. `agentd open` opens it in your browser on the
+same machine, already signed in, through a sign-in link that works once, for one minute. From
+another device (a phone over Tailscale), open http://<address>:7777 and paste the token from the
+`api-token` file instead. Cards
 have Approve, Reject and Edit buttons, questions have choice buttons and a reply box, the Stop
 button cancels a running turn, and a task page has a "Message this task" box. Replies are shown as
 plain text with light formatting; nothing in a reply can load an image or open a link by itself.
