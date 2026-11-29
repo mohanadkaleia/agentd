@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 
-	"agentd/internal/audit"
-	"agentd/internal/system"
+	"agentd/internal/logs"
+	"agentd/internal/state/system"
 	"agentd/internal/tools"
 )
 
@@ -51,7 +51,7 @@ func (g *Gateway) Resolve(ctx context.Context, actionID string, happened bool, b
 	if err != nil {
 		return err
 	}
-	if err := audit.Record(ctx, tx, now, assignmentID, by, "action.resolved_"+outcome, actionID, map[string]string{"note": note}); err != nil {
+	if err := logs.Record(ctx, tx, now, assignmentID, by, "action.resolved_"+outcome, actionID, map[string]string{"note": note}); err != nil {
 		return err
 	}
 	return tx.Commit()

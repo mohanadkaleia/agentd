@@ -134,7 +134,7 @@ deploy/uninstall.sh                     # stop it; your data is kept
 
 | | |
 |---|---|
-| [docs/chat.md](docs/chat.md) | Talking to agentd: terminal, web app, phone, and what it can and cannot do from chat |
+| [docs/chat.md](docs/chat.md) | Talking to agentd: terminal, web app, and what it can and cannot do from chat |
 | [docs/guide.md](docs/guide.md) | Every feature: Gmail, schedules, approvals, phone notifications, web app, HTTP API |
 | [docs/mcp.md](docs/mcp.md) | Connect Slack, Google Workspace or any MCP server |
 | [docs/isolation.md](docs/isolation.md) | Run it under its own macOS account |

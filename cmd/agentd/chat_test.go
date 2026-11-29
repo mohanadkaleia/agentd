@@ -17,9 +17,9 @@ import (
 	"agentd/internal/app"
 	"agentd/internal/assignments"
 	"agentd/internal/chat"
-	"agentd/internal/model"
+	"agentd/internal/llm"
 	"agentd/internal/policy"
-	"agentd/internal/system"
+	"agentd/internal/state/system"
 	"agentd/internal/tasks"
 	"agentd/internal/testutil"
 	"agentd/internal/tools"
@@ -31,29 +31,29 @@ type chatWorld struct {
 	db    *sql.DB
 	serve *app.App
 	mu    sync.Mutex
-	reply func(req model.Request) model.Message
+	reply func(req llm.Request) llm.Message
 }
 
-func (w *chatWorld) Complete(ctx context.Context, req model.Request) (model.Response, error) {
+func (w *chatWorld) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
 	w.mu.Lock()
 	reply := w.reply
 	w.mu.Unlock()
-	msg := model.Message{Content: "hello from the chat"}
+	msg := llm.Message{Content: "hello from the chat"}
 	if reply != nil {
 		msg = reply(req)
 	}
 	if msg.Content == "BLOCK" {
 		<-ctx.Done()
-		return model.Response{}, ctx.Err()
+		return llm.Response{}, ctx.Err()
 	}
-	stop := model.StopEnd
+	stop := llm.StopEnd
 	if len(msg.ToolCalls) > 0 {
-		stop = model.StopToolUse
+		stop = llm.StopToolUse
 	}
-	return model.Response{Message: msg, StopReason: stop}, nil
+	return llm.Response{Message: msg, StopReason: stop}, nil
 }
 
-func (w *chatWorld) setReply(f func(model.Request) model.Message) {
+func (w *chatWorld) setReply(f func(llm.Request) llm.Message) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.reply = f
@@ -82,7 +82,7 @@ func newChatWorld(t *testing.T, serving bool) *chatWorld {
 	}
 	go func() {
 		defer close(done)
-		w.serve.Runtime.Serve(ctx, "test", 1, 50*time.Millisecond, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		w.serve.Runner.Serve(ctx, "test", 1, 50*time.Millisecond, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	}()
 	return w
 }
@@ -115,8 +115,8 @@ func code(err error) int {
 
 type approvalTool struct{}
 
-func (approvalTool) Definition() model.ToolDefinition {
-	return model.ToolDefinition{Name: "send", Description: "Send.", InputSchema: json.RawMessage(`{"type":"object"}`)}
+func (approvalTool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{Name: "send", Description: "Send.", InputSchema: json.RawMessage(`{"type":"object"}`)}
 }
 func (approvalTool) Effect() tools.Effect                     { return tools.EffectWrite }
 func (approvalTool) Resource(json.RawMessage) (string, error) { return "someone@example.com", nil }
@@ -136,14 +136,14 @@ func (w *chatWorld) pendingApproval() {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	w.setReply(func(req model.Request) model.Message {
+	w.setReply(func(req llm.Request) llm.Message {
 		if strings.HasPrefix(req.Messages[0].Content, "You are agentd, the owner's personal agent") {
-			return model.Message{Content: "chat"}
+			return llm.Message{Content: "chat"}
 		}
-		if req.Messages[len(req.Messages)-1].Role == model.RoleTool {
-			return model.Message{Content: "done"}
+		if req.Messages[len(req.Messages)-1].Role == llm.RoleTool {
+			return llm.Message{Content: "done"}
 		}
-		return model.Message{ToolCalls: []model.ToolCall{{ID: "c", Name: "send", Arguments: json.RawMessage(`{}`)}}}
+		return llm.Message{ToolCalls: []llm.ToolCall{{ID: "c", Name: "send", Arguments: json.RawMessage(`{}`)}}}
 	})
 	if _, err := w.serve.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "t", Objective: "o"}); err != nil {
 		w.t.Fatal(err)
@@ -191,8 +191,8 @@ func TestChatWithNothingServingSaysSo(t *testing.T) {
 
 func TestPipedInputWithJSONOutputIsCleanJSONLines(t *testing.T) {
 	w := newChatWorld(t, true)
-	w.setReply(func(model.Request) model.Message {
-		return model.Message{Content: "\x1b[2J\x1b]0;owned\x07ok\rdone\u202e"}
+	w.setReply(func(llm.Request) llm.Message {
+		return llm.Message{Content: "\x1b[2J\x1b]0;owned\x07ok\rdone\u202e"}
 	})
 	out, err := w.chat("summarise this", "-json")
 	if code(err) != 0 {
@@ -222,9 +222,9 @@ func TestPipedInputWithJSONOutputIsCleanJSONLines(t *testing.T) {
 func TestStandardInputIsAttachedToTheMessage(t *testing.T) {
 	w := newChatWorld(t, true)
 	var seen string
-	w.setReply(func(req model.Request) model.Message {
+	w.setReply(func(req llm.Request) llm.Message {
 		seen = req.Messages[len(req.Messages)-1].Content
-		return model.Message{Content: "summary"}
+		return llm.Message{Content: "summary"}
 	})
 	var out bytes.Buffer
 	err := runChat(w.ctx, w.db, []string{"summarise this"}, strings.NewReader("line one\nline two\n"), &out, false, false, 80)
@@ -258,7 +258,7 @@ func TestEscapeSequencesArePrintedInert(t *testing.T) {
 
 func TestCtrlCDuringATurnCancelsIt(t *testing.T) {
 	w := newChatWorld(t, true)
-	w.setReply(func(model.Request) model.Message { return model.Message{Content: "BLOCK"} })
+	w.setReply(func(llm.Request) llm.Message { return llm.Message{Content: "BLOCK"} })
 	go func() {
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
@@ -430,11 +430,11 @@ func TestAProposalCardEndsTheWait(t *testing.T) {
 	draft := `{"spec":{"kind":"project","name":"refund","objective":"Get the refund.",
 		"policy":{"tools":{"notify":{"mode":"allow"}},"limits":{"max_llm_spend_usd":2}},
 		"completion":{"criteria":[{"description":"Refund received"}]}}}`
-	w.setReply(func(req model.Request) model.Message {
-		if req.Messages[len(req.Messages)-1].Role == model.RoleTool {
-			return model.Message{Content: "Created."}
+	w.setReply(func(req llm.Request) llm.Message {
+		if req.Messages[len(req.Messages)-1].Role == llm.RoleTool {
+			return llm.Message{Content: "Created."}
 		}
-		return model.Message{ToolCalls: []model.ToolCall{{ID: "p", Name: "propose_assignment", Arguments: json.RawMessage(draft)}}}
+		return llm.Message{ToolCalls: []llm.ToolCall{{ID: "p", Name: "propose_assignment", Arguments: json.RawMessage(draft)}}}
 	})
 	out, err := w.chat("", "-timeout", "20s", "start a refund project")
 	if code(err) != 0 || !strings.Contains(out, "[1] PROPOSAL") || !strings.Contains(out, "/approve 1") {

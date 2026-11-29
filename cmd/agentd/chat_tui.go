@@ -27,7 +27,7 @@ import (
 	xansi "github.com/charmbracelet/x/ansi"
 
 	"agentd/internal/chat"
-	"agentd/internal/system"
+	"agentd/internal/state/system"
 )
 
 // The new interactive chat (agentd chat -ui new). It draws inline: finished messages are

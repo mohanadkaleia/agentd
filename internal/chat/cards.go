@@ -12,9 +12,9 @@ import (
 
 	"agentd/internal/ask"
 	"agentd/internal/assignments"
-	"agentd/internal/audit"
 	"agentd/internal/gateway"
-	"agentd/internal/overview"
+	"agentd/internal/logs"
+	"agentd/internal/state/overview"
 	"agentd/internal/tools"
 )
 
@@ -85,7 +85,7 @@ func (s *Service) Project(ctx context.Context) error {
 	}
 	cursor, _ := strconv.ParseInt(raw, 10, 64)
 	for {
-		entries, err := audit.List(ctx, s.DB, audit.Filter{AfterID: cursor, Limit: 200})
+		entries, err := logs.List(ctx, s.DB, logs.Filter{AfterID: cursor, Limit: 200})
 		if err != nil || len(entries) == 0 {
 			return err
 		}
@@ -105,7 +105,7 @@ func (s *Service) Project(ctx context.Context) error {
 	}
 }
 
-func cardRef(kind string, e audit.Entry) string {
+func cardRef(kind string, e logs.Entry) string {
 	if kind == KindReport {
 		return fmt.Sprintf("%s:%s@%d", e.Operation, e.ObjectID, e.ID)
 	}
@@ -135,7 +135,7 @@ func (s *Service) addCard(ctx context.Context, ok bool, conv, kind, ref string, 
 			return err
 		}
 		if kind == KindProposal && seq > 0 {
-			if err := audit.Record(ctx, tx, s.Now(), c.AssignmentID, "chat", "chat.proposal_created", ref,
+			if err := logs.Record(ctx, tx, s.Now(), c.AssignmentID, "chat", "chat.proposal_created", ref,
 				map[string]any{"action_id": c.ActionID, "conversation": conv, "n": c.N}); err != nil {
 				return err
 			}
@@ -155,7 +155,7 @@ func (s *Service) addCard(ctx context.Context, ok bool, conv, kind, ref string, 
 }
 
 // cardFor decides whether an audit entry becomes a card, and where it goes.
-func (s *Service) cardFor(ctx context.Context, e audit.Entry) (string, Card, string, bool, error) {
+func (s *Service) cardFor(ctx context.Context, e logs.Entry) (string, Card, string, bool, error) {
 	var a assignments.Assignment
 	if e.AssignmentID != "" {
 		var err error
@@ -252,7 +252,7 @@ func (s *Service) approvalCard(ctx context.Context, id string, a assignments.Ass
 	c.AssignmentID, c.Assignment, c.Source = a.ID, a.Name, "agent"
 	c.Actions = []string{"approve", "reject", "details"}
 	kind := KindApproval
-	tool := s.Runtime.Tools[c.Tool]
+	tool := s.Runner.Tools[c.Tool]
 	if d, ok := tool.(tools.Describer); ok {
 		c.Title, c.Text = d.Describe(c.Arguments)
 	}
@@ -274,7 +274,7 @@ func (s *Service) appliedCard(ctx context.Context, actionID string, a assignment
 		actionID).Scan(&tool, &task, &external, &args); err != nil {
 		return "", Card{}, "", false, err
 	}
-	t := s.Runtime.Tools[tool]
+	t := s.Runner.Tools[tool]
 	if !tools.NeedsOwner(t) {
 		return "", Card{}, "", false, nil
 	}
@@ -286,7 +286,7 @@ func (s *Service) appliedCard(ctx context.Context, actionID string, a assignment
 	if created, err := s.Assignments.Get(ctx, external); err == nil {
 		c.AssignmentID, c.Assignment = created.ID, created.Name
 		next := ""
-		if o, err := overview.Get(ctx, s.Runtime, created.ID); err == nil {
+		if o, err := overview.Get(ctx, s.Runner, created.ID); err == nil {
 			next = o.Next.String()
 		}
 		c.Text = fmt.Sprintf("%s %s is %s. Next: %s", created.Kind, created.ID, created.Status, next)
@@ -361,7 +361,7 @@ func (s *Service) Decide(ctx context.Context, conv, ref string, approve bool, ch
 	if hash != c.ArgumentsHash {
 		return "", ErrStale
 	}
-	err = s.Runtime.Gateway.Decide(ctx, card.RefID, approve, "owner:"+channel)
+	err = s.Runner.Gateway.Decide(ctx, card.RefID, approve, "owner:"+channel)
 	switch {
 	case errors.Is(err, gateway.ErrApprovalNotPending):
 		live := []Message{card}

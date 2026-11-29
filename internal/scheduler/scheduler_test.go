@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"agentd/internal/app"
-	"agentd/internal/model/scripted"
+	"agentd/internal/llm/scripted"
 	"agentd/internal/scheduler"
 	"agentd/internal/tasks"
 	"agentd/internal/testutil"
@@ -175,7 +175,7 @@ func TestFollowupIsScheduledOnceAndRunsLater(t *testing.T) {
 	ctx := context.Background()
 	drain := func() {
 		for range 50 {
-			worked, err := f.app.Runtime.RunOnce(ctx, "w")
+			worked, err := f.app.Runner.RunOnce(ctx, "w")
 			if err != nil {
 				t.Logf("attempt: %v", err)
 			}

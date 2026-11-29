@@ -12,16 +12,16 @@ import (
 	"agentd/internal/app"
 	"agentd/internal/assignments"
 	"agentd/internal/gateway"
-	"agentd/internal/integrations/gmail"
-	"agentd/internal/integrations/gmail/gmailtest"
-	"agentd/internal/model"
-	"agentd/internal/model/scripted"
+	"agentd/internal/llm"
+	"agentd/internal/llm/scripted"
 	"agentd/internal/notify"
 	"agentd/internal/policy"
 	"agentd/internal/scheduler"
 	"agentd/internal/tasks"
 	"agentd/internal/testutil"
 	"agentd/internal/tools"
+	"agentd/internal/tools/gmail"
+	"agentd/internal/tools/gmail/gmailtest"
 )
 
 const (
@@ -53,7 +53,7 @@ type world struct {
 func (w *world) boot() {
 	db := testutil.Open(w.t, w.path)
 	account := &gmail.Account{Client: w.client, Email: "me@example.com", Now: w.clock.Now, ReconcileTries: 1}
-	agent := scripted.Provider(func(req model.Request) model.Message {
+	agent := scripted.Provider(func(req llm.Request) llm.Message {
 		w.calls++
 		return w.decide(req)
 	})
@@ -64,16 +64,16 @@ func (w *world) boot() {
 
 var threadID = regexp.MustCompile(`"thread_id":"([^"]+)"`)
 
-func call(id, name string, args any) model.Message {
+func call(id, name string, args any) llm.Message {
 	b, _ := json.Marshal(args)
-	return model.Message{ToolCalls: []model.ToolCall{{ID: id, Name: name, Arguments: b}}}
+	return llm.Message{ToolCalls: []llm.ToolCall{{ID: id, Name: name, Arguments: b}}}
 }
 
-func (w *world) decide(req model.Request) model.Message {
+func (w *world) decide(req llm.Request) llm.Message {
 	objective := req.Messages[1].Content
 	var results []string
 	for _, m := range req.Messages {
-		if m.Role == model.RoleTool {
+		if m.Role == llm.RoleTool {
 			results = append(results, m.Content)
 		}
 	}
@@ -109,7 +109,7 @@ func (w *world) decide(req model.Request) model.Message {
 				"body": "The airline has not answered the refund request.", "dedup_key": "no-reply"})
 		}
 	}
-	return model.Message{Content: "done"}
+	return llm.Message{Content: "done"}
 }
 
 func (w *world) hours(n int) {
@@ -123,11 +123,11 @@ func (w *world) hours(n int) {
 		if _, err := w.watcher.Tick(ctx); err != nil {
 			w.t.Fatal(err)
 		}
-		if err := w.app.Runtime.Housekeeping(ctx); err != nil {
+		if err := w.app.Runner.Housekeeping(ctx); err != nil {
 			w.t.Fatal(err)
 		}
 		for range 40 {
-			worked, err := w.app.Runtime.RunOnce(ctx, "worker")
+			worked, err := w.app.Runner.RunOnce(ctx, "worker")
 			if err != nil {
 				w.t.Logf("attempt: %v", err)
 			}
@@ -135,7 +135,7 @@ func (w *world) hours(n int) {
 				break
 			}
 		}
-		if err := w.app.Runtime.Housekeeping(ctx); err != nil {
+		if err := w.app.Runner.Housekeeping(ctx); err != nil {
 			w.t.Fatal(err)
 		}
 	}
@@ -204,7 +204,7 @@ func TestAirlineRefundRunsUnattendedForAWeek(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = w.app.Runtime.RunOnce(ctx, "doomed") // never returns: AfterExecute ends the goroutine to simulate a crash
+		_, _ = w.app.Runner.RunOnce(ctx, "doomed") // never returns: AfterExecute ends the goroutine to simulate a crash
 	}()
 	<-done
 	w.app.DB.Close()

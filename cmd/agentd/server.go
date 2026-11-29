@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"agentd/internal/system"
+	"agentd/internal/state/system"
 )
 
 // Starting, stopping and reading the log of the background server, for the chat and for

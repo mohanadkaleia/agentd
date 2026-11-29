@@ -18,7 +18,7 @@ import (
 	"time"
 	"unicode"
 
-	"agentd/internal/system"
+	"agentd/internal/state/system"
 )
 
 var loginCodePattern = regexp.MustCompile(`^[0-9a-f]{64}$`)

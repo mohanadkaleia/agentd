@@ -8,8 +8,8 @@ import (
 	"math"
 	"time"
 
-	"agentd/internal/audit"
 	"agentd/internal/ids"
+	"agentd/internal/logs"
 )
 
 const (
@@ -202,7 +202,7 @@ func (s *Store) CreateTx(ctx context.Context, tx *sql.Tx, t NewTask) (string, er
 			return "", err
 		}
 	}
-	if err := audit.Record(ctx, tx, now, t.AssignmentID, "scheduler", "task.created", id,
+	if err := logs.Record(ctx, tx, now, t.AssignmentID, "scheduler", "task.created", id,
 		map[string]string{"title": t.Title, "origin": t.OriginKey}); err != nil {
 		return "", err
 	}
@@ -340,7 +340,7 @@ func (s *Store) claim(ctx context.Context, owner string, ttl time.Duration, minP
 		if err := wakeParent(ctx, tx, now, b[0]); err != nil {
 			return nil, err
 		}
-		if err := audit.Record(ctx, tx, now, b[1], "scheduler", "task.blocked", b[0], map[string]string{"reason": "lease expired too many times"}); err != nil {
+		if err := logs.Record(ctx, tx, now, b[1], "scheduler", "task.blocked", b[0], map[string]string{"reason": "lease expired too many times"}); err != nil {
 			return nil, err
 		}
 		if err := s.released(ctx, tx, Released{TaskID: b[0], AssignmentID: b[1], Status: Blocked,
@@ -374,7 +374,7 @@ func (s *Store) claim(ctx context.Context, owner string, ttl time.Duration, minP
 	if err != nil {
 		return nil, err
 	}
-	if err := audit.Record(ctx, tx, now, assignment, owner, "task.leased", lease.TaskID, nil); err != nil {
+	if err := logs.Record(ctx, tx, now, assignment, owner, "task.leased", lease.TaskID, nil); err != nil {
 		return nil, err
 	}
 	return &lease, tx.Commit()
@@ -468,7 +468,7 @@ func (s *Store) Release(ctx context.Context, l Lease, r Release) error {
 			return err
 		}
 	}
-	if err := audit.Record(ctx, tx, now, assignment, l.Owner, "task."+status, l.TaskID, r.Result); err != nil {
+	if err := logs.Record(ctx, tx, now, assignment, l.Owner, "task."+status, l.TaskID, r.Result); err != nil {
 		return err
 	}
 	var body json.RawMessage
@@ -518,7 +518,7 @@ func (s *Store) Cancel(ctx context.Context, id, actor string) error {
 	if err := wakeParent(ctx, tx, now, id); err != nil {
 		return err
 	}
-	if err := audit.Record(ctx, tx, now, assignment, actor, "task.cancelled", id, nil); err != nil {
+	if err := logs.Record(ctx, tx, now, assignment, actor, "task.cancelled", id, nil); err != nil {
 		return err
 	}
 	if err := s.released(ctx, tx, Released{TaskID: id, AssignmentID: assignment, Status: Cancelled}); err != nil {

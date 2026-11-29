@@ -18,7 +18,7 @@ import (
 	"golang.org/x/term"
 
 	"agentd/internal/chat"
-	"agentd/internal/system"
+	"agentd/internal/state/system"
 )
 
 // lineReader is the part of term.Terminal the session uses, so tests can drive it.

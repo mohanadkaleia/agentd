@@ -12,11 +12,11 @@ import (
 	"time"
 
 	"agentd/internal/assignments"
-	"agentd/internal/audit"
 	"agentd/internal/ids"
-	"agentd/internal/model"
+	"agentd/internal/llm"
+	"agentd/internal/logs"
 	"agentd/internal/policy"
-	"agentd/internal/system"
+	"agentd/internal/state/system"
 	"agentd/internal/tasks"
 	"agentd/internal/tools"
 )
@@ -55,7 +55,7 @@ type Call struct {
 	TaskID       string
 	AssignmentID string
 	Seq          int
-	Call         model.ToolCall
+	Call         llm.ToolCall
 	Lease        tasks.Lease
 }
 
@@ -165,7 +165,7 @@ func (g *Gateway) prepare(ctx context.Context, c Call, key string) (Action, erro
 		a.Resource, p.PolicyVersion, a.Status, a.IdempotencyKey, nullable(a.Result), a.DefinitionHash, now.UnixMilli(), now.UnixMilli()); err != nil {
 		return a, err
 	}
-	if err := audit.Record(ctx, tx, now, a.AssignmentID, "agent", "action."+a.Status, a.ID,
+	if err := logs.Record(ctx, tx, now, a.AssignmentID, "agent", "action."+a.Status, a.ID,
 		map[string]any{"tool": a.ToolName, "resource": a.Resource, "arguments_hash": a.ArgumentsHash}); err != nil {
 		return a, err
 	}
@@ -217,7 +217,7 @@ func (g *Gateway) authorizeAndDispatch(ctx context.Context, a *Action, tool tool
 		policy.Decision
 		Scope []string `json:"scope,omitempty"`
 	}{d, a.scope}
-	if err := audit.Record(ctx, g.DB, g.Now(), a.AssignmentID, "policy", "policy.evaluated", a.ID, evaluated); err != nil {
+	if err := logs.Record(ctx, g.DB, g.Now(), a.AssignmentID, "policy", "policy.evaluated", a.ID, evaluated); err != nil {
 		return Outcome{}, err
 	}
 	switch d.Mode {
@@ -296,7 +296,7 @@ func (g *Gateway) unavailable(ctx context.Context, a *Action, reason string) (Ou
 		return out, nil
 	}
 	out.Since = g.Now().Truncate(time.Millisecond)
-	return out, audit.Record(ctx, g.DB, out.Since, a.AssignmentID, "gateway", "action.tool_unavailable", a.ID,
+	return out, logs.Record(ctx, g.DB, out.Since, a.AssignmentID, "gateway", "action.tool_unavailable", a.ID,
 		map[string]string{"tool": a.ToolName})
 }
 
@@ -339,7 +339,7 @@ func (g *Gateway) beginDispatch(ctx context.Context, a *Action, limit policy.Rat
 	if n, _ := res.RowsAffected(); n == 0 {
 		return "", ErrConflict
 	}
-	if err := audit.Record(ctx, tx, now, a.AssignmentID, "gateway", "action.dispatching", a.ID, nil); err != nil {
+	if err := logs.Record(ctx, tx, now, a.AssignmentID, "gateway", "action.dispatching", a.ID, nil); err != nil {
 		return "", err
 	}
 	if err := tx.Commit(); err != nil {
@@ -362,7 +362,7 @@ func (g *Gateway) recover(ctx context.Context, a *Action, tool tools.Tool) error
 		_, ferr := g.finish(ctx, a, Dispatching, NeedsReconciliation, errorJSON("outcome unknown after an interruption; the provider has no record of it yet"), "")
 		return ferr
 	}
-	return audit.Record(ctx, g.DB, g.Now(), a.AssignmentID, "gateway", "action.reconciled_not_found", a.ID, nil)
+	return logs.Record(ctx, g.DB, g.Now(), a.AssignmentID, "gateway", "action.reconciled_not_found", a.ID, nil)
 }
 
 func (g *Gateway) finish(ctx context.Context, a *Action, from, to string, result json.RawMessage, externalID string) (Outcome, error) {
@@ -380,7 +380,7 @@ func (g *Gateway) finish(ctx context.Context, a *Action, from, to string, result
 	if n, _ := res.RowsAffected(); n == 0 {
 		return Outcome{}, ErrConflict
 	}
-	if err := audit.Record(ctx, tx, now, a.AssignmentID, "gateway", "action."+to, a.ID, map[string]string{"external_id": externalID}); err != nil {
+	if err := logs.Record(ctx, tx, now, a.AssignmentID, "gateway", "action."+to, a.ID, map[string]string{"external_id": externalID}); err != nil {
 		return Outcome{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -408,7 +408,7 @@ func (g *Gateway) setStatus(ctx context.Context, a *Action, from, to string) err
 	if n, _ := res.RowsAffected(); n == 0 && from != to {
 		return ErrConflict
 	}
-	if err := audit.Record(ctx, tx, now, a.AssignmentID, "gateway", "action."+to, a.ID, nil); err != nil {
+	if err := logs.Record(ctx, tx, now, a.AssignmentID, "gateway", "action."+to, a.ID, nil); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

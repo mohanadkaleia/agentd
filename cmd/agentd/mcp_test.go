@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"agentd/internal/integrations/mcp"
 	"agentd/internal/testutil"
+	"agentd/internal/tools/mcp"
 )
 
 func TestMCPReviewShowsHiddenTextAndAccepts(t *testing.T) {

@@ -17,7 +17,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"agentd/internal/integrations/mcp"
+	"agentd/internal/tools/mcp"
 )
 
 func mcpCommand(ctx context.Context, db *sql.DB, dataDir string, args []string) error { //nolint:gocyclo // subcommand dispatch: one short case per mcp subcommand

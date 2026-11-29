@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"agentd/internal/assignments"
-	"agentd/internal/audit"
-	"agentd/internal/system"
+	"agentd/internal/logs"
+	"agentd/internal/state/system"
 )
 
 var ErrPermanent = errors.New("delivery failed permanently")
@@ -26,11 +26,8 @@ type Channel interface {
 }
 
 type Deliverer struct {
-	DB      *sql.DB
-	Channel Channel
-	// Covered reports that another path (a paired chat channel) already brings every
-	// notification to the owner's phone; then a push would only repeat it.
-	Covered     func(context.Context) (bool, error)
+	DB          *sql.DB
+	Channel     Channel
 	Now         func() time.Time
 	MaxAttempts int
 	Claim       time.Duration
@@ -50,18 +47,6 @@ func (d *Deliverer) DeliverDue(ctx context.Context) error {
 		m, attempts, ok, err := d.claim(ctx)
 		if err != nil || !ok {
 			return err
-		}
-		if d.Covered != nil {
-			covered, err := d.Covered(ctx)
-			if err != nil {
-				return err
-			}
-			if covered {
-				if err := d.settle(ctx, m, attempts, "sent through a paired chat channel", nil); err != nil {
-					return err
-				}
-				continue
-			}
 		}
 		ref, err := d.Channel.Send(ctx, m)
 		if ctx.Err() != nil {
@@ -98,7 +83,7 @@ func (d *Deliverer) suppressEnded(ctx context.Context) error {
 	}
 	rows.Close()
 	for _, e := range ended {
-		if err := audit.Record(ctx, tx, now, e[1], "delivery", "notification.suppressed", e[0], nil); err != nil {
+		if err := logs.Record(ctx, tx, now, e[1], "delivery", "notification.suppressed", e[0], nil); err != nil {
 			return err
 		}
 	}
@@ -135,13 +120,13 @@ func (d *Deliverer) settle(ctx context.Context, m Message, attempts int, ref str
 		err = tx.QueryRowContext(ctx, `UPDATE notifications SET status = 'delivered', delivered_at = ?, channel_ref = NULLIF(?, ''), last_error = NULL
 			WHERE id = ? AND status = 'pending' RETURNING assignment_id`, now.UnixMilli(), ref, m.ID).Scan(&assignmentID)
 		if err == nil {
-			err = audit.Record(ctx, tx, now, assignmentID, "delivery", "notification.delivered", m.ID, nil)
+			err = logs.Record(ctx, tx, now, assignmentID, "delivery", "notification.delivered", m.ID, nil)
 		}
 	case errors.Is(sendErr, ErrPermanent) || attempts >= d.MaxAttempts:
 		err = tx.QueryRowContext(ctx, `UPDATE notifications SET failed_at = ?, last_error = ?
 			WHERE id = ? AND status = 'pending' RETURNING assignment_id`, now.UnixMilli(), sendErr.Error(), m.ID).Scan(&assignmentID)
 		if err == nil {
-			err = audit.Record(ctx, tx, now, assignmentID, "delivery", "notification.delivery_failed", m.ID,
+			err = logs.Record(ctx, tx, now, assignmentID, "delivery", "notification.delivery_failed", m.ID,
 				map[string]any{"attempts": attempts, "error": sendErr.Error()})
 		}
 	default:

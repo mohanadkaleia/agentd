@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"agentd/internal/overview"
+	"agentd/internal/state/overview"
 )
 
 func TestJobTimesReadInEverydayWords(t *testing.T) {

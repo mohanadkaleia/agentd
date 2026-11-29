@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"time"
 
-	"agentd/internal/audit"
 	"agentd/internal/ids"
+	"agentd/internal/logs"
 	"agentd/internal/tasks"
 )
 
@@ -80,7 +80,7 @@ func (s *Scheduler) AddRoute(ctx context.Context, r Route) (string, error) {
 	return s.AddRouteTx(ctx, s.DB, r)
 }
 
-func (s *Scheduler) AddRouteTx(ctx context.Context, ex audit.Execer, r Route) (string, error) {
+func (s *Scheduler) AddRouteTx(ctx context.Context, ex logs.Execer, r Route) (string, error) {
 	match, err := json.Marshal(r.Match)
 	if err != nil {
 		return "", err
@@ -105,7 +105,7 @@ func (s *Scheduler) AddSchedule(ctx context.Context, sc Schedule) (string, error
 	return s.AddScheduleTx(ctx, s.DB, sc)
 }
 
-func (s *Scheduler) AddScheduleTx(ctx context.Context, ex audit.Execer, sc Schedule) (string, error) {
+func (s *Scheduler) AddScheduleTx(ctx context.Context, ex logs.Execer, sc Schedule) (string, error) {
 	if sc.Every <= 0 {
 		return "", fmt.Errorf("schedule interval must be positive")
 	}
@@ -243,7 +243,7 @@ func (s *Scheduler) routeOne(ctx context.Context, e pendingEvent) (int, error) {
 				if err := s.link(ctx, tx, openID, e.id, false); err != nil {
 					return 0, err
 				}
-				if err := audit.Record(ctx, tx, s.Now(), r.assignmentID, "router", "event.coalesced", e.id,
+				if err := logs.Record(ctx, tx, s.Now(), r.assignmentID, "router", "event.coalesced", e.id,
 					map[string]string{"route_id": r.id, "task_id": openID}); err != nil {
 					return 0, err
 				}
@@ -268,7 +268,7 @@ func (s *Scheduler) routeOne(ctx context.Context, e pendingEvent) (int, error) {
 		if err := s.link(ctx, tx, taskID, e.id, true); err != nil {
 			return 0, err
 		}
-		if err := audit.Record(ctx, tx, s.Now(), r.assignmentID, "router", "event.routed", e.id,
+		if err := logs.Record(ctx, tx, s.Now(), r.assignmentID, "router", "event.routed", e.id,
 			map[string]string{"route_id": r.id, "task_id": taskID}); err != nil {
 			return 0, err
 		}
@@ -279,7 +279,7 @@ func (s *Scheduler) routeOne(ctx context.Context, e pendingEvent) (int, error) {
 		return 0, err
 	}
 	if created == 0 {
-		if err := audit.Record(ctx, tx, s.Now(), "", "router", "event.ignored", e.id, nil); err != nil {
+		if err := logs.Record(ctx, tx, s.Now(), "", "router", "event.ignored", e.id, nil); err != nil {
 			return 0, err
 		}
 	}

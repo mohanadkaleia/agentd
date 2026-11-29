@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"agentd/internal/assignments"
-	"agentd/internal/integrations/ntfy"
 	"agentd/internal/notify"
+	"agentd/internal/notify/ntfy"
 )
 
 const ntfyKeychainAccount = "ntfy"

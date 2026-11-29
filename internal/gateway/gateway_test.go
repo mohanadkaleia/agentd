@@ -8,9 +8,9 @@ import (
 
 	"agentd/internal/app"
 	"agentd/internal/gateway"
-	"agentd/internal/model"
-	"agentd/internal/model/scripted"
-	"agentd/internal/system"
+	"agentd/internal/llm"
+	"agentd/internal/llm/scripted"
+	"agentd/internal/state/system"
 	"agentd/internal/testutil"
 	"agentd/internal/testutil/airline"
 	"agentd/internal/tools"
@@ -32,7 +32,7 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	idle := scripted.Provider(func(model.Request) model.Message { return model.Message{Content: "done"} })
+	idle := scripted.Provider(func(llm.Request) llm.Message { return llm.Message{Content: "done"} })
 	a := app.New(db, idle, "scripted", tools.NewRegistry(mailbox), clock.Now)
 	assignmentID, taskID, err := airline.Seed(context.Background(), a)
 	if err != nil {
@@ -54,7 +54,7 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) call(to string) gateway.Call {
 	args, _ := json.Marshal(map[string]string{"to": to, "subject": "Refund", "body": "Please refund."})
 	return gateway.Call{RunID: "run_1", TaskID: f.taskID, AssignmentID: f.assignmentID, Seq: 1,
-		Call: model.ToolCall{ID: "call_" + to, Name: "send_email", Arguments: args}}
+		Call: llm.ToolCall{ID: "call_" + to, Name: "send_email", Arguments: args}}
 }
 
 func (f *fixture) handle(g *gateway.Gateway, c gateway.Call) gateway.Outcome {

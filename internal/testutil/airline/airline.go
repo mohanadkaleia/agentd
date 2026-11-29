@@ -10,7 +10,7 @@ import (
 
 	"agentd/internal/app"
 	"agentd/internal/assignments"
-	"agentd/internal/model"
+	"agentd/internal/llm"
 	"agentd/internal/policy"
 	"agentd/internal/scheduler"
 	"agentd/internal/tasks"
@@ -64,19 +64,19 @@ func Seed(ctx context.Context, a *app.App) (assignmentID, taskID string, err err
 	return assignmentID, taskID, err
 }
 
-func Script(req model.Request) model.Message {
+func Script(req llm.Request) llm.Message {
 	if objective := firstUserMessage(req.Messages); !strings.HasPrefix(objective, "Research the airline refund policy") {
-		return model.Message{Content: "Acknowledged: " + firstLine(objective)}
+		return llm.Message{Content: "Acknowledged: " + firstLine(objective)}
 	}
 	done := 0
 	for _, m := range req.Messages {
-		if m.Role == model.RoleTool {
+		if m.Role == llm.RoleTool {
 			done++
 		}
 	}
-	call := func(name string, args map[string]string) model.Message {
+	call := func(name string, args map[string]string) llm.Message {
 		body, _ := json.Marshal(args)
-		return model.Message{ToolCalls: []model.ToolCall{{ID: fmt.Sprintf("call_%d", done+1), Name: name, Arguments: body}}}
+		return llm.Message{ToolCalls: []llm.ToolCall{{ID: fmt.Sprintf("call_%d", done+1), Name: name, Arguments: body}}}
 	}
 	switch done {
 	case 0:
@@ -92,16 +92,16 @@ func Script(req model.Request) model.Message {
 			"body": "I am filing a formal claim for the cancelled flight XY123.",
 		})
 	case 3:
-		return model.Message{ToolCalls: []model.ToolCall{{ID: "call_4", Name: "schedule_followup",
+		return llm.Message{ToolCalls: []llm.ToolCall{{ID: "call_4", Name: "schedule_followup",
 			Arguments: json.RawMessage(`{"after_hours":72,"reason":"No reply yet from the airline refunds desk"}`)}}}
 	default:
-		return model.Message{Content: "Refund requested and formal claim handled."}
+		return llm.Message{Content: "Refund requested and formal claim handled."}
 	}
 }
 
-func firstUserMessage(msgs []model.Message) string {
+func firstUserMessage(msgs []llm.Message) string {
 	for _, m := range msgs {
-		if m.Role == model.RoleUser {
+		if m.Role == llm.RoleUser {
 			return m.Content
 		}
 	}

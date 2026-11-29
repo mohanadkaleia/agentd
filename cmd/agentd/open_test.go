@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"agentd/internal/system"
+	"agentd/internal/state/system"
 )
 
 const (

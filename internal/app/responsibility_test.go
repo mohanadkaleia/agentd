@@ -10,12 +10,12 @@ import (
 
 	"agentd/internal/app"
 	"agentd/internal/assignments"
-	"agentd/internal/model"
-	"agentd/internal/model/scripted"
-	"agentd/internal/overview"
+	"agentd/internal/llm"
+	"agentd/internal/llm/scripted"
 	"agentd/internal/policy"
+	"agentd/internal/runner/skills"
 	"agentd/internal/scheduler"
-	"agentd/internal/skills"
+	"agentd/internal/state/overview"
 	"agentd/internal/tasks"
 	"agentd/internal/testutil"
 	"agentd/internal/tools"
@@ -38,14 +38,14 @@ func (w *world) boot() {
 	w.app.Skills.Add(skills.Skill{Name: "triage", Instructions: "TRIAGE: decide whether the change matters before notifying.", Tools: []string{"notify"}})
 }
 
-func (w *world) script(req model.Request) model.Message {
+func (w *world) script(req llm.Request) llm.Message {
 	w.mu.Lock()
 	w.calls++
 	w.prompt = append(w.prompt, req.Messages[0].Content)
 	w.mu.Unlock()
 	var objective string
 	for _, m := range req.Messages {
-		if m.Role == model.RoleUser && strings.Contains(m.Content, "Triggering event") {
+		if m.Role == llm.RoleUser && strings.Contains(m.Content, "Triggering event") {
 			objective = m.Content
 		}
 	}
@@ -54,7 +54,7 @@ func (w *world) script(req model.Request) model.Message {
 	}
 	done := 0
 	for _, m := range req.Messages {
-		if m.Role == model.RoleTool {
+		if m.Role == llm.RoleTool {
 			done++
 		}
 	}
@@ -62,22 +62,22 @@ func (w *world) script(req model.Request) model.Message {
 		notify, _ := json.Marshal(map[string]string{"severity": "attention", "title": "Item A changed",
 			"body": "Worth a look.", "dedup_key": "item-a:2026-11-20"})
 		state, _ := json.Marshal(map[string]any{"state": map[string]string{"item-a": "changed"}})
-		return model.Message{ToolCalls: []model.ToolCall{
+		return llm.Message{ToolCalls: []llm.ToolCall{
 			{ID: "s", Name: "update_state", Arguments: state},
 			{ID: "n", Name: "notify", Arguments: notify},
 		}}
 	}
-	return model.Message{Content: "handled"}
+	return llm.Message{Content: "handled"}
 }
 
 func (w *world) drain() {
 	w.t.Helper()
 	ctx := context.Background()
 	for range 50 {
-		if err := w.app.Runtime.Housekeeping(ctx); err != nil {
+		if err := w.app.Runner.Housekeeping(ctx); err != nil {
 			w.t.Fatal(err)
 		}
-		worked, err := w.app.Runtime.RunOnce(ctx, "w")
+		worked, err := w.app.Runner.RunOnce(ctx, "w")
 		if err != nil {
 			w.t.Logf("attempt: %v", err)
 		}
@@ -181,7 +181,7 @@ func TestResponsibilityEndToEnd(t *testing.T) {
 
 	w.app.DB.Close()
 	w.boot()
-	o, err := overview.Get(ctx, w.app.Runtime, id)
+	o, err := overview.Get(ctx, w.app.Runner, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestResponsibilityEndToEnd(t *testing.T) {
 	if got := w.count(`SELECT COUNT(*) FROM tasks WHERE assignment_id = ? AND status != 'completed'`, id); got != 0 {
 		t.Fatalf("revoked responsibility still created %d tasks", got)
 	}
-	o, _ = overview.Get(ctx, w.app.Runtime, id)
+	o, _ = overview.Get(ctx, w.app.Runner, id)
 	if o.Next.What != "nothing; responsibility is revoked" {
 		t.Fatalf("next after revoke = %q", o.Next.What)
 	}

@@ -23,7 +23,7 @@ import (
 
 	"agentd/internal/app"
 	"agentd/internal/chat"
-	"agentd/internal/system"
+	"agentd/internal/state/system"
 	"agentd/internal/tools"
 )
 

@@ -11,14 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"agentd/internal/assignments"
-	"agentd/internal/audit"
 	"agentd/internal/ids"
+	"agentd/internal/logs"
 	"agentd/internal/policy"
-	"agentd/internal/runtime"
+	"agentd/internal/runner"
 	"agentd/internal/tasks"
 )
 
@@ -48,7 +47,7 @@ type Service struct {
 	DB          *sql.DB
 	Tasks       *tasks.Store
 	Assignments *assignments.Store
-	Runtime     *runtime.Runtime
+	Runner      *runner.Runner
 	Now         func() time.Time
 	// PromptDir holds the owner's identity.md, which replaces the default identity; empty uses the default.
 	PromptDir string
@@ -59,10 +58,6 @@ type Service struct {
 
 	hub    hub
 	deltas deltas
-	// running holds the channel adapters running in this process; ignored rate-limits audit
-	// entries for updates a channel refuses.
-	running sync.Map
-	ignored sync.Map
 
 	Window         int
 	WindowBytes    int
@@ -231,7 +226,7 @@ func (s *Service) Post(ctx context.Context, p Post) (Message, error) {
 			return Message{}, err
 		}
 	}
-	if err := audit.Record(ctx, tx, now, chatAsg, "owner", "chat.message_received", m.ID,
+	if err := logs.Record(ctx, tx, now, chatAsg, "owner", "chat.message_received", m.ID,
 		map[string]any{"conversation": m.ConversationID, "channel": m.Channel, "bytes": len(text)}); err != nil {
 		return Message{}, err
 	}
@@ -272,7 +267,7 @@ func (s *Service) direct(ctx context.Context, p Post, text string, run func(cont
 	if m.Seq == 0 {
 		return Message{}, ErrNotFound
 	}
-	if err := audit.Record(ctx, tx, now, "", "owner", "chat.command_received", m.ID,
+	if err := logs.Record(ctx, tx, now, "", "owner", "chat.command_received", m.ID,
 		map[string]any{"conversation": m.ConversationID, "channel": m.Channel}); err != nil {
 		return Message{}, err
 	}

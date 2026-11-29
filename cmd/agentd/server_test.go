@@ -12,7 +12,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"agentd/internal/system"
+	"agentd/internal/state/system"
 )
 
 func TestStopServerStopsTheRecordedProcess(t *testing.T) {

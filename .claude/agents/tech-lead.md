@@ -41,7 +41,7 @@ Owner approval is needed when the plan:
 - changes or weakens an invariant in `ARCHITECTURE.md`,
 - changes how approvals, policy, the gateway, authentication, secrets or the emergency stop work
   (`internal/gateway`, `internal/policy`, `internal/api` auth/session, `cmd/agentd/keychain.go`,
-  `internal/system`),
+  `internal/state/system`),
 - changes the project's own guard rails (`CLAUDE.md`, `.claude/`, `.golangci.yml`, `.github/`),
 - or the task is ambiguous enough that you had to guess what the owner wants.
 

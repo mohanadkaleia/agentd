@@ -20,8 +20,8 @@ import (
 
 	"golang.org/x/term"
 
-	"agentd/internal/integrations/mcp"
-	"agentd/internal/system"
+	"agentd/internal/state/system"
+	"agentd/internal/tools/mcp"
 )
 
 // defaultMCPConfig is the config file `agentd mcp add` writes and `agentd serve` loads

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"agentd/internal/model"
+	"agentd/internal/llm"
 	"agentd/internal/tools"
 )
 
@@ -13,8 +13,8 @@ type StateTool struct {
 	Assignments *Store
 }
 
-func (*StateTool) Definition() model.ToolDefinition {
-	return model.ToolDefinition{
+func (*StateTool) Definition() llm.ToolDefinition {
+	return llm.ToolDefinition{
 		Name: "update_state",
 		Description: "Replace this assignment's working state: a small JSON object of facts you want to remember between tasks " +
 			"(baselines, open issues, what was last checked). It is shown to you at the start of every task.",

@@ -13,10 +13,10 @@ import (
 
 	"agentd/internal/ask"
 	"agentd/internal/assignments"
-	"agentd/internal/audit"
-	"agentd/internal/model"
-	"agentd/internal/overview"
-	"agentd/internal/runtime"
+	"agentd/internal/llm"
+	"agentd/internal/logs"
+	"agentd/internal/runner"
+	"agentd/internal/state/overview"
 	"agentd/internal/tasks"
 	"agentd/internal/tools"
 )
@@ -33,9 +33,9 @@ const (
 // Reads are the chat's read-only view over agentd's records. They see every
 // assignment, so they run only for the chat (tools.Restricted).
 type Reads struct {
-	DB      *sql.DB
-	Runtime *runtime.Runtime
-	Now     func() time.Time
+	DB     *sql.DB
+	Runner *runner.Runner
+	Now    func() time.Time
 }
 
 // ReadTools lists the read tool names, which the chat's default policy allows.
@@ -64,7 +64,7 @@ func (r *Reads) Tools() []tools.Tool {
 
 type readTool struct {
 	reads *Reads
-	def   model.ToolDefinition
+	def   llm.ToolDefinition
 	run   func(ctx context.Context, view view, args json.RawMessage) (any, error)
 }
 
@@ -76,10 +76,10 @@ type view struct {
 
 func (r *Reads) tool(name, description, schema string, run func(context.Context, view, json.RawMessage) (any, error)) tools.Tool {
 	return &readTool{reads: r, run: run,
-		def: model.ToolDefinition{Name: name, Description: description, InputSchema: json.RawMessage(schema)}}
+		def: llm.ToolDefinition{Name: name, Description: description, InputSchema: json.RawMessage(schema)}}
 }
 
-func (t *readTool) Definition() model.ToolDefinition         { return t.def }
+func (t *readTool) Definition() llm.ToolDefinition           { return t.def }
 func (t *readTool) Effect() tools.Effect                     { return tools.EffectRead }
 func (t *readTool) Resource(json.RawMessage) (string, error) { return "", nil }
 func (t *readTool) NoResource() bool                         { return true }
@@ -103,7 +103,7 @@ func (t *readTool) Execute(ctx context.Context, call tools.Invocation) (tools.Re
 	if err := r.DB.QueryRowContext(ctx, `SELECT model_id FROM runs WHERE id = ?`, call.RunID).Scan(&modelID); err != nil {
 		return tools.Result{}, err
 	}
-	v := view{local: r.Runtime.IsLocal(modelID), now: r.Now()}
+	v := view{local: r.Runner.IsLocal(modelID), now: r.Now()}
 	out, err := t.run(ctx, v, call.Arguments)
 	if err != nil {
 		return tools.Result{}, err
@@ -163,7 +163,7 @@ func (r *Reads) listAssignments(ctx context.Context, v view, raw json.RawMessage
 	}
 	var items []any
 	for _, id := range ids {
-		o, err := overview.Get(ctx, r.Runtime, id)
+		o, err := overview.Get(ctx, r.Runner, id)
 		if err != nil {
 			return nil, err
 		}
@@ -195,18 +195,18 @@ func (r *Reads) getAssignment(ctx context.Context, v view, raw json.RawMessage) 
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
 	}
-	a, err := r.Runtime.Assignments.Get(ctx, args.ID)
+	a, err := r.Runner.Assignments.Get(ctx, args.ID)
 	if err := r.chatOrMissing(a, err); err != nil {
 		return nil, err
 	}
 	if withheld(a, v) {
 		return map[string]string{"id": a.ID, "name": a.Name, "kind": string(a.Kind), "status": a.Status, "withheld": withheldNote}, nil
 	}
-	o, err := overview.Get(ctx, r.Runtime, a.ID)
+	o, err := overview.Get(ctx, r.Runner, a.ID)
 	if err != nil {
 		return nil, err
 	}
-	unknown, err := r.Runtime.Gateway.UnresolvedActions(ctx, a.ID)
+	unknown, err := r.Runner.Gateway.UnresolvedActions(ctx, a.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -295,14 +295,14 @@ func (r *Reads) getTask(ctx context.Context, v view, raw json.RawMessage) (any, 
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
 	}
-	t, err := r.Runtime.Tasks.Get(ctx, args.ID)
+	t, err := r.Runner.Tasks.Get(ctx, args.ID)
 	if errors.Is(err, tasks.ErrNotFound) {
 		return nil, fmt.Errorf("%w: no task with that id", errNotFound)
 	}
 	if err != nil {
 		return nil, err
 	}
-	a, err := r.Runtime.Assignments.Get(ctx, t.AssignmentID)
+	a, err := r.Runner.Assignments.Get(ctx, t.AssignmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +315,7 @@ func (r *Reads) getTask(ctx context.Context, v view, raw json.RawMessage) (any, 
 	if args.ActionID != "" {
 		return r.action(ctx, t.ID, args.ActionID)
 	}
-	msgs, err := r.Runtime.Transcript(ctx, t.ID)
+	msgs, err := r.Runner.Transcript(ctx, t.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +341,7 @@ func (r *Reads) getTask(ctx context.Context, v view, raw json.RawMessage) (any, 
 	steps := 0
 	last := ""
 	for _, m := range msgs {
-		if m.Role == model.RoleAssistant {
+		if m.Role == llm.RoleAssistant {
 			steps++
 			if m.Content != "" {
 				last = m.Content
@@ -398,12 +398,12 @@ func (r *Reads) waitingOnOwner(ctx context.Context, v view, raw json.RawMessage)
 		if a, ok := names[id]; ok {
 			return a, nil
 		}
-		a, err := r.Runtime.Assignments.Get(ctx, id)
+		a, err := r.Runner.Assignments.Get(ctx, id)
 		names[id] = a
 		return a, err
 	}
 	var items []any
-	approvals, err := r.Runtime.Gateway.PendingApprovals(ctx)
+	approvals, err := r.Runner.Gateway.PendingApprovals(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -437,7 +437,7 @@ func (r *Reads) waitingOnOwner(ctx context.Context, v view, raw json.RawMessage)
 		}
 		items = append(items, item)
 	}
-	unknown, err := r.Runtime.Gateway.UnresolvedActions(ctx, "")
+	unknown, err := r.Runner.Gateway.UnresolvedActions(ctx, "")
 	if err != nil {
 		return nil, err
 	}
@@ -490,7 +490,7 @@ func (r *Reads) recentActivity(ctx context.Context, v view, raw json.RawMessage)
 	if err := decodeArgs(raw, &args); err != nil {
 		return nil, err
 	}
-	f := audit.Filter{AfterID: args.AfterID, AssignmentID: args.AssignmentID, Limit: 51}
+	f := logs.Filter{AfterID: args.AfterID, AssignmentID: args.AssignmentID, Limit: 51}
 	if args.Since != "" {
 		since, err := time.Parse(time.RFC3339, args.Since)
 		if err != nil {
@@ -500,7 +500,7 @@ func (r *Reads) recentActivity(ctx context.Context, v view, raw json.RawMessage)
 	} else if args.AfterID == 0 {
 		f.Since = v.now.Add(-24 * time.Hour)
 	}
-	entries, err := audit.List(ctx, r.DB, f)
+	entries, err := logs.List(ctx, r.DB, f)
 	if err != nil {
 		return nil, err
 	}
@@ -544,11 +544,11 @@ func (r *Reads) usage(ctx context.Context, v view, _ json.RawMessage) (any, erro
 	}
 	out := []row{}
 	for _, id := range ids {
-		a, err := r.Runtime.Assignments.Get(ctx, id)
+		a, err := r.Runner.Assignments.Get(ctx, id)
 		if err != nil {
 			return nil, err
 		}
-		b, err := r.Runtime.Budget(ctx, a)
+		b, err := r.Runner.Budget(ctx, a)
 		if err != nil {
 			return nil, err
 		}
@@ -573,7 +573,7 @@ func (r *Reads) listTools(ctx context.Context, v view, _ json.RawMessage) (any, 
 		Description string `json:"description,omitempty"`
 	}
 	var list []row
-	for name, t := range r.Runtime.Tools {
+	for name, t := range r.Runner.Tools {
 		if _, ok := t.(tools.Restricted); ok {
 			continue
 		}
@@ -585,7 +585,7 @@ func (r *Reads) listTools(ctx context.Context, v view, _ json.RawMessage) (any, 
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
 	skills := []string{}
-	for name := range r.Runtime.Skills {
+	for name := range r.Runner.Skills {
 		skills = append(skills, name)
 	}
 	sort.Strings(skills)

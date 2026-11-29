@@ -10,11 +10,11 @@ import (
 	"time"
 
 	"agentd/internal/chat"
-	"agentd/internal/model"
+	"agentd/internal/llm"
 )
 
-func replies(req model.Request) model.Message {
-	return model.Message{Content: "hello from the chat"}
+func replies(req llm.Request) llm.Message {
+	return llm.Message{Content: "hello from the chat"}
 }
 
 func (e *env) conversation() string {
@@ -172,7 +172,7 @@ func TestAClientThatNeverReadsDoesNotDelayATurn(t *testing.T) {
 	start := time.Now()
 	e.post(conv, map[string]any{"text": "hello"})
 	for {
-		worked, err := e.app.Runtime.RunOnceInteractive(context.Background(), "w")
+		worked, err := e.app.Runner.RunOnceInteractive(context.Background(), "w")
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -16,8 +16,8 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"agentd/internal/assignments"
+	"agentd/internal/assignments/watchdog"
 	"agentd/internal/policy"
-	"agentd/internal/watchdog"
 )
 
 // MaxJobFile caps the size of a job file.

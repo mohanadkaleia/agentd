@@ -9,7 +9,7 @@ import (
 
 	"agentd/internal/assignments"
 	"agentd/internal/notify"
-	"agentd/internal/system"
+	"agentd/internal/state/system"
 	"agentd/internal/testutil"
 )
 

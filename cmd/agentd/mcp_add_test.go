@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"agentd/internal/integrations/mcp"
-	"agentd/internal/integrations/mcp/mcptest"
 	"agentd/internal/testutil"
+	"agentd/internal/tools/mcp"
+	"agentd/internal/tools/mcp/mcptest"
 )
 
 // The test binary doubles as a local MCP server, the way `npx some-server` would be one.
