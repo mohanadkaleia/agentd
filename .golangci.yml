@@ -1,0 +1,58 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+
+linters:
+  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  enable:
+    - gosec # security: injection, weak crypto, file permissions, unchecked input
+    - revive # Go idioms and naming
+    - errorlint # errors.Is/As and %w instead of == and %v
+    - bodyclose # HTTP response bodies are closed
+    - noctx # HTTP requests carry a context
+    - nilerr # returning nil when err != nil
+    - gocyclo # functions that are too complex to read
+    - unconvert # needless conversions
+    - misspell
+  settings:
+    gocyclo:
+      min-complexity: 30
+    gosec:
+      excludes:
+        - G104 # same check as errcheck
+    revive:
+      rules:
+        - name: error-return
+        - name: error-strings
+        - name: error-naming
+        - name: errorf
+        - name: if-return
+        - name: increment-decrement
+        - name: var-declaration
+        - name: range
+        - name: receiver-naming
+        - name: indent-error-flow
+        - name: superfluous-else
+        - name: unreachable-code
+        - name: redefines-builtin-id
+        - name: context-as-argument
+        - name: context-keys-type
+        - name: time-naming
+        - name: unused-parameter
+          disabled: true
+  exclusions:
+    presets:
+      - std-error-handling # e.g. unchecked Close on deferred calls
+    rules:
+      # Tests may use weak randomness, fixed temp paths and fake credentials.
+      - path: _test\.go
+        linters: [gosec, gocyclo, noctx, bodyclose]
+      - path: internal/(testutil|e2e|uitest|.*test)/
+        linters: [gosec, noctx]
+
+formatters:
+  enable:
+    - gofmt
+    - goimports

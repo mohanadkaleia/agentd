@@ -120,7 +120,9 @@ func (*searchTool) Resource(args json.RawMessage) (string, error) {
 
 func (t *searchTool) Execute(ctx context.Context, call tools.Invocation) (tools.Result, error) {
 	var in searchArgs
-	json.Unmarshal(call.Arguments, &in)
+	if err := json.Unmarshal(call.Arguments, &in); err != nil {
+		return tools.Result{}, fmt.Errorf("%w: arguments: %w", tools.ErrNotExecuted, err)
+	}
 	if in.MaxResults <= 0 || in.MaxResults > maxSearchResults {
 		in.MaxResults = 10
 	}
@@ -175,7 +177,9 @@ func (*readTool) Resource(args json.RawMessage) (string, error) {
 
 func (t *readTool) Execute(ctx context.Context, call tools.Invocation) (tools.Result, error) {
 	var in readArgs
-	json.Unmarshal(call.Arguments, &in)
+	if err := json.Unmarshal(call.Arguments, &in); err != nil {
+		return tools.Result{}, fmt.Errorf("%w: arguments: %w", tools.ErrNotExecuted, err)
+	}
 	var msgs []Message
 	if in.ThreadID != "" {
 		var err error

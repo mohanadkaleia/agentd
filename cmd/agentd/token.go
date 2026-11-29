@@ -17,7 +17,7 @@ func loadOrCreateToken(path string) (string, error) {
 		}
 		return v, nil
 	}
-	body, err := os.ReadFile(path)
+	body, err := os.ReadFile(path) //nolint:gosec // the token file path is the owner's -token-file setting
 	if err == nil {
 		info, statErr := os.Stat(path)
 		if statErr == nil && info.Mode().Perm()&0o077 != 0 {

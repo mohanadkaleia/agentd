@@ -45,7 +45,7 @@ func (t *TaskEvents) Execute(ctx context.Context, call tools.Invocation) (tools.
 	if err != nil {
 		return tools.Result{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	out, _, err := LinkedEvents(ctx, tx, call.TaskID, false, t.Now())
 	if err != nil {
 		return tools.Result{}, err

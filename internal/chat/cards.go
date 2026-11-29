@@ -54,7 +54,7 @@ type Card struct {
 
 func (m Message) Card() Card {
 	var c Card
-	json.Unmarshal(m.Body, &c)
+	_ = json.Unmarshal(m.Body, &c) // body_json is written by agentd and checked valid; a body of another kind reads as an empty card
 	return c
 }
 
@@ -117,7 +117,7 @@ func (s *Service) addCard(ctx context.Context, ok bool, conv, kind, ref string, 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if ok {
 		if decision(kind) {
 			if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(json_extract(body_json, '$.n')), 0) + 1
@@ -223,7 +223,7 @@ func (s *Service) cardFor(ctx context.Context, e audit.Entry) (string, Card, str
 		var p struct {
 			Reason string `json:"reason"`
 		}
-		json.Unmarshal(e.Payload, &p)
+		_ = json.Unmarshal(e.Payload, &p) // the reason is only shown; without it the card still reports the stop
 		return report("Emergency stop set", p.Reason+". Nothing runs until /unhalt.")
 	case e.Operation == "system.resumed":
 		return report("Emergency stop lifted", "Work continues.")
@@ -231,7 +231,7 @@ func (s *Service) cardFor(ctx context.Context, e audit.Entry) (string, Card, str
 		var p struct {
 			Error string `json:"error"`
 		}
-		json.Unmarshal(e.Payload, &p)
+		_ = json.Unmarshal(e.Payload, &p) // the error text is only shown; without it the card still reports the state
 		state := strings.TrimPrefix(e.Operation, "mcp.server_")
 		return report(fmt.Sprintf("MCP server %s: %s", e.ObjectID, strings.ReplaceAll(state, "_", " ")), p.Error)
 	}

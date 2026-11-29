@@ -51,8 +51,8 @@ var buildExe = func() string {
 	if err != nil {
 		return ""
 	}
-	if real, err := filepath.EvalSymlinks(exe); err == nil {
-		exe = real
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
 	}
 	return exe
 }()
@@ -60,7 +60,7 @@ var buildExe = func() string {
 var buildMark = sync.OnceValue(func() string { return fileMark(buildExe) })
 
 func fileMark(path string) string {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // path is an agentd executable: this build or the service's copy
 	if err != nil {
 		return ""
 	}
@@ -116,7 +116,9 @@ func (l *launched) failure() string {
 		return ""
 	}
 	defer f.Close()
-	f.Seek(l.from, io.SeekStart)
+	if _, err := f.Seek(l.from, io.SeekStart); err != nil {
+		return ""
+	}
 	last := ""
 	lines := bufio.NewScanner(io.LimitReader(f, 1<<20))
 	for lines.Scan() {
@@ -152,9 +154,9 @@ func startServer(ctx context.Context, db *sql.DB, model string) (*launched, erro
 	switch {
 	case model != "":
 		args = append(append(args[:len(args)-1], "-model", model), "serve")
-		args = withListen(args)
+		args = withListen(ctx, args)
 	case serveHasModel:
-		args = withListen(args)
+		args = withListen(ctx, args)
 	default:
 		last, ok, err := system.LastLaunch(ctx, db)
 		if err != nil {
@@ -178,7 +180,7 @@ func startServer(ctx context.Context, db *sql.DB, model string) (*launched, erro
 	if st, err := log.Stat(); err == nil {
 		l.from = st.Size()
 	}
-	cmd := exec.Command(serveCommand[0], args...)
+	cmd := exec.Command(serveCommand[0], args...) //nolint:gosec,noctx // re-runs this agentd binary with its own flags, no shell; the detached server must outlive this command's context
 	cmd.Dir = dir
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
@@ -186,7 +188,8 @@ func startServer(ctx context.Context, db *sql.DB, model string) (*launched, erro
 		return nil, err
 	}
 	go func() {
-		cmd.Wait()
+		// How the server exited is read from its log by failure, not from Wait.
+		_ = cmd.Wait()
 		close(l.done)
 	}()
 	return l, nil
@@ -215,8 +218,8 @@ func withDB(args []string) []string {
 
 // withListen adds the local API address, which streaming and the web page need, when the
 // address is free.
-func withListen(args []string) []string {
-	l, err := net.Listen("tcp", serverListen)
+func withListen(ctx context.Context, args []string) []string {
+	l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", serverListen)
 	if err != nil {
 		return args
 	}
@@ -384,7 +387,7 @@ func serverLine(ctx context.Context, db *sql.DB) string {
 
 // tailLog prints the last n lines of the server's log, and what follows when asked.
 func tailLog(ctx context.Context, path string, n int, follow bool, out io.Writer) error {
-	f, err := os.Open(path)
+	f, err := os.Open(path) //nolint:gosec // path is agentd's own server log
 	if errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("no log at %s: the log exists once agentd has started a server itself; a server you run with `agentd serve` writes to its own terminal", path)
 	}
@@ -398,7 +401,9 @@ func tailLog(ctx context.Context, path string, n int, follow bool, out io.Writer
 	}
 	const window = 256 << 10
 	if st.Size() > window {
-		f.Seek(-window, io.SeekEnd)
+		if _, err := f.Seek(-window, io.SeekEnd); err != nil {
+			return fmt.Errorf("read %s: %w", path, err)
+		}
 	}
 	body, err := io.ReadAll(f)
 	if err != nil {
@@ -480,7 +485,7 @@ func serviceManaged() bool {
 }
 
 var launchctl = func(args ...string) (string, error) {
-	out, err := exec.Command("launchctl", args...).CombinedOutput()
+	out, err := exec.Command("launchctl", args...).CombinedOutput() //nolint:gosec // launchctl with agentd's own fixed subcommands and service target, no shell
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -544,16 +549,16 @@ func serviceUpdate() error {
 	if err == nil && (os.SameFile(mine, theirs) || !mine.ModTime().After(theirs.ModTime()) || fileMark(serviceBinary()) == buildMark()) {
 		return nil
 	}
-	src, err := os.Open(buildExe)
+	src, err := os.Open(buildExe) //nolint:gosec // this running agentd executable
 	if err != nil {
 		return err
 	}
 	defer src.Close()
-	if err := os.MkdirAll(filepath.Dir(serviceBinary()), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(serviceBinary()), 0o755); err != nil { //nolint:gosec // holds only the agentd executable, which needs no secrecy; only the owner can write
 		return err
 	}
 	tmp := serviceBinary() + ".new"
-	dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755) //nolint:gosec // the service's copy of agentd under its own home; it must be executable
 	if err != nil {
 		return err
 	}

@@ -80,12 +80,15 @@ func (e *env) stream(conv, lastID string, want int) []sse {
 	return out
 }
 
-func messages(events []sse) []chat.Message {
+func messages(t *testing.T, events []sse) []chat.Message {
+	t.Helper()
 	var out []chat.Message
 	for _, ev := range events {
 		if ev.event == "message" {
 			var m chat.Message
-			json.Unmarshal([]byte(ev.data), &m)
+			if err := json.Unmarshal([]byte(ev.data), &m); err != nil {
+				t.Fatalf("message event %q: %v", ev.data, err)
+			}
 			out = append(out, m)
 		}
 	}
@@ -114,7 +117,9 @@ func TestSameClientMessageIDMakesOneMessageAndOneTurn(t *testing.T) {
 		t.Fatalf("retry = %d %s, want the same message %s", code, again.ID, first.ID)
 	}
 	var turns int
-	e.app.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE priority = 100`).Scan(&turns)
+	if err := e.app.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE priority = 100`).Scan(&turns); err != nil {
+		t.Fatal(err)
+	}
 	if turns != 1 {
 		t.Fatalf("turns = %d", turns)
 	}
@@ -133,13 +138,13 @@ func TestStreamResumesWithoutGapsOrDuplicates(t *testing.T) {
 	e := setup(t, replies)
 	conv := e.conversation()
 	e.post(conv, map[string]any{"text": "/help"})
-	first := messages(e.stream(conv, "", 2))
+	first := messages(t, e.stream(conv, "", 2))
 	if len(first) != 2 || first[0].Seq != 1 || first[1].Seq != 2 {
 		t.Fatalf("first stream = %+v", first)
 	}
 	e.post(conv, map[string]any{"text": "/usage"})
 	e.post(conv, map[string]any{"text": "/status"})
-	rest := messages(e.stream(conv, "2", 4))
+	rest := messages(t, e.stream(conv, "2", 4))
 	var seqs []int64
 	for _, m := range rest {
 		seqs = append(seqs, m.Seq)
@@ -179,7 +184,9 @@ func TestAClientThatNeverReadsDoesNotDelayATurn(t *testing.T) {
 		t.Fatalf("the turn took %s with clients that never read", d)
 	}
 	var reply int
-	e.app.DB.QueryRow(`SELECT COUNT(*) FROM conversation_messages WHERE author = 'agent'`).Scan(&reply)
+	if err := e.app.DB.QueryRow(`SELECT COUNT(*) FROM conversation_messages WHERE author = 'agent'`).Scan(&reply); err != nil {
+		t.Fatal(err)
+	}
 	if reply != 1 {
 		t.Fatalf("replies = %d", reply)
 	}
@@ -196,7 +203,7 @@ func TestCancelStopsTheTurnOnce(t *testing.T) {
 		t.Fatalf("second cancel = %d, want 409", code)
 	}
 	var stopped int
-	for _, m := range messages(e.stream(conv, "", 2)) {
+	for _, m := range messages(t, e.stream(conv, "", 2)) {
 		if m.Kind == chat.KindNotice && strings.Contains(m.Text(), "Stopped") {
 			stopped++
 		}
@@ -235,7 +242,9 @@ func TestCreateFromAMarkdownJobFile(t *testing.T) {
 		}
 		defer resp.Body.Close()
 		var out map[string]string
-		json.NewDecoder(resp.Body).Decode(&out)
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
 		return resp.StatusCode, out["id"] + out["error"]
 	}
 	if code, _ := post(job, ""); code != http.StatusUnauthorized {

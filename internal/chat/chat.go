@@ -96,7 +96,7 @@ type Text struct {
 
 func (m Message) Text() string {
 	var t Text
-	json.Unmarshal(m.Body, &t)
+	_ = json.Unmarshal(m.Body, &t) // body_json is written by agentd and checked valid; a body of another kind reads as empty text
 	return t.Text
 }
 
@@ -200,7 +200,7 @@ func (s *Service) Post(ctx context.Context, p Post) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if p.ClientMsgID != "" {
 		if m, err := messageBy(ctx, tx, `conversation_id = ? AND client_msg_id = ?`, p.ConversationID, p.ClientMsgID); err == nil {
 			return m, nil
@@ -256,7 +256,7 @@ func (s *Service) direct(ctx context.Context, p Post, text string, run func(cont
 	if err != nil {
 		return Message{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if p.ClientMsgID != "" {
 		if m, err := messageBy(ctx, tx, `conversation_id = ? AND client_msg_id = ?`, p.ConversationID, p.ClientMsgID); err == nil {
 			return m, nil
@@ -290,7 +290,7 @@ func (s *Service) direct(ctx context.Context, p Post, text string, run func(cont
 	if err != nil {
 		return m, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if _, err := insert(ctx, tx, Message{ID: ids.New("msg"), ConversationID: m.ConversationID, Author: System,
 		Kind: KindCommandResult, Body: b, Channel: m.Channel, CreatedAt: s.Now()}); err != nil {
 		return m, err

@@ -141,6 +141,14 @@ func (w *world) by(author, kind string) []chat.Message {
 	return out
 }
 
+// exec runs a statement that sets up a test's state.
+func (w *world) exec(query string, args ...any) {
+	w.t.Helper()
+	if _, err := w.app.DB.ExecContext(w.ctx, query, args...); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
 func (w *world) count(query string, args ...any) int {
 	w.t.Helper()
 	var n int
@@ -241,7 +249,9 @@ func TestMessagesDuringATurnJoinTheNextTurn(t *testing.T) {
 
 func TestEmergencyStopKeepsMessagesAndMakesNoModelCall(t *testing.T) {
 	w := newWorld(t)
-	system.Halt(w.ctx, w.app.DB, w.clock.Now(), "owner", "testing")
+	if err := system.Halt(w.ctx, w.app.DB, w.clock.Now(), "owner", "testing"); err != nil {
+		t.Fatal(err)
+	}
 	w.say("are you there?")
 	w.say("hello?")
 	w.drain()
@@ -252,7 +262,9 @@ func TestEmergencyStopKeepsMessagesAndMakesNoModelCall(t *testing.T) {
 	if len(notices) != 1 || !strings.Contains(notices[0].Text(), "agentd unhalt") {
 		t.Fatalf("notices = %+v, want one explaining the stop", notices)
 	}
-	system.Resume(w.ctx, w.app.DB, w.clock.Now(), "owner")
+	if err := system.Resume(w.ctx, w.app.DB, w.clock.Now(), "owner"); err != nil {
+		t.Fatal(err)
+	}
 	w.drain()
 	if n := len(w.by(chat.Agent, chat.KindText)); n != 1 || w.model.count() != 1 {
 		t.Fatalf("after the stop: %d replies, %d calls; want 1 and 1", n, w.model.count())
@@ -296,7 +308,9 @@ func TestFailedTurnSaysWhatHappened(t *testing.T) {
 	w.model.reply = func(model.Request) (model.Message, error) { return model.Message{}, errors.New("connection refused") }
 	w.say("hello")
 	for range 3 {
-		w.app.Runtime.RunOnce(w.ctx, "worker")
+		if _, err := w.app.Runtime.RunOnce(w.ctx, "worker"); err == nil {
+			t.Fatal("a turn whose model fails returned no error")
+		}
 		w.clock.Advance(time.Hour)
 	}
 	errs := w.by(chat.System, chat.KindError)
@@ -354,7 +368,9 @@ func TestLongConversationIsWindowedAndSummarised(t *testing.T) {
 	w.drainAll()
 	var summary string
 	var through int64
-	w.app.DB.QueryRow(`SELECT json_extract(summary_json, '$.text'), summary_through_seq FROM conversations WHERE id = ?`, w.conv).Scan(&summary, &through)
+	if err := w.app.DB.QueryRow(`SELECT json_extract(summary_json, '$.text'), summary_through_seq FROM conversations WHERE id = ?`, w.conv).Scan(&summary, &through); err != nil {
+		t.Fatal(err)
+	}
 	if summary != "SUMMARY of the early messages" || through != 502-30 {
 		t.Fatalf("summary = %q through %d", summary, through)
 	}
@@ -457,14 +473,18 @@ func TestTurnIsClaimedQuicklyWhileOrdinaryWorkersAreBusy(t *testing.T) {
 	go a.Runtime.Serve(ctx, "test", 3, time.Second, quietLog())
 	waitFor(t, 3*time.Second, func() bool {
 		var n int
-		db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE assignment_id = ? AND status = 'running'`, project).Scan(&n)
+		if err := db.QueryRow(`SELECT COUNT(*) FROM tasks WHERE assignment_id = ? AND status = 'running'`, project).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
 		return n == 3
 	})
 	claimed := func(id string) time.Duration {
 		start := time.Now()
 		waitFor(t, 2*time.Second, func() bool {
 			var n int
-			db.QueryRow(`SELECT COUNT(*) FROM runs WHERE task_id = ?`, id).Scan(&n)
+			if err := db.QueryRow(`SELECT COUNT(*) FROM runs WHERE task_id = ?`, id).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
 			return n == 1
 		})
 		return time.Since(start)
@@ -478,7 +498,9 @@ func TestTurnIsClaimedQuicklyWhileOrdinaryWorkersAreBusy(t *testing.T) {
 	}
 	waitFor(t, 2*time.Second, func() bool {
 		var n int
-		db.QueryRow(`SELECT COUNT(*) FROM conversation_messages WHERE author = 'agent'`).Scan(&n)
+		if err := db.QueryRow(`SELECT COUNT(*) FROM conversation_messages WHERE author = 'agent'`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
 		return n == 1
 	})
 	other := &chat.Service{DB: a.DB, Tasks: a.Tasks, Assignments: a.Assignments, Runtime: a.Runtime, Now: time.Now}
@@ -536,7 +558,9 @@ func TestModelCommandShowsAndSetsTheConversationModel(t *testing.T) {
 		t.Fatal(r.Text())
 	}
 	var chosen string
-	w.app.DB.QueryRow(`SELECT COALESCE(model, '') FROM conversations WHERE id = ?`, w.conv).Scan(&chosen)
+	if err := w.app.DB.QueryRow(`SELECT COALESCE(model, '') FROM conversations WHERE id = ?`, w.conv).Scan(&chosen); err != nil {
+		t.Fatal(err)
+	}
 	if chosen != "cloud" {
 		t.Fatalf("conversation model = %q", chosen)
 	}
@@ -545,7 +569,9 @@ func TestModelCommandShowsAndSetsTheConversationModel(t *testing.T) {
 	}
 	w.say("anything")
 	w.drain()
-	w.app.DB.QueryRow(`SELECT COALESCE(model, '') FROM conversations WHERE id = ?`, w.conv).Scan(&chosen)
+	if err := w.app.DB.QueryRow(`SELECT COALESCE(model, '') FROM conversations WHERE id = ?`, w.conv).Scan(&chosen); err != nil {
+		t.Fatal(err)
+	}
 	if chosen != "cloud" {
 		t.Fatalf("a reply changed the conversation model to %q", chosen)
 	}
@@ -597,8 +623,12 @@ func TestChatRenameMigrationKeepsTheAssignment(t *testing.T) {
 	}
 	var name string
 	var n int
-	db.QueryRow(`SELECT name FROM assignments WHERE id = ?`, w.chatAsg).Scan(&name)
-	db.QueryRow(`SELECT COUNT(*) FROM assignments WHERE builtin IS NOT NULL`).Scan(&n)
+	if err := db.QueryRow(`SELECT name FROM assignments WHERE id = ?`, w.chatAsg).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM assignments WHERE builtin IS NOT NULL`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
 	if name != "chat" || n != 1 {
 		t.Fatalf("after the migration: name %q, %d built-in assignments; want chat, 1", name, n)
 	}

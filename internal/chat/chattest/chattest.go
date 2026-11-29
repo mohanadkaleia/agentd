@@ -221,7 +221,9 @@ func (w *World) Command(line string) (string, bool) {
 	results := w.Of(chat.KindCommandResult)
 	last := results[len(results)-1]
 	var t chat.Text
-	json.Unmarshal(last.Body, &t)
+	if err := json.Unmarshal(last.Body, &t); err != nil {
+		w.T.Fatal(err)
+	}
 	return t.Text, !t.Failed
 }
 

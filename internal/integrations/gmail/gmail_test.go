@@ -101,7 +101,7 @@ func (w *world) actions(tool string) []string {
 	var out []string
 	for rows.Next() {
 		var s string
-		rows.Scan(&s)
+		scan(w.t, rows, &s)
 		out = append(out, s)
 	}
 	return out
@@ -109,7 +109,7 @@ func (w *world) actions(tool string) []string {
 
 func (w *world) lastResult(tool string) string {
 	var r string
-	w.app.DB.QueryRow(`SELECT COALESCE(result_json, '') FROM actions WHERE tool_name = ? ORDER BY created_at DESC LIMIT 1`, tool).Scan(&r)
+	scan(w.t, w.app.DB.QueryRow(`SELECT COALESCE(result_json, '') FROM actions WHERE tool_name = ? ORDER BY created_at DESC LIMIT 1`, tool), &r)
 	return r
 }
 
@@ -172,7 +172,7 @@ func TestSendSurvivesCrashWithoutDuplicating(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		w.app.Runtime.RunOnce(context.Background(), "doomed")
+		_, _ = w.app.Runtime.RunOnce(context.Background(), "doomed") // the crash hook ends this goroutine before it returns
 	}()
 	<-done
 	if got := w.actions("gmail_send"); len(got) != 1 || got[0] != gateway.Dispatching {
@@ -259,7 +259,7 @@ func TestCrashWithLaggingSearchNeverResends(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		w.app.Runtime.RunOnce(context.Background(), "doomed")
+		_, _ = w.app.Runtime.RunOnce(context.Background(), "doomed") // the crash hook ends this goroutine before it returns
 	}()
 	<-done
 
@@ -308,7 +308,7 @@ func TestSendPolicyAndRecipientRules(t *testing.T) {
 		t.Fatal("something was sent before approval")
 	}
 	var resource string
-	w.app.DB.QueryRow(`SELECT resource FROM actions WHERE tool_name = 'gmail_draft'`).Scan(&resource)
+	scan(t, w.app.DB.QueryRow(`SELECT resource FROM actions WHERE tool_name = 'gmail_draft'`), &resource)
 	if resource != "friend@example.com,other@example.com" {
 		t.Fatalf("draft resource = %q", resource)
 	}
@@ -352,12 +352,12 @@ func TestWatcherTurnsNewInboxMailIntoEvents(t *testing.T) {
 		t.Fatalf("recovery tick = %d, %v; want the 2 messages not yet seen (old + three)", n, err)
 	}
 	var events int
-	w.app.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE source = 'gmail' AND kind = 'email.received'`).Scan(&events)
+	scan(t, w.app.DB.QueryRow(`SELECT COUNT(*) FROM events WHERE source = 'gmail' AND kind = 'email.received'`), &events)
 	if events != 4 {
 		t.Fatalf("events = %d, want 4 (deduplicated by message id)", events)
 	}
 	var payload string
-	w.app.DB.QueryRow(`SELECT payload_json FROM events WHERE external_id = 'in2'`).Scan(&payload)
+	scan(t, w.app.DB.QueryRow(`SELECT payload_json FROM events WHERE external_id = 'in2'`), &payload)
 	if !strings.Contains(payload, `"thread_id":"t-in2"`) || !strings.Contains(payload, `"from":"a@example.com"`) {
 		t.Fatalf("payload = %s", payload)
 	}
@@ -414,7 +414,7 @@ func TestReadsStayInsideTheAssignmentsMailScope(t *testing.T) {
 		t.Fatalf("read actions = %v, want the airline read to succeed and the bank read to fail", got)
 	}
 	var all string
-	w.app.DB.QueryRow(`SELECT group_concat(COALESCE(result_json, ''), ' ') FROM actions`).Scan(&all)
+	scan(t, w.app.DB.QueryRow(`SELECT group_concat(COALESCE(result_json, ''), ' ') FROM actions`), &all)
 	for _, leak := range []string{"bank.example", "Account statement", "balance 1234"} {
 		if strings.Contains(all, leak) {
 			t.Fatalf("out-of-scope mail leaked %q into a tool result: %s", leak, all)
@@ -424,8 +424,16 @@ func TestReadsStayInsideTheAssignmentsMailScope(t *testing.T) {
 		t.Fatalf("search result = %s, want the in-scope airline message", search)
 	}
 	var audit string
-	w.app.DB.QueryRow(`SELECT payload_json FROM audit_log WHERE operation = 'policy.evaluated' LIMIT 1`).Scan(&audit)
+	scan(t, w.app.DB.QueryRow(`SELECT payload_json FROM audit_log WHERE operation = 'policy.evaluated' LIMIT 1`), &audit)
 	if !strings.Contains(strings.ToLower(audit), "@airline.example") {
 		t.Fatalf("policy audit = %s, want the scope recorded", audit)
+	}
+}
+
+// scan reads one row into dest and fails the test if it cannot.
+func scan(t testing.TB, row interface{ Scan(...any) error }, dest ...any) {
+	t.Helper()
+	if err := row.Scan(dest...); err != nil {
+		t.Fatal(err)
 	}
 }

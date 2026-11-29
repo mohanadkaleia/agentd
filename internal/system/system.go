@@ -39,7 +39,7 @@ func Halt(ctx context.Context, db *sql.DB, now time.Time, actor, reason string) 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if _, err := tx.ExecContext(ctx, `INSERT INTO system_state (key, value, updated_at) VALUES (?, ?, ?)
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
 		haltedKey, reason, now.UnixMilli()); err != nil {
@@ -56,7 +56,7 @@ func Resume(ctx context.Context, db *sql.DB, now time.Time, actor string) error 
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if _, err := tx.ExecContext(ctx, `DELETE FROM system_state WHERE key = ?`, haltedKey); err != nil {
 		return err
 	}

@@ -95,7 +95,7 @@ func (s *Service) Pair(ctx context.Context, channel string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if _, err := tx.ExecContext(ctx, `INSERT INTO channels (name, created_at) VALUES (?, ?) ON CONFLICT (name) DO NOTHING`,
 		channel, now.UnixMilli()); err != nil {
 		return "", err
@@ -202,7 +202,8 @@ func (s *Service) ignore(ctx context.Context, channel, why string) {
 		return
 	}
 	s.ignored.Store(key, s.Now())
-	audit.Record(ctx, s.DB, s.Now(), "", "channel", "channel.ignored", channel, map[string]string{"why": why})
+	// Best effort: the update is refused either way, and this record only explains why.
+	_ = audit.Record(ctx, s.DB, s.Now(), "", "channel", "channel.ignored", channel, map[string]string{"why": why})
 }
 
 var widening = map[string]bool{"resume": true, "unhalt": true, "edit": true, "model": true}
@@ -280,7 +281,7 @@ func (s *Service) tryPair(ctx context.Context, channel string, in Inbound) (bool
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	res, err := tx.ExecContext(ctx, `UPDATE channel_codes SET used_at = ? WHERE code_hash = ? AND channel = ? AND used_at IS NULL AND expires_at > ?`,
 		now.UnixMilli(), hashCode(in.Text), channel, now.UnixMilli())
 	if err != nil {
@@ -348,7 +349,7 @@ func (s *Service) action(ctx context.Context, c ChannelState, payload string) (s
 		}
 		card, err := s.findCard(ctx, conv, parts[2])
 		if err != nil {
-			return "That item is not in the conversation.", nil
+			return "That item is not in the conversation.", nil //nolint:nilerr // a stale or unknown button is answered in the chat, not failed
 		}
 		if !strings.HasPrefix(card.Card().ArgumentsHash, parts[3]) || len(parts[3]) < 8 {
 			return "That button no longer matches the item.", nil
@@ -358,7 +359,7 @@ func (s *Service) action(ctx context.Context, c ChannelState, payload string) (s
 		}
 		out, err := s.Decide(ctx, conv, card.RefID, parts[1] == "a", c.Name+":"+c.SenderID)
 		if err != nil {
-			return err.Error(), nil
+			return err.Error(), nil //nolint:nilerr // the refusal is the reply the owner sees for the button
 		}
 		return out, nil
 	case len(parts) == 3 && parts[0] == "q":
@@ -367,16 +368,16 @@ func (s *Service) action(ctx context.Context, c ChannelState, payload string) (s
 		}
 		card, err := s.findCard(ctx, conv, parts[1])
 		if err != nil || card.Kind != KindQuestion {
-			return "That question is not in the conversation.", nil
+			return "That question is not in the conversation.", nil //nolint:nilerr // a stale or unknown button is answered in the chat, not failed
 		}
 		choices := card.Card().Choices
 		var i int
 		if _, err := fmt.Sscan(parts[2], &i); err != nil || i < 0 || i >= len(choices) {
-			return "That choice is not on the question.", nil
+			return "That choice is not on the question.", nil //nolint:nilerr // a malformed button is answered in the chat, not failed
 		}
 		out, err := s.answer(ctx, card.RefID, choices[i], c.Name+":"+c.SenderID)
 		if err != nil {
-			return err.Error(), nil
+			return err.Error(), nil //nolint:nilerr // the refusal is the reply the owner sees for the button
 		}
 		return out, nil
 	}
@@ -434,7 +435,9 @@ func (s *Service) levelFor(ctx context.Context, c ChannelState, m Message) (stri
 		var raw string
 		if err := s.DB.QueryRowContext(ctx, `SELECT policy_json FROM assignments WHERE id = ?`, card.AssignmentID).Scan(&raw); err == nil {
 			var p policy.Policy
-			json.Unmarshal([]byte(raw), &p)
+			if err := json.Unmarshal([]byte(raw), &p); err != nil {
+				return "", fmt.Errorf("decode policy of %s: %w", card.AssignmentID, err)
+			}
 			if p.Models.LocalOnly {
 				return LevelMinimal, nil
 			}
@@ -447,7 +450,9 @@ func (s *Service) levelFor(ctx context.Context, c ChannelState, m Message) (stri
 			return "", err
 		}
 		var model string
-		s.DB.QueryRowContext(ctx, `SELECT model_id FROM runs WHERE task_id = ? ORDER BY started_at DESC LIMIT 1`, m.TurnTaskID).Scan(&model)
+		if err := s.DB.QueryRowContext(ctx, `SELECT model_id FROM runs WHERE task_id = ? ORDER BY started_at DESC LIMIT 1`, m.TurnTaskID).Scan(&model); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", fmt.Errorf("model of turn %s: %w", m.TurnTaskID, err)
+		}
 		if private > 0 && s.Runtime.IsLocal(model) {
 			return LevelMinimal, nil
 		}
@@ -523,7 +528,7 @@ func renderForChannel(m Message, level string, c ChannelState) (string, []Button
 // putting an invisible separator inside them. Messages are sent without any markup mode,
 // so nothing else in the text is interpreted.
 func defuse(text string) string {
-	r := strings.NewReplacer("@", "@⁠", "://", ":⁠//", "www.", "www⁠.", "/", "/⁠", "#", "#⁠")
+	r := strings.NewReplacer("@", "@\u2060", "://", ":\u2060//", "www.", "www\u2060.", "/", "/\u2060", "#", "#\u2060")
 	return r.Replace(text)
 }
 

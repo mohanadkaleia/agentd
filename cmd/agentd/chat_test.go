@@ -94,6 +94,14 @@ func (w *chatWorld) chat(stdin string, args ...string) (string, error) {
 	return out.String(), err
 }
 
+// must fails the test at once when a setup step or query returns an error.
+func must(t testing.TB, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func code(err error) int {
 	var exit *exitError
 	if errors.As(err, &exit) {
@@ -122,7 +130,7 @@ func (approvalTool) Reconcile(context.Context, tools.Invocation) (tools.Result, 
 // pendingApproval makes a project task whose model call needs an approval, and a card for it.
 func (w *chatWorld) pendingApproval() {
 	w.t.Helper()
-	w.serve.Chat.Project(w.ctx)
+	must(w.t, w.serve.Chat.Project(w.ctx))
 	project, err := w.serve.Assignments.CreateProject(w.ctx, assignments.NewProject{Name: "p", Objective: "o",
 		Policy: policy.Policy{Tools: map[string]policy.Rule{"send": {Mode: policy.RequireApproval}}}})
 	if err != nil {
@@ -143,7 +151,7 @@ func (w *chatWorld) pendingApproval() {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var n int
-		w.db.QueryRow(`SELECT COUNT(*) FROM approvals WHERE status = 'pending'`).Scan(&n)
+		must(w.t, w.db.QueryRow(`SELECT COUNT(*) FROM approvals WHERE status = 'pending'`).Scan(&n))
 		if n == 1 {
 			break
 		}
@@ -175,7 +183,7 @@ func TestChatWithNothingServingSaysSo(t *testing.T) {
 		t.Fatalf("-no-wait exit %d: %v", code(err), err)
 	}
 	var n int
-	w.db.QueryRow(`SELECT COUNT(*) FROM conversation_messages WHERE author = 'owner'`).Scan(&n)
+	must(t, w.db.QueryRow(`SELECT COUNT(*) FROM conversation_messages WHERE author = 'owner'`).Scan(&n))
 	if n != 1 {
 		t.Fatalf("stored owner messages = %d, want the -no-wait one", n)
 	}
@@ -255,10 +263,15 @@ func TestCtrlCDuringATurnCancelsIt(t *testing.T) {
 		deadline := time.Now().Add(5 * time.Second)
 		for time.Now().Before(deadline) {
 			var n int
-			w.db.QueryRow(`SELECT COUNT(*) FROM runs`).Scan(&n)
+			if err := w.db.QueryRow(`SELECT COUNT(*) FROM runs`).Scan(&n); err != nil {
+				t.Error(err)
+				return
+			}
 			if n == 1 {
 				time.Sleep(100 * time.Millisecond)
-				syscall.Kill(syscall.Getpid(), syscall.SIGINT)
+				if err := syscall.Kill(syscall.Getpid(), syscall.SIGINT); err != nil {
+					t.Error(err)
+				}
 				return
 			}
 			time.Sleep(10 * time.Millisecond)
@@ -269,7 +282,7 @@ func TestCtrlCDuringATurnCancelsIt(t *testing.T) {
 		t.Fatalf("exit %d, output %q", code(err), out)
 	}
 	var status string
-	w.db.QueryRow(`SELECT status FROM tasks WHERE priority = ?`, tasks.PriorityInteractive).Scan(&status)
+	must(t, w.db.QueryRow(`SELECT status FROM tasks WHERE priority = ?`, tasks.PriorityInteractive).Scan(&status))
 	if status != "cancelled" {
 		t.Fatalf("turn = %s", status)
 	}
@@ -283,7 +296,7 @@ func TestApproveFromTheCLIIsAuditedWithItsChannel(t *testing.T) {
 		t.Fatalf("exit %d, output %q", code(err), out)
 	}
 	var actor string
-	w.db.QueryRow(`SELECT actor FROM audit_log WHERE operation = 'approval.approved'`).Scan(&actor)
+	must(t, w.db.QueryRow(`SELECT actor FROM audit_log WHERE operation = 'approval.approved'`).Scan(&actor))
 	if actor != "owner:cli" {
 		t.Fatalf("approval audited as %q", actor)
 	}
@@ -353,7 +366,7 @@ func TestInteractiveSessionAnswersAndApprovesFromACard(t *testing.T) {
 		}
 	}
 	var status string
-	w.db.QueryRow(`SELECT status FROM approvals`).Scan(&status)
+	must(t, w.db.QueryRow(`SELECT status FROM approvals`).Scan(&status))
 	if status != "approved" {
 		t.Fatalf("approval = %s", status)
 	}
@@ -364,7 +377,7 @@ func TestALetterNeverApprovesUnlessTheCardIsTheLastThingShown(t *testing.T) {
 	w.pendingApproval()
 	w.session(say("a quick question"), say("a"), say("approve it a"))
 	var status string
-	w.db.QueryRow(`SELECT status FROM approvals`).Scan(&status)
+	must(t, w.db.QueryRow(`SELECT status FROM approvals`).Scan(&status))
 	if status != "pending" {
 		t.Fatalf("approval = %s after letters typed when a reply, not the card, was last", status)
 	}
@@ -413,7 +426,7 @@ func TestAnIdleStandardInputIsNotWaitedFor(t *testing.T) {
 
 func TestAProposalCardEndsTheWait(t *testing.T) {
 	w := newChatWorld(t, true)
-	w.serve.Chat.Project(w.ctx)
+	must(t, w.serve.Chat.Project(w.ctx))
 	draft := `{"spec":{"kind":"project","name":"refund","objective":"Get the refund.",
 		"policy":{"tools":{"notify":{"mode":"allow"}},"limits":{"max_llm_spend_usd":2}},
 		"completion":{"criteria":[{"description":"Refund received"}]}}}`

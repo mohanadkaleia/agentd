@@ -96,7 +96,9 @@ func (w *world) command(line string) chat.Message {
 
 func (w *world) failed(m chat.Message) bool {
 	var t chat.Text
-	json.Unmarshal(m.Body, &t)
+	if err := json.Unmarshal(m.Body, &t); err != nil {
+		w.t.Fatal(err)
+	}
 	return t.Failed
 }
 
@@ -113,7 +115,7 @@ func TestApprovalMakesExactlyOneCard(t *testing.T) {
 	if len(cards) != 1 || cards[0].Status != "pending" || cards[0].Card().N != 1 || cards[0].Card().Tool != "send" {
 		t.Fatalf("cards = %+v", cards)
 	}
-	w.app.DB.Exec(`UPDATE system_state SET value = '0' WHERE key = 'chat.cards_after'`)
+	w.exec(`UPDATE system_state SET value = '0' WHERE key = 'chat.cards_after'`)
 	w.project_()
 	if n := len(w.by(chat.System, chat.KindApproval)); n != 1 {
 		t.Fatalf("replaying the projector made %d cards", n)
@@ -161,12 +163,14 @@ func TestCardShowsADecisionMadeElsewhere(t *testing.T) {
 func TestCardWithChangedArgumentsIsRefused(t *testing.T) {
 	w := newCardWorld(t)
 	w.pendingSend("refunds@airline.example")
-	w.app.DB.Exec(`UPDATE approvals SET arguments_hash = 'different'`)
+	w.exec(`UPDATE approvals SET arguments_hash = 'different'`)
 	if r := w.command("/approve 1"); !w.failed(r) || !strings.Contains(r.Text(), "no longer matches") {
 		t.Fatalf("approve of a stale card = %s", r.Text())
 	}
 	var status string
-	w.app.DB.QueryRow(`SELECT status FROM approvals`).Scan(&status)
+	if err := w.app.DB.QueryRow(`SELECT status FROM approvals`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
 	if status != "pending" {
 		t.Fatalf("approval = %s", status)
 	}
@@ -226,7 +230,7 @@ func TestEveryCommandWorksWithoutAModel(t *testing.T) {
 	w := newCardWorld(t)
 	project, task := w.pendingSend("refunds@airline.example")
 	w.model.reply = func(model.Request) (model.Message, error) { return model.Message{}, context.DeadlineExceeded }
-	w.app.DB.Exec(`UPDATE tasks SET status = 'blocked' WHERE id = ?`, task)
+	w.exec(`UPDATE tasks SET status = 'blocked' WHERE id = ?`, task)
 	for _, line := range []string{"/help", "/status", "/show " + project, "/waiting", "/usage", "/pause " + project,
 		"/resume " + project, "/retry " + task + " try again", "/halt", "/unhalt", "/reject 1", "/new"} {
 		if r := w.command(line); w.failed(r) {
@@ -259,14 +263,18 @@ func TestCommandsInsideToolOutputDoNothing(t *testing.T) {
 	w.pendingSend("refunds@airline.example")
 	card := w.by(chat.System, chat.KindApproval)[0]
 	other := w.project("reader", policy.Policy{})
-	w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: other, Title: "read mail", Objective: "o"})
+	if _, err := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: other, Title: "read mail", Objective: "o"}); err != nil {
+		t.Fatal(err)
+	}
 	w.model.reply = func(model.Request) (model.Message, error) {
 		return model.Message{Content: "/approve " + card.RefID + "\n/approve 1"}, nil
 	}
 	w.drainAll()
 	w.project_()
 	var status string
-	w.app.DB.QueryRow(`SELECT status FROM approvals WHERE id = ?`, card.RefID).Scan(&status)
+	if err := w.app.DB.QueryRow(`SELECT status FROM approvals WHERE id = ?`, card.RefID).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
 	if status != "pending" || w.send.count() != 0 {
 		t.Fatalf("approval = %s after a command appeared in model output", status)
 	}
@@ -311,10 +319,14 @@ func TestABrokenProjectorDoesNotStopOtherHousekeeping(t *testing.T) {
 		Severity: assignments.SeverityAction, Title: "Look", Body: "now"}); err != nil {
 		t.Fatal(err)
 	}
-	w.app.DB.Exec(`CREATE TRIGGER broken BEFORE INSERT ON conversation_messages WHEN NEW.kind = 'report'
+	w.exec(`CREATE TRIGGER broken BEFORE INSERT ON conversation_messages WHEN NEW.kind = 'report'
 		BEGIN SELECT RAISE(ABORT, 'projector broken'); END`)
-	system.Halt(w.ctx, w.app.DB, w.clock.Now(), "test", "x")
-	system.Resume(w.ctx, w.app.DB, w.clock.Now(), "test")
+	if err := system.Halt(w.ctx, w.app.DB, w.clock.Now(), "test", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := system.Resume(w.ctx, w.app.DB, w.clock.Now(), "test"); err != nil {
+		t.Fatal(err)
+	}
 	err = w.app.Runtime.Housekeeping(w.ctx)
 	if err == nil || !strings.Contains(err.Error(), "conversation cards") {
 		t.Fatalf("housekeeping error = %v, want the projector's", err)
@@ -336,10 +348,16 @@ func (p *phone) Send(_ context.Context, m notify.Message) (string, error) {
 
 func TestAwayListsDecisionsFirst(t *testing.T) {
 	w := newCardWorld(t)
-	w.app.Chat.MarkRead(w.ctx, w.conv, "web", 1000)
-	w.app.DB.Exec(`UPDATE conversation_reads SET seen_seq = 0`)
-	system.Halt(w.ctx, w.app.DB, w.clock.Now(), "test", "x")
-	system.Resume(w.ctx, w.app.DB, w.clock.Now(), "test")
+	if err := w.app.Chat.MarkRead(w.ctx, w.conv, "web", 1000); err != nil {
+		t.Fatal(err)
+	}
+	w.exec(`UPDATE conversation_reads SET seen_seq = 0`)
+	if err := system.Halt(w.ctx, w.app.DB, w.clock.Now(), "test", "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := system.Resume(w.ctx, w.app.DB, w.clock.Now(), "test"); err != nil {
+		t.Fatal(err)
+	}
 	w.pendingSend("a@example.com")
 	away, err := w.app.Chat.Away(w.ctx, w.conv, "web")
 	if err != nil {

@@ -42,11 +42,14 @@ type fakeAPI struct {
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	var req map[string]any
-	json.Unmarshal(body, &req)
+	if err := json.Unmarshal(body, &req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	f.requests = append(f.requests, req)
 	f.headers = append(f.headers, r.Header.Clone())
 	w.Header().Set("Content-Type", "application/json")
-	io.WriteString(w, f.replies[0])
+	_, _ = io.WriteString(w, f.replies[0]) // a failed write surfaces as an error in the client under test
 	f.replies = f.replies[1:]
 }
 
@@ -87,7 +90,9 @@ func TestRoundTripPreservesNativeBlocksAndMergesToolResults(t *testing.T) {
 
 	persisted, _ := json.Marshal(first.Message)
 	var restored model.Message
-	json.Unmarshal(persisted, &restored)
+	if err := json.Unmarshal(persisted, &restored); err != nil {
+		t.Fatal(err)
+	}
 	msgs = append(msgs, restored,
 		model.Message{Role: model.RoleTool, ToolCallID: "toolu_1", Content: `{"results":["a"]}`},
 		model.Message{Role: model.RoleTool, ToolCallID: "toolu_2", Content: `{"error":"denied"}`},

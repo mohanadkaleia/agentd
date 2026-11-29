@@ -115,7 +115,7 @@ func TestCrashedSendWithMissingToolBlocksUntilProviderConfirms(t *testing.T) {
 	crashed := make(chan struct{})
 	go func() {
 		defer close(crashed)
-		h.app.Runtime.RunOnce(context.Background(), "doomed")
+		_, _ = h.app.Runtime.RunOnce(context.Background(), "doomed") // never returns: AfterExecute ends the goroutine to simulate a crash
 	}()
 	<-crashed
 

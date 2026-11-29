@@ -90,11 +90,11 @@ type messageRef struct {
 	ThreadID string `json:"threadId"`
 }
 
-func (c *Client) Search(ctx context.Context, q string, max int) ([]string, error) {
+func (c *Client) Search(ctx context.Context, q string, limit int) ([]string, error) {
 	var out struct {
 		Messages []messageRef `json:"messages"`
 	}
-	err := c.do(ctx, "GET", "/messages", url.Values{"q": {q}, "maxResults": {strconv.Itoa(max)}}, nil, &out)
+	err := c.do(ctx, "GET", "/messages", url.Values{"q": {q}, "maxResults": {strconv.Itoa(limit)}}, nil, &out)
 	ids := make([]string, 0, len(out.Messages))
 	for _, m := range out.Messages {
 		ids = append(ids, m.ID)

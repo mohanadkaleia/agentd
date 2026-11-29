@@ -65,7 +65,7 @@ func (p *proposal) Execute(ctx context.Context, call tools.Invocation) (tools.Re
 		return p.apply(ctx, tx, call.Arguments, call.IdempotencyKey)
 	})
 	if err != nil {
-		return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
 	out, _ := json.Marshal(map[string]string{"applied": p.name, "id": id})
 	return tools.Result{Output: out, ExternalID: id}, nil
@@ -90,7 +90,7 @@ func (a *App) applyOnce(ctx context.Context, actionID string, apply func(*sql.Tx
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	var id string
 	err = tx.QueryRowContext(ctx, `SELECT object_id FROM proposal_applied WHERE action_id = ?`, actionID).Scan(&id)
 	if err == nil {
@@ -131,17 +131,19 @@ func (p *pauser) Execute(ctx context.Context, call tools.Invocation) (tools.Resu
 		Reason string `json:"reason"`
 	}
 	if err := json.Unmarshal(call.Arguments, &in); err != nil {
-		return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
 	reason := strings.TrimSpace("paused from chat: " + in.Reason)
 	if err := p.app.Assignments.Pause(ctx, in.AssignmentID, assignments.PausedByUser, reason, "chat"); err != nil {
-		return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
 	return tools.Result{Output: json.RawMessage(`{"paused":true}`)}, nil
 }
 func (p *pauser) Reconcile(ctx context.Context, call tools.Invocation) (tools.Result, tools.Finding, error) {
 	var in target
-	json.Unmarshal(call.Arguments, &in)
+	if err := json.Unmarshal(call.Arguments, &in); err != nil {
+		return tools.Result{}, tools.Unknown, err
+	}
 	a, err := p.app.Assignments.Get(ctx, in.AssignmentID)
 	if err != nil {
 		return tools.Result{}, tools.Unknown, err
@@ -186,7 +188,7 @@ func decode[T any](args json.RawMessage) (T, error) {
 	dec := json.NewDecoder(strings.NewReader(string(args)))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&v); err != nil {
-		return v, fmt.Errorf("arguments do not match the schema: %v", err)
+		return v, fmt.Errorf("arguments do not match the schema: %w", err)
 	}
 	return v, nil
 }
@@ -244,6 +246,7 @@ const specSchema = `{"type":"object","description":"The same JSON as an agentd c
 "routes":{"type":"array","items":{"type":"object","properties":{"source":{"type":"string"},"kind":{"type":"string"},"match":{"type":"object"},"title":{"type":"string"},"objective":{"type":"string"}},"required":["source","kind","title","objective"]}}},
 "required":["kind","name","objective","policy"]}`
 
+//nolint:gocyclo // a flat table of proposal tools; the count is the sum of many small independent closures, not one tangled path
 func (a *App) proposals() []tools.Tool {
 	return []tools.Tool{
 		&proposal{app: a, name: "propose_assignment",
@@ -340,7 +343,7 @@ func (a *App) proposals() []tools.Tool {
 					target
 					Schedule ScheduleSpec `json:"schedule"`
 				}
-				json.Unmarshal(args, &in)
+				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				return "New schedule on " + a.nameOf(in.AssignmentID), fmt.Sprintf("Every %s: %s\nInstruction (written by the agent): %s",
 					shortDuration(in.Schedule.Every.Duration), in.Schedule.Title, in.Schedule.Objective)
 			},
@@ -349,7 +352,9 @@ func (a *App) proposals() []tools.Tool {
 					target
 					Schedule ScheduleSpec `json:"schedule"`
 				}
-				json.Unmarshal(args, &in)
+				if err := json.Unmarshal(args, &in); err != nil {
+					return "", err
+				}
 				return a.Scheduler.AddScheduleTx(ctx, tx, scheduler.Schedule{AssignmentID: in.AssignmentID, Every: in.Schedule.Every.Duration,
 					Skills: in.Schedule.Skills, Title: in.Schedule.Title, Objective: in.Schedule.Objective})
 			}},
@@ -378,7 +383,7 @@ func (a *App) proposals() []tools.Tool {
 					target
 					Route RouteSpec `json:"route"`
 				}
-				json.Unmarshal(args, &in)
+				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				match, _ := json.Marshal(in.Route.Match)
 				return "New route on " + a.nameOf(in.AssignmentID), fmt.Sprintf("On %s/%s events matching %s: %s\nInstruction (written by the agent): %s",
 					in.Route.Source, in.Route.Kind, match, in.Route.Title, in.Route.Objective)
@@ -388,7 +393,9 @@ func (a *App) proposals() []tools.Tool {
 					target
 					Route RouteSpec `json:"route"`
 				}
-				json.Unmarshal(args, &in)
+				if err := json.Unmarshal(args, &in); err != nil {
+					return "", err
+				}
 				return a.Scheduler.AddRouteTx(ctx, tx, scheduler.Route{AssignmentID: in.AssignmentID, Source: in.Route.Source, Kind: in.Route.Kind,
 					Match: in.Route.Match, CoalesceField: in.Route.CoalesceField, Skills: in.Route.Skills, Title: in.Route.Title, Objective: in.Route.Objective})
 			}},
@@ -415,7 +422,7 @@ func (a *App) proposals() []tools.Tool {
 					Title     string `json:"title"`
 					Objective string `json:"objective"`
 				}
-				json.Unmarshal(args, &in)
+				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				return "New task in " + a.nameOf(in.AssignmentID) + ": " + in.Title,
 					"Instruction (written by the agent; it becomes the task's objective): " + in.Objective
 			},
@@ -425,7 +432,9 @@ func (a *App) proposals() []tools.Tool {
 					Title     string `json:"title"`
 					Objective string `json:"objective"`
 				}
-				json.Unmarshal(args, &in)
+				if err := json.Unmarshal(args, &in); err != nil {
+					return "", err
+				}
 				return a.Tasks.CreateTx(ctx, tx, tasks.NewTask{AssignmentID: in.AssignmentID, OriginKey: origin, Title: in.Title, Objective: in.Objective})
 			}},
 		&proposal{app: a, name: "propose_resume",
@@ -440,12 +449,14 @@ func (a *App) proposals() []tools.Tool {
 			},
 			describe: func(args json.RawMessage) (string, string) {
 				var in target
-				json.Unmarshal(args, &in)
+				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				return "Resume " + a.nameOf(in.AssignmentID), "Work on it starts again."
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
 				var in target
-				json.Unmarshal(args, &in)
+				if err := json.Unmarshal(args, &in); err != nil {
+					return "", err
+				}
 				return in.AssignmentID, a.Assignments.ResumeTx(ctx, tx, in.AssignmentID, "owner")
 			}},
 		&pauser{app: a},
@@ -641,7 +652,7 @@ func (a *App) describePolicy(args json.RawMessage) (string, string) {
 		target
 		Policy policy.Policy `json:"policy"`
 	}
-	json.Unmarshal(args, &in)
+	_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 	current, err := a.Assignments.Get(context.Background(), in.AssignmentID)
 	if err != nil {
 		return "New policy for " + in.AssignmentID, "(assignment not found)"
@@ -773,7 +784,7 @@ func (a *App) EditProposal(ctx context.Context, approvalID string, args json.Raw
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	id, err := p.apply(ctx, tx, args, "edit:"+approvalID)
 	if err != nil {
 		return "", err

@@ -35,7 +35,9 @@ func newChat() (*fake, *chat) {
 			Text     string            `json:"text"`
 			Metadata map[string]string `json:"metadata"`
 		}
-		json.Unmarshal(req.Params.Arguments, &in)
+		if err := json.Unmarshal(req.Params.Arguments, &in); err != nil {
+			return nil, err
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.attempt++
@@ -53,7 +55,9 @@ func newChat() (*fake, *chat) {
 		var in struct {
 			Ref string `json:"client_ref"`
 		}
-		json.Unmarshal(req.Params.Arguments, &in)
+		if err := json.Unmarshal(req.Params.Arguments, &in); err != nil {
+			return nil, err
+		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.lookups++
@@ -95,12 +99,12 @@ func TestLookupFindsAWriteThatHappenedBeforeTheError(t *testing.T) {
 		t.Fatalf("status = %s (%s), want succeeded through the lookup", status, out.Content)
 	}
 	var external string
-	w.app.DB.QueryRow(`SELECT COALESCE(external_id, '') FROM actions WHERE tool_name = 'fake__post'`).Scan(&external)
+	scan(t, w.app.DB.QueryRow(`SELECT COALESCE(external_id, '') FROM actions WHERE tool_name = 'fake__post'`), &external)
 	if posts, _ := c.count(); posts != 1 || !strings.HasPrefix(external, "msg-") {
 		t.Fatalf("posts = %d, external id %q; want one post found by its marker", posts, external)
 	}
 	var stored string
-	w.app.DB.QueryRow(`SELECT arguments_json FROM actions WHERE tool_name = 'fake__post'`).Scan(&stored)
+	scan(t, w.app.DB.QueryRow(`SELECT arguments_json FROM actions WHERE tool_name = 'fake__post'`), &stored)
 	if strings.Contains(stored, "agentd-") {
 		t.Fatal("the marker was written into the action's arguments; approvals would no longer match")
 	}
@@ -124,7 +128,9 @@ func TestLookupMissIsNotProof(t *testing.T) {
 	c.posts[markerFor("run_1:1:call_1")] = "hello"
 	c.mu.Unlock()
 	w.clock.Advance(2 * time.Minute)
-	system.Halt(context.Background(), w.app.DB, w.clock.Now(), "test", "stop")
+	if err := system.Halt(context.Background(), w.app.DB, w.clock.Now(), "test", "stop"); err != nil {
+		t.Fatal(err)
+	}
 	_, before := c.count()
 	if settled, err := w.app.Gateway.Recheck(context.Background()); err != nil || len(settled) != 0 {
 		t.Fatalf("recheck while halted = %+v, %v", settled, err)
@@ -132,7 +138,9 @@ func TestLookupMissIsNotProof(t *testing.T) {
 	if _, after := c.count(); after != before {
 		t.Fatal("a reconcile lookup ran during an emergency stop")
 	}
-	system.Resume(context.Background(), w.app.DB, w.clock.Now(), "test")
+	if err := system.Resume(context.Background(), w.app.DB, w.clock.Now(), "test"); err != nil {
+		t.Fatal(err)
+	}
 	settled, err := w.app.Gateway.Recheck(context.Background())
 	if err != nil || len(settled) != 1 || !settled[0].Happened {
 		t.Fatalf("recheck = %+v, %v; want the late write confirmed", settled, err)
@@ -156,14 +164,15 @@ func TestAuthoritativeMissAfterAWhileMeansNotHappened(t *testing.T) {
 		t.Fatalf("recheck = %+v, %v; want settled as not happened", settled, err)
 	}
 	var status string
-	w.app.DB.QueryRow(`SELECT status FROM actions WHERE tool_name = 'fake__post'`).Scan(&status)
+	scan(t, w.app.DB.QueryRow(`SELECT status FROM actions WHERE tool_name = 'fake__post'`), &status)
 	if status != gateway.Failed || c.attempt != 1 {
 		t.Fatalf("status %s after %d attempts; want failed and no automatic retry", status, c.attempt)
 	}
 }
 
 func TestMarkerIsStablePerActionAndRefusedFromTheModel(t *testing.T) {
-	if markerFor("run:1:a") != markerFor("run:1:a") || markerFor("run:1:a") == markerFor("run:1:b") {
+	first, again := markerFor("run:1:a"), markerFor("run:1:a")
+	if first != again || first == markerFor("run:1:b") {
 		t.Fatal("markers must repeat for one action and differ between actions")
 	}
 	f, c := newChat()

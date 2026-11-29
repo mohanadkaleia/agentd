@@ -129,6 +129,7 @@ func (r *Runtime) contain(ctx context.Context, lease tasks.Lease, p any) error {
 	return fmt.Errorf("%w\n%s", r.fail(ctx, lease, task, cause), stack)
 }
 
+//nolint:gocyclo // the step loop is the task state machine; keeping every release decision in one loop keeps the lease renew/fence order (invariant 14) visible
 func (r *Runtime) execute(parent context.Context, lease tasks.Lease) error {
 	ctx, stopHeartbeat := r.heartbeat(parent, lease)
 	defer stopHeartbeat()
@@ -420,7 +421,9 @@ func (r *Runtime) fail(ctx context.Context, lease tasks.Lease, task tasks.Task, 
 		return cause
 	}
 	if ctx.Err() != nil {
-		r.Tasks.Release(context.WithoutCancel(ctx), lease, tasks.Release{Status: tasks.Ready})
+		if err := r.Tasks.Release(context.WithoutCancel(ctx), lease, tasks.Release{Status: tasks.Ready}); err != nil {
+			return errors.Join(cause, err)
+		}
 		return cause
 	}
 	rel := tasks.Release{

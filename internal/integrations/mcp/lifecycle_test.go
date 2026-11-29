@@ -28,7 +28,9 @@ func childPid(t *testing.T, tool tools.Tool) int {
 		t.Fatal(err)
 	}
 	var out struct{ Content string }
-	json.Unmarshal(res.Output, &out)
+	if err := json.Unmarshal(res.Output, &out); err != nil {
+		t.Fatal(err)
+	}
 	pid, _ := strconv.Atoi(out.Content)
 	return pid
 }
@@ -69,7 +71,9 @@ func TestCrashedChildIsRestarted(t *testing.T) {
 		t.Fatalf("state = %s, want ready", state(t, s))
 	}
 
-	syscall.Kill(first, syscall.SIGKILL)
+	if err := syscall.Kill(first, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
 	eventually(t, "a new child process", func() bool {
 		if s.live() == nil {
 			return false
@@ -81,7 +85,7 @@ func TestCrashedChildIsRestarted(t *testing.T) {
 		t.Fatalf("state after restart = %s, want ready", state(t, s))
 	}
 	var readies int
-	s.store.db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE operation = 'mcp.server_ready'`).Scan(&readies)
+	scan(t, s.store.db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE operation = 'mcp.server_ready'`), &readies)
 	if readies != 1 {
 		t.Fatalf("mcp.server_ready audit entries = %d, want 1 (the restart; the start awaited review)", readies)
 	}
@@ -89,7 +93,9 @@ func TestCrashedChildIsRestarted(t *testing.T) {
 
 func jsonContains(raw json.RawMessage, s string) bool {
 	var out struct{ Content string }
-	json.Unmarshal(raw, &out)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return false
+	}
 	return out.Content == s
 }
 
@@ -221,7 +227,9 @@ func TestEmergencyStopSendsNothing(t *testing.T) {
 	if len(w.fake.recorded()) != 0 {
 		t.Fatal("a call reached the server during an emergency stop")
 	}
-	system.Resume(context.Background(), w.app.DB, time.Now(), "test")
+	if err := system.Resume(context.Background(), w.app.DB, time.Now(), "test"); err != nil {
+		t.Fatal(err)
+	}
 	if _, status := w.rehandle(1, "fake__echo", `{}`); status != gateway.Succeeded {
 		t.Fatalf("after resume = %s, want succeeded", status)
 	}
@@ -254,7 +262,9 @@ func TestToolsOfADroppedServerWait(t *testing.T) {
 	if !tools.Ready(pid) {
 		t.Fatal("accepted tool of a connected server is not offered")
 	}
-	syscall.Kill(childPid(t, pid), syscall.SIGKILL)
+	if err := syscall.Kill(childPid(t, pid), syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
 	eventually(t, "the session to drop", func() bool { return s.live() == nil })
 	if _, reason := pid.(tools.Pinned).Pin(); reason == "" || tools.Ready(pid) {
 		t.Fatalf("tool of a dropped server: reason %q, want it unavailable so calls wait", reason)

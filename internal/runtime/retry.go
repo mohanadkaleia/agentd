@@ -25,7 +25,7 @@ func (r *Runtime) Retry(ctx context.Context, taskID, by, note string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 
 	var status, assignmentID string
 	if err := tx.QueryRowContext(ctx, `SELECT status, assignment_id FROM tasks WHERE id = ?`, taskID).Scan(&status, &assignmentID); err != nil {

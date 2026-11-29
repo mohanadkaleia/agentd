@@ -97,13 +97,14 @@ func gmailCommand(ctx context.Context, args []string) error {
 		defer cancel()
 		creds, err = gmail.Authorize(authCtx, creds, func(url string) error {
 			fmt.Println("Opening your browser to connect Gmail. If it does not open, visit:\n" + url)
-			exec.Command("/usr/bin/open", url).Run()
+			// The URL is printed above, so the owner can open it by hand if this fails.
+			_ = exec.CommandContext(authCtx, "/usr/bin/open", url).Run() //nolint:gosec // fixed binary, the sign-in URL is one argument, no shell
 			return nil
 		})
 		if err != nil {
 			return err
 		}
-		raw, _ := json.Marshal(creds)
+		raw, _ := json.Marshal(creds) //nolint:gosec // the client secret is meant to be serialized: it goes straight into the keychain
 		if err := keychainStoreHex("agentd", gmailKeychainAccount, raw); err != nil {
 			return err
 		}

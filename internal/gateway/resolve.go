@@ -33,14 +33,16 @@ func (g *Gateway) Resolve(ctx context.Context, actionID string, happened bool, b
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	var assignmentID string
 	err = tx.QueryRowContext(ctx, `UPDATE actions SET status = ?, result_json = ?, updated_at = ?
 		WHERE id = ? AND status = 'needs_reconciliation' RETURNING assignment_id`,
 		outcome, string(result), now.UnixMilli(), actionID).Scan(&assignmentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		var exists int
-		tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM actions WHERE id = ?`, actionID).Scan(&exists)
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM actions WHERE id = ?`, actionID).Scan(&exists); err != nil {
+			return fmt.Errorf("look up action %s: %w", actionID, err)
+		}
 		if exists == 0 {
 			return sql.ErrNoRows
 		}

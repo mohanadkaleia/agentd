@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -38,13 +39,13 @@ func keychainSecret(service, account string) string {
 		if err != nil {
 			return ""
 		}
-		b, err := os.ReadFile(path)
+		b, err := os.ReadFile(path) //nolint:gosec // path is the account's file inside the owner-only secrets directory, checked by secretFile
 		if err != nil {
 			return ""
 		}
 		return strings.TrimSpace(string(b))
 	}
-	out, err := exec.Command("/usr/bin/security", "find-generic-password", "-s", service, "-a", account, "-w").Output()
+	out, err := exec.CommandContext(context.Background(), "/usr/bin/security", "find-generic-password", "-s", service, "-a", account, "-w").Output() //nolint:gosec // fixed binary, explicit argument list, no shell
 	if err != nil {
 		return ""
 	}
@@ -63,10 +64,10 @@ func keychainStoreHex(service, account string, secret []byte) error {
 		}
 		return os.Rename(tmp, path)
 	}
-	cmd := exec.Command("/usr/bin/security", "-i")
+	cmd := exec.CommandContext(context.Background(), "/usr/bin/security", "-i")
 	cmd.Stdin = strings.NewReader(fmt.Sprintf("add-generic-password -U -s %s -a %s -w %s\n", service, account, hex.EncodeToString(secret)))
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("keychain: %v: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("keychain: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -92,10 +93,10 @@ func keychainStore(service, account, secret string) error {
 		return fmt.Errorf("invalid secret name %q", account)
 	}
 	quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(secret)
-	cmd := exec.Command("/usr/bin/security", "-i")
+	cmd := exec.CommandContext(context.Background(), "/usr/bin/security", "-i")
 	cmd.Stdin = strings.NewReader(fmt.Sprintf("add-generic-password -U -s %s -a %s -w \"%s\"\n", service, account, quoted))
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("keychain: %v: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("keychain: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -120,8 +121,8 @@ func keychainDelete(service, account string) error {
 		}
 		return nil
 	}
-	if out, err := exec.Command("/usr/bin/security", "delete-generic-password", "-s", service, "-a", account).CombinedOutput(); err != nil {
-		return fmt.Errorf("keychain: %v: %s", err, strings.TrimSpace(string(out)))
+	if out, err := exec.CommandContext(context.Background(), "/usr/bin/security", "delete-generic-password", "-s", service, "-a", account).CombinedOutput(); err != nil { //nolint:gosec // fixed binary, explicit argument list, no shell
+		return fmt.Errorf("keychain: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

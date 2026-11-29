@@ -141,7 +141,7 @@ func (s *Store) Create(ctx context.Context, t NewTask) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	id, err := s.CreateTx(ctx, tx, t)
 	if err != nil {
 		return "", err
@@ -315,7 +315,7 @@ func (s *Store) claim(ctx context.Context, owner string, ttl time.Duration, minP
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 
 	exhausted, err := tx.QueryContext(ctx, `UPDATE tasks
 		SET status = 'blocked', lease_owner = NULL, lease_until = NULL, version = version + 1,
@@ -441,7 +441,7 @@ func (s *Store) Release(ctx context.Context, l Lease, r Release) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	var assignment, status string
 	err = tx.QueryRowContext(ctx, `UPDATE tasks
 				SET status = CASE WHEN ? IN ('waiting_event', 'waiting_approval') AND wake_pending = 1 THEN 'ready' ELSE ? END,
@@ -490,7 +490,7 @@ func (s *Store) Cancel(ctx context.Context, id, actor string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	var assignment string
 	err = tx.QueryRowContext(ctx, `UPDATE tasks SET status = 'cancelled', lease_owner = NULL, lease_until = NULL,
 		version = version + 1, updated_at = ?

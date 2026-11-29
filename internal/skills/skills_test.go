@@ -9,8 +9,12 @@ import (
 
 func TestLoadDirAndPrompt(t *testing.T) {
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "research.md"), []byte("Check two independent sources.\n"), 0o600)
-	os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("ignored"), 0o600)
+	if err := os.WriteFile(filepath.Join(dir, "research.md"), []byte("Check two independent sources.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("ignored"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	r := Registry{}
 	if err := LoadDir(r, dir); err != nil {
 		t.Fatal(err)

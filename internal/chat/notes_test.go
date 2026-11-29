@@ -113,7 +113,9 @@ func TestNoteSurvivesACrashMidToolCall(t *testing.T) {
 			panic("killed mid tool call")
 		}
 	}
-	w.app.Runtime.RunOnce(w.ctx, "first")
+	if _, err := w.app.Runtime.RunOnce(w.ctx, "first"); err == nil {
+		t.Fatal("the simulated crash returned no error")
+	}
 	w.clock.Advance(time.Minute)
 	w.drainAll()
 	if at := notes(w.transcript(task)); len(at) != 1 {
@@ -124,16 +126,16 @@ func TestNoteSurvivesACrashMidToolCall(t *testing.T) {
 func TestNoteByTaskState(t *testing.T) {
 	w := newCardWorld(t)
 	_, task := w.job(nil)
-	w.app.DB.Exec(`UPDATE tasks SET status = 'waiting_event' WHERE id = ?`, task)
+	w.exec(`UPDATE tasks SET status = 'waiting_event' WHERE id = ?`, task)
 	w.tell(task, "wake up")
 	if got, _ := w.app.Tasks.Get(w.ctx, task); got.Status != tasks.Ready {
 		t.Fatalf("waiting_event task after a note: %s", got.Status)
 	}
-	w.app.DB.Exec(`UPDATE tasks SET status = 'waiting_approval' WHERE id = ?`, task)
+	w.exec(`UPDATE tasks SET status = 'waiting_approval' WHERE id = ?`, task)
 	if when := w.tell(task, "after the approval"); !strings.Contains(when, "once that is decided") {
 		t.Fatalf("note to a task waiting for approval said %q", when)
 	}
-	w.app.DB.Exec(`UPDATE tasks SET status = 'completed' WHERE id = ?`, task)
+	w.exec(`UPDATE tasks SET status = 'completed' WHERE id = ?`, task)
 	if _, _, err := w.app.Runtime.Tell(w.ctx, runtime.Note{Target: task, Text: "too late", By: "owner"}); !errors.Is(err, runtime.ErrTaskFinished) {
 		t.Fatalf("note to a completed task = %v", err)
 	}
@@ -159,7 +161,9 @@ func TestForwardCopiesTheOwnersWordsOnly(t *testing.T) {
 		t.Fatalf("second forward = %s", got)
 	}
 	var body string
-	w.app.DB.QueryRow(`SELECT body FROM owner_notes WHERE task_id = ?`, task).Scan(&body)
+	if err := w.app.DB.QueryRow(`SELECT body FROM owner_notes WHERE task_id = ?`, task).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
 	if body != owner.Text() {
 		t.Fatalf("delivered %q, want the owner's text byte for byte", body)
 	}
@@ -245,7 +249,9 @@ func TestAskTwiceAfterACrashMakesOneQuestion(t *testing.T) {
 			panic("killed after asking")
 		}
 	}
-	w.app.Runtime.RunOnce(w.ctx, "first")
+	if _, err := w.app.Runtime.RunOnce(w.ctx, "first"); err == nil {
+		t.Fatal("the simulated crash returned no error")
+	}
 	w.clock.Advance(time.Minute)
 	w.drainAll()
 	if n := w.count(`SELECT COUNT(*) FROM questions WHERE task_id = ?`, task); n != 1 {
@@ -279,25 +285,33 @@ func TestQuestionLimits(t *testing.T) {
 	w := newCardWorld(t)
 	project, _ := w.asking(`{"question":"one"}`)
 	for range ask.MaxOpen {
-		w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "more", Objective: "o"})
+		if _, err := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "more", Objective: "o"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	w.drainAll()
 	if n := w.count(`SELECT COUNT(*) FROM questions WHERE status = 'open'`); n != ask.MaxOpen {
 		t.Fatalf("open questions = %d, want the cap of %d", n, ask.MaxOpen)
 	}
 	var capped string
-	w.app.DB.QueryRow(`SELECT result_json FROM actions WHERE tool_name = ? AND status = 'failed'`, ask.Name).Scan(&capped)
+	if err := w.app.DB.QueryRow(`SELECT result_json FROM actions WHERE tool_name = ? AND status = 'failed'`, ask.Name).Scan(&capped); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(capped, "already waiting") {
 		t.Fatalf("over the cap: %s", capped)
 	}
-	w.app.DB.Exec(`UPDATE questions SET status = 'answered', answer = 'x'`)
-	w.app.DB.Exec(`UPDATE actions SET status = 'succeeded' WHERE tool_name = ?`, ask.Name)
+	w.exec(`UPDATE questions SET status = 'answered', answer = 'x'`)
+	w.exec(`UPDATE actions SET status = 'succeeded' WHERE tool_name = ?`, ask.Name)
 	for range 3 {
-		w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "even more", Objective: "o"})
+		if _, err := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "even more", Objective: "o"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	w.drainAll()
 	var limited int
-	w.app.DB.QueryRow(`SELECT COUNT(*) FROM actions WHERE tool_name = ? AND result_json LIKE '%rate limit%'`, ask.Name).Scan(&limited)
+	if err := w.app.DB.QueryRow(`SELECT COUNT(*) FROM actions WHERE tool_name = ? AND result_json LIKE '%rate limit%'`, ask.Name).Scan(&limited); err != nil {
+		t.Fatal(err)
+	}
 	if limited == 0 {
 		t.Fatal("the default rate limit of 5 questions a day was not applied")
 	}
@@ -314,7 +328,9 @@ func TestOnlyAssignmentsWithARuleMayAsk(t *testing.T) {
 	}
 	w.drainAll()
 	var status string
-	w.app.DB.QueryRow(`SELECT status FROM actions WHERE task_id = ?`, task).Scan(&status)
+	if err := w.app.DB.QueryRow(`SELECT status FROM actions WHERE task_id = ?`, task).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
 	if status != "denied" || w.count(`SELECT COUNT(*) FROM questions`) != 0 {
 		t.Fatalf("ask without a rule = %s", status)
 	}
@@ -333,7 +349,9 @@ func TestOverdueWorkWaitingOnAQuestionNamesIt(t *testing.T) {
 		Every: 24 * time.Hour, Evidence: watchdog.Evidence{Delivered: "brief:"}}); err != nil {
 		t.Fatal(err)
 	}
-	w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: watch, Title: "brief", Objective: "o"})
+	if _, err := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: watch, Title: "brief", Objective: "o"}); err != nil {
+		t.Fatal(err)
+	}
 	w.model.reply = func(model.Request) (model.Message, error) {
 		return model.Message{ToolCalls: []model.ToolCall{{ID: "q", Name: ask.Name, Arguments: json.RawMessage(`{"question":"Which topics today?"}`)}}}, nil
 	}
@@ -343,7 +361,9 @@ func TestOverdueWorkWaitingOnAQuestionNamesIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	var title, body string
-	w.app.DB.QueryRow(`SELECT title, body FROM notifications WHERE dedup_key LIKE '%:question:%'`).Scan(&title, &body)
+	if err := w.app.DB.QueryRow(`SELECT title, body FROM notifications WHERE dedup_key LIKE '%:question:%'`).Scan(&title, &body); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(body, "Which topics today?") {
 		t.Fatalf("escalation = %q / %q", title, body)
 	}

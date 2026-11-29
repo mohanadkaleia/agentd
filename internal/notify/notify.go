@@ -66,7 +66,7 @@ func (o *Outbox) Notify(ctx context.Context, n Notification) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 
 	var existing Result
 	err = tx.QueryRowContext(ctx, `SELECT id, status, COALESCE(suppressed_reason, '') FROM notifications
@@ -116,7 +116,7 @@ func (o *Outbox) MarkDelivered(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	var assignmentID string
 	err = tx.QueryRowContext(ctx, `UPDATE notifications SET status = 'delivered', delivered_at = ?
 		WHERE id = ? AND status = 'pending' RETURNING assignment_id`, now.UnixMilli(), id).Scan(&assignmentID)
@@ -191,7 +191,7 @@ func parse(args json.RawMessage) (toolArgs, error) {
 func (t *Tool) Execute(ctx context.Context, call tools.Invocation) (tools.Result, error) {
 	in, err := parse(call.Arguments)
 	if err != nil {
-		return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
 	res, err := t.Outbox.Notify(ctx, Notification{
 		AssignmentID: call.AssignmentID, TaskID: call.TaskID, ActionID: call.ActionID, DedupKey: in.DedupKey,

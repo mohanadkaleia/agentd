@@ -80,7 +80,7 @@ func (d *Deliverer) suppressEnded(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	rows, err := tx.QueryContext(ctx, `UPDATE notifications SET status = 'suppressed', suppressed_reason = 'assignment ended before delivery'
 		WHERE status = 'pending' AND assignment_id IN (SELECT id FROM assignments WHERE status IN ('revoked', 'cancelled'))
 		RETURNING id, assignment_id`)
@@ -128,7 +128,7 @@ func (d *Deliverer) settle(ctx context.Context, m Message, attempts int, ref str
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	var assignmentID string
 	switch {
 	case sendErr == nil:

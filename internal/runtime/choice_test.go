@@ -2,6 +2,7 @@ package runtime_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -103,12 +104,14 @@ func (c *catalogue) run(assignment string, nt tasks.NewTask) (string, string) {
 func (c *catalogue) drain(task string) string {
 	c.t.Helper()
 	for range 10 {
-		c.app.Runtime.RunOnce(c.ctx, "w")
+		_, _ = c.app.Runtime.RunOnce(c.ctx, "w") // attempts may fail on purpose; callers check the run that results
 		c.clock.Advance(time.Minute)
 	}
 	var model, chosen string
-	c.app.DB.QueryRow(`SELECT r.model_id, COALESCE((SELECT payload_json FROM audit_log WHERE operation = 'run.model_selected' AND object_id = r.id), '')
-		FROM runs r WHERE r.task_id = ? ORDER BY r.started_at DESC LIMIT 1`, task).Scan(&model, &chosen)
+	if err := c.app.DB.QueryRow(`SELECT r.model_id, COALESCE((SELECT payload_json FROM audit_log WHERE operation = 'run.model_selected' AND object_id = r.id), '')
+		FROM runs r WHERE r.task_id = ? ORDER BY r.started_at DESC LIMIT 1`, task).Scan(&model, &chosen); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		c.t.Fatal(err) // no run at all is a valid outcome: the task was blocked before one opened
+	}
 	return model + " " + chosen
 }
 
@@ -221,9 +224,13 @@ func TestChatTurnsAreFastAndScheduledWorkTakesItsTier(t *testing.T) {
 	if _, err := c.app.Scheduler.AddSchedule(c.ctx, schedule(p, "strong")); err != nil {
 		t.Fatal(err)
 	}
-	c.app.Scheduler.Tick(c.ctx)
+	if err := c.app.Scheduler.Tick(c.ctx); err != nil {
+		t.Fatal(err)
+	}
 	var task string
-	c.app.DB.QueryRow(`SELECT id FROM tasks WHERE assignment_id = ?`, p).Scan(&task)
+	if err := c.app.DB.QueryRow(`SELECT id FROM tasks WHERE assignment_id = ?`, p).Scan(&task); err != nil {
+		t.Fatal(err)
+	}
 	if got := c.drain(task); !strings.HasPrefix(got, "anthropic/claude ") {
 		t.Fatalf("scheduled strong task = %s", got)
 	}
@@ -255,7 +262,9 @@ func TestAFailedRunEscalatesOneTier(t *testing.T) {
 		t.Fatalf("after a failed run: tier %q, status %s, later calls on %v", task.ModelTier, task.Status, used)
 	}
 	owned, _ := c.app.Tasks.Create(c.ctx, tasks.NewTask{AssignmentID: p, Title: "t", Objective: "o", ModelTier: "fast"})
-	c.app.Runtime.SetTaskModel(c.ctx, owned, "small", "owner")
+	if _, err := c.app.Runtime.SetTaskModel(c.ctx, owned, "small", "owner"); err != nil {
+		t.Fatal(err)
+	}
 	calls = 0
 	c.drain(owned)
 	if got, _ := c.app.Tasks.Get(c.ctx, owned); got.ModelTier != "fast" {
@@ -284,7 +293,9 @@ func TestAnOverrideMidRunWaitsForTheNextRunWhenTheTranscriptIsPrivate(t *testing
 	c.app.Runtime.Fallbacks[1].Provider = scriptedNative(func() model.Message {
 		steps++
 		if steps == 1 {
-			c.app.Runtime.SetTaskModel(c.ctx, id, "small", "owner")
+			if _, err := c.app.Runtime.SetTaskModel(c.ctx, id, "small", "owner"); err != nil {
+				t.Error(err)
+			}
 			return model.Message{ToolCalls: []model.ToolCall{{ID: "x", Name: "update_state", Arguments: json.RawMessage(`{"state":{}}`)}},
 				Native: &model.Native{Provider: "anthropic", Payload: json.RawMessage(`{}`)}}
 		}
@@ -292,7 +303,9 @@ func TestAnOverrideMidRunWaitsForTheNextRunWhenTheTranscriptIsPrivate(t *testing
 	})
 	c.drain(id)
 	var switched int
-	c.app.DB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE operation = 'run.model_switched'`).Scan(&switched)
+	if err := c.app.DB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE operation = 'run.model_switched'`).Scan(&switched); err != nil {
+		t.Fatal(err)
+	}
 	if switched != 0 {
 		t.Fatal("a run holding provider-private data switched model")
 	}
@@ -324,14 +337,18 @@ func TestAnOverrideMidRunSwitchesAtTheNextStepWithoutPrivateData(t *testing.T) {
 	c.app.Runtime.Model = scriptedNative(func() model.Message {
 		steps++
 		if steps == 1 {
-			c.app.Runtime.SetTaskModel(c.ctx, id, "big", "owner")
+			if _, err := c.app.Runtime.SetTaskModel(c.ctx, id, "big", "owner"); err != nil {
+				t.Error(err)
+			}
 			return model.Message{ToolCalls: []model.ToolCall{{ID: "x", Name: "update_state", Arguments: json.RawMessage(`{"state":{}}`)}}}
 		}
 		return model.Message{Content: "small again?"}
 	})
 	c.drain(id)
 	var switched int
-	c.app.DB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE operation = 'run.model_switched'`).Scan(&switched)
+	if err := c.app.DB.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE operation = 'run.model_switched'`).Scan(&switched); err != nil {
+		t.Fatal(err)
+	}
 	c.mu.Lock()
 	used := slices.Clone(c.used)
 	c.mu.Unlock()

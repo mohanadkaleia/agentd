@@ -127,7 +127,9 @@ func TestDeltasArriveInOrderAndMakeTheReply(t *testing.T) {
 		t.Fatalf("stored replies = %q", r)
 	}
 	var stored int
-	w.app.DB.QueryRow(`SELECT COUNT(*) FROM run_messages WHERE message_json LIKE '%"role":"assistant"%'`).Scan(&stored)
+	if err := w.app.DB.QueryRow(`SELECT COUNT(*) FROM run_messages WHERE message_json LIKE '%"role":"assistant"%'`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
 	if stored != 1 {
 		t.Fatalf("assistant messages stored = %d; deltas must not be checkpointed", stored)
 	}
@@ -136,7 +138,9 @@ func TestDeltasArriveInOrderAndMakeTheReply(t *testing.T) {
 func TestOnlyInteractiveTurnsStream(t *testing.T) {
 	w := newStreamWorld(t, "done", 2)
 	project, _ := w.app.Assignments.CreateProject(w.ctx, assignments.NewProject{Name: "p", Objective: "o"})
-	w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "t", Objective: "o"})
+	if _, err := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "t", Objective: "o"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := w.app.Runtime.RunOnce(w.ctx, "worker"); err != nil {
 		t.Fatal(err)
 	}
@@ -212,8 +216,12 @@ func TestKilledMidStreamLeavesNoPartialReply(t *testing.T) {
 		t.Fatalf("replies after restart = %q", r)
 	}
 	var runs, assistant int
-	w.app.DB.QueryRow(`SELECT COUNT(*) FROM runs`).Scan(&runs)
-	w.app.DB.QueryRow(`SELECT COUNT(*) FROM run_messages WHERE message_json LIKE '%"role":"assistant"%'`).Scan(&assistant)
+	if err := w.app.DB.QueryRow(`SELECT COUNT(*) FROM runs`).Scan(&runs); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.app.DB.QueryRow(`SELECT COUNT(*) FROM run_messages WHERE message_json LIKE '%"role":"assistant"%'`).Scan(&assistant); err != nil {
+		t.Fatal(err)
+	}
 	if runs != 1 || assistant != 1 {
 		t.Fatalf("runs %d, assistant messages %d; want one run with one final message", runs, assistant)
 	}
@@ -240,14 +248,18 @@ func TestStreamedCallsAreBudgetedLikeAnyOther(t *testing.T) {
 		t.Fatal(err)
 	}
 	var status string
-	w.app.DB.QueryRow(`SELECT status FROM model_reservations`).Scan(&status)
+	if err := w.app.DB.QueryRow(`SELECT status FROM model_reservations`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
 	if status != "settled" {
 		t.Fatalf("reservation after a stream = %q", status)
 	}
 	w.model.Fail, w.model.FailAfter = errors.New("reset"), 1
 	w.ask("again")
-	w.turn()
-	w.app.DB.QueryRow(`SELECT status FROM model_reservations ORDER BY id DESC LIMIT 1`).Scan(&status)
+	_ = w.turn() // the stream fails on purpose; the reservation status is what is checked
+	if err := w.app.DB.QueryRow(`SELECT status FROM model_reservations ORDER BY id DESC LIMIT 1`).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
 	if status != "unknown" {
 		t.Fatalf("reservation after a failed stream = %q, want it kept as unknown", status)
 	}
@@ -259,11 +271,17 @@ func TestEmergencyStopDuringAStreamRunsNoToolCall(t *testing.T) {
 	w.model.Script = func(req model.Request) model.Message {
 		return model.Message{Content: "Let me look.", ToolCalls: []model.ToolCall{{ID: "c", Name: "list_assignments", Arguments: calls}}}
 	}
-	w.model.onDelta = func() { system.Halt(w.ctx, w.app.DB, w.clock.Now(), "owner", "stop now") }
+	w.model.onDelta = func() {
+		if err := system.Halt(w.ctx, w.app.DB, w.clock.Now(), "owner", "stop now"); err != nil {
+			t.Error(err)
+		}
+	}
 	w.ask("what is going on?")
-	w.turn()
+	_ = w.turn() // the halt lands mid-stream; the actions table is what is checked
 	var ran int
-	w.app.DB.QueryRow(`SELECT COUNT(*) FROM actions WHERE status IN ('dispatching', 'succeeded')`).Scan(&ran)
+	if err := w.app.DB.QueryRow(`SELECT COUNT(*) FROM actions WHERE status IN ('dispatching', 'succeeded')`).Scan(&ran); err != nil {
+		t.Fatal(err)
+	}
 	if ran != 0 {
 		t.Fatalf("%d tool calls ran after the emergency stop", ran)
 	}

@@ -196,7 +196,7 @@ func (e *Evaluator) record(ctx context.Context, a assignments.Assignment, criter
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	res, err := tx.ExecContext(ctx, `INSERT INTO criterion_evidence (assignment_id, criterion_id, kind, event_id, actor, note, policy_version, observed_at)
 		VALUES (?, ?, ?, NULLIF(?, ''), ?, NULLIF(?, ''), ?, ?) ON CONFLICT (assignment_id, criterion_id) DO NOTHING`,
 		a.ID, criterionID, kind, eventID, actor, note, a.PolicyVersion, now.UnixMilli())

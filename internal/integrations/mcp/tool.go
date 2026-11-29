@@ -105,7 +105,7 @@ func (t *Tool) Execute(ctx context.Context, call tools.Invocation) (tools.Result
 	if t.rule != nil {
 		marked, err := withMarker(call.Arguments, t.rule.Marker.Arg, markerFor(call.IdempotencyKey))
 		if err != nil {
-			return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+			return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 		}
 		args = marked
 	}
@@ -115,7 +115,7 @@ func (t *Tool) Execute(ctx context.Context, call tools.Invocation) (tools.Result
 		go t.server.closeSession(cs)
 	}
 	if err != nil && denied.Load() {
-		return tools.Result{}, fmt.Errorf("%w: the server refused agentd's credentials: %v", tools.ErrNotExecuted, err)
+		return tools.Result{}, fmt.Errorf("%w: the server refused agentd's credentials: %w", tools.ErrNotExecuted, err)
 	}
 	if err != nil {
 		var wire *jsonrpc.Error
@@ -123,7 +123,7 @@ func (t *Tool) Execute(ctx context.Context, call tools.Invocation) (tools.Result
 			return tools.Result{}, fmt.Errorf("%w: %s", tools.ErrNotExecuted, wire.Message)
 		}
 		if errors.Is(err, errNotSent) || errors.Is(err, errNeedsAuth) {
-			return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+			return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 		}
 		return tools.Result{}, fmt.Errorf("mcp %s: %w", t.def.Name, err)
 	}
@@ -177,9 +177,9 @@ func (t *Tool) lookup(ctx context.Context, call tools.Invocation) (tools.Result,
 	var found any
 	if res.StructuredContent != nil {
 		b, _ := json.Marshal(res.StructuredContent)
-		json.Unmarshal(b, &found)
+		_ = json.Unmarshal(b, &found) // b was just marshalled, so it is valid JSON
 	} else {
-		json.Unmarshal([]byte(full(res)), &found)
+		_ = json.Unmarshal([]byte(full(res)), &found) // a reply that is not JSON leaves found nil: the marker was not found
 	}
 	if hit := lookupPath(found, r.Lookup.FoundWhen); present(hit) {
 		id := markerFor(call.IdempotencyKey)

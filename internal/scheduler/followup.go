@@ -55,7 +55,7 @@ func parseFollowup(args json.RawMessage) (followupArgs, error) {
 func (f *Followup) Execute(ctx context.Context, call tools.Invocation) (tools.Result, error) {
 	in, err := parseFollowup(call.Arguments)
 	if err != nil {
-		return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
 	origin, err := f.Tasks.Get(ctx, call.TaskID)
 	if err != nil {

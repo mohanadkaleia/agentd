@@ -20,7 +20,7 @@ var Scopes = []string{
 	"https://www.googleapis.com/auth/gmail.compose",
 }
 
-var googleEndpoint = oauth2.Endpoint{
+var googleEndpoint = oauth2.Endpoint{ //nolint:gosec // public Google OAuth endpoint URLs, not credentials
 	AuthURL:  "https://accounts.google.com/o/oauth2/auth",
 	TokenURL: "https://oauth2.googleapis.com/token",
 }
@@ -32,7 +32,7 @@ type Credentials struct {
 }
 
 func ReadClientSecret(path string) (Credentials, error) {
-	body, err := os.ReadFile(path)
+	body, err := os.ReadFile(path) //nolint:gosec // the owner names the client secret file on the command line
 	if err != nil {
 		return Credentials{}, err
 	}
@@ -65,7 +65,7 @@ func Authorize(ctx context.Context, c Credentials, open func(url string) error) 
 }
 
 func authorize(ctx context.Context, c Credentials, endpoint oauth2.Endpoint, open func(string) error) (Credentials, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")
 	if err != nil {
 		return c, err
 	}
@@ -103,7 +103,7 @@ func authorize(ctx context.Context, c Credentials, endpoint oauth2.Endpoint, ope
 			}
 		}
 	})}
-	go srv.Serve(ln)
+	go func() { _ = srv.Serve(ln) }() // returns http.ErrServerClosed when the deferred Close runs
 	defer srv.Close()
 
 	authURL := cfg.AuthCodeURL(state, oauth2.AccessTypeOffline, oauth2.S256ChallengeOption(verifier),

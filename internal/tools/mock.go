@@ -42,7 +42,9 @@ func (WebSearch) Execute(_ context.Context, call Invocation) (Result, error) {
 	var in struct {
 		Query string `json:"query"`
 	}
-	json.Unmarshal(call.Arguments, &in)
+	if err := json.Unmarshal(call.Arguments, &in); err != nil {
+		return Result{}, fmt.Errorf("%w: %w", ErrNotExecuted, err)
+	}
 	out, _ := json.Marshal(map[string]any{
 		"results": []string{fmt.Sprintf("Simulated result for %q: refunds are due within 7 days of a cancelled flight.", in.Query)},
 	})
@@ -106,7 +108,7 @@ func (*Mailbox) Resource(args json.RawMessage) (string, error) {
 func (m *Mailbox) Execute(ctx context.Context, call Invocation) (Result, error) {
 	var in email
 	if err := json.Unmarshal(call.Arguments, &in); err != nil {
-		return Result{}, fmt.Errorf("%w: %v", ErrNotExecuted, err)
+		return Result{}, fmt.Errorf("%w: %w", ErrNotExecuted, err)
 	}
 	messageID := ids.New("msg")
 	_, err := m.DB.ExecContext(ctx, `INSERT INTO mock_mailbox (idempotency_key, message_id, recipient, subject, body, sent_at)
@@ -119,8 +121,11 @@ func (m *Mailbox) Execute(ctx context.Context, call Invocation) (Result, error) 
 		time.Sleep(m.Delay)
 	}
 	res, finding, err := m.Reconcile(ctx, call)
-	if err != nil || finding != Happened {
-		return Result{}, fmt.Errorf("send not confirmed: %v", err)
+	if err != nil {
+		return Result{}, fmt.Errorf("send not confirmed: %w", err)
+	}
+	if finding != Happened {
+		return Result{}, errors.New("send not confirmed")
 	}
 	return res, nil
 }

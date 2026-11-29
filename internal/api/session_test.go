@@ -20,7 +20,9 @@ func browser(t *testing.T, e *env) (*http.Client, string) {
 	}
 	defer res.Body.Close()
 	var body struct{ CSRF string }
-	json.NewDecoder(res.Body).Decode(&body)
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
 	if res.StatusCode != http.StatusOK || body.CSRF == "" {
 		t.Fatalf("login = %d", res.StatusCode)
 	}

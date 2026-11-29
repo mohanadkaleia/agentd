@@ -100,7 +100,7 @@ func (s *Server) pollOnce(ctx context.Context, p Poll, sch *scheduler.Scheduler)
 	var result any
 	if res.StructuredContent != nil {
 		b, _ := json.Marshal(res.StructuredContent)
-		json.Unmarshal(b, &result)
+		_ = json.Unmarshal(b, &result) // b was just marshalled, so it is valid JSON
 	} else if err := json.Unmarshal([]byte(full(res)), &result); err != nil {
 		return 0, fmt.Errorf("%s did not return JSON", p.Tool)
 	}

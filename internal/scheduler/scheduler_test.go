@@ -94,10 +94,16 @@ func TestDuplicateEventsAreIgnored(t *testing.T) {
 func TestRoutesMatchOnPayloadFields(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
-	f.app.Scheduler.Ingest(ctx, reply("msg-1", "some-other-thread"))
-	f.app.Scheduler.Ingest(ctx, scheduler.Event{Source: "gmail", ExternalID: "msg-2", Kind: "email.sent",
-		Payload: json.RawMessage(`{"thread_id":"` + airline.AirlineThread + `"}`)})
-	f.app.Scheduler.Ingest(ctx, reply("msg-3", airline.AirlineThread))
+	if _, _, err := f.app.Scheduler.Ingest(ctx, reply("msg-1", "some-other-thread")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.app.Scheduler.Ingest(ctx, scheduler.Event{Source: "gmail", ExternalID: "msg-2", Kind: "email.sent",
+		Payload: json.RawMessage(`{"thread_id":"` + airline.AirlineThread + `"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.app.Scheduler.Ingest(ctx, reply("msg-3", airline.AirlineThread)); err != nil {
+		t.Fatal(err)
+	}
 	f.tick()
 
 	if got := f.tasksTitled("Handle airline reply"); got != 1 {
@@ -107,7 +113,9 @@ func TestRoutesMatchOnPayloadFields(t *testing.T) {
 		t.Fatalf("unprocessed events = %d, want 0 (ignored ones are still marked processed)", got)
 	}
 	var objective string
-	f.app.DB.QueryRow(`SELECT objective FROM tasks WHERE title = 'Handle airline reply'`).Scan(&objective)
+	if err := f.app.DB.QueryRow(`SELECT objective FROM tasks WHERE title = 'Handle airline reply'`).Scan(&objective); err != nil {
+		t.Fatal(err)
+	}
 	if !json.Valid([]byte(objective[len(objective)-len(`{"subject":"Re: refund","thread_id":"thread-xy123"}`):])) {
 		t.Fatalf("objective does not carry the payload as data: %q", objective)
 	}
@@ -115,7 +123,9 @@ func TestRoutesMatchOnPayloadFields(t *testing.T) {
 
 func TestEventsSurviveRestartBeforeRouting(t *testing.T) {
 	f := setup(t)
-	f.app.Scheduler.Ingest(context.Background(), reply("msg-1", airline.AirlineThread))
+	if _, _, err := f.app.Scheduler.Ingest(context.Background(), reply("msg-1", airline.AirlineThread)); err != nil {
+		t.Fatal(err)
+	}
 	f.restart()
 	f.tick()
 	if got := f.tasksTitled("Handle airline reply"); got != 1 {
@@ -152,7 +162,9 @@ func TestScheduleFiresOnTimeAndSkipsMissedSlots(t *testing.T) {
 		t.Fatalf("after 5 days of downtime fired %d total, want 2 (no catch-up storm)", got)
 	}
 	var next int64
-	f.app.DB.QueryRow(`SELECT next_fire_at FROM schedules`).Scan(&next)
+	if err := f.app.DB.QueryRow(`SELECT next_fire_at FROM schedules`).Scan(&next); err != nil {
+		t.Fatal(err)
+	}
 	if !time.UnixMilli(next).After(f.clock.Now()) {
 		t.Fatal("next_fire_at was not moved into the future")
 	}
@@ -174,7 +186,9 @@ func TestFollowupIsScheduledOnceAndRunsLater(t *testing.T) {
 	}
 	drain()
 	pending, _ := f.app.Gateway.PendingApprovals(ctx)
-	f.app.Gateway.Decide(ctx, pending[0].ID, true, "test")
+	if err := f.app.Gateway.Decide(ctx, pending[0].ID, true, "test"); err != nil {
+		t.Fatal(err)
+	}
 	drain()
 
 	var id string

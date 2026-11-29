@@ -185,7 +185,7 @@ func (s *Scheduler) routeOne(ctx context.Context, e pendingEvent) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 
 	rows, err := tx.QueryContext(ctx, `SELECT r.id, r.assignment_id, r.match_json, COALESCE(r.coalesce_field, ''),
 		COALESCE(r.skills_json, '[]'), r.title, r.objective, r.success_json, COALESCE(r.tier, '')
@@ -220,7 +220,9 @@ func (s *Scheduler) routeOne(ctx context.Context, e pendingEvent) (int, error) {
 	rows.Close()
 
 	var fields map[string]any
-	json.Unmarshal(e.payload, &fields)
+	// A payload that is valid JSON but not an object has no fields to match on, so only
+	// routes with an empty match take it; that is not an error worth stalling the event for.
+	_ = json.Unmarshal(e.payload, &fields)
 	created := 0
 	for _, r := range routes {
 		if !matches(r.match, fields) {
@@ -357,7 +359,7 @@ func (s *Scheduler) fireOne(ctx context.Context, id string, now time.Time) (bool
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	var assignmentID, title, objective, success, skills, tier string
 	var interval, fireAt int64
 	err = tx.QueryRowContext(ctx, `SELECT s.assignment_id, s.title, s.objective, s.success_json, COALESCE(s.skills_json, '[]'),
@@ -365,7 +367,7 @@ func (s *Scheduler) fireOne(ctx context.Context, id string, now time.Time) (bool
 		FROM schedules s JOIN assignments a ON a.id = s.assignment_id
 		WHERE s.id = ? AND s.enabled = 1 AND s.next_fire_at <= ? AND a.status = 'active'`, id, now.UnixMilli()).
 		Scan(&assignmentID, &title, &objective, &success, &skills, &interval, &fireAt, &tier)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
@@ -416,8 +418,12 @@ func (s *Scheduler) Routes(ctx context.Context, assignmentID string) ([]Route, e
 		if err := rows.Scan(&r.Source, &r.Kind, &match, &r.CoalesceField, &skills, &r.Title, &r.Objective, &r.Tier); err != nil {
 			return nil, err
 		}
-		json.Unmarshal([]byte(match), &r.Match)
-		json.Unmarshal([]byte(skills), &r.Skills)
+		if err := json.Unmarshal([]byte(match), &r.Match); err != nil {
+			return nil, fmt.Errorf("route match: %w", err)
+		}
+		if err := json.Unmarshal([]byte(skills), &r.Skills); err != nil {
+			return nil, fmt.Errorf("route skills: %w", err)
+		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
@@ -439,7 +445,9 @@ func (s *Scheduler) Schedules(ctx context.Context, assignmentID string) ([]Sched
 		if err := rows.Scan(&sc.Title, &sc.Objective, &skills, &every, &sc.Tier); err != nil {
 			return nil, err
 		}
-		json.Unmarshal([]byte(skills), &sc.Skills)
+		if err := json.Unmarshal([]byte(skills), &sc.Skills); err != nil {
+			return nil, fmt.Errorf("schedule skills: %w", err)
+		}
 		sc.Every = time.Duration(every) * time.Millisecond
 		out = append(out, sc)
 	}

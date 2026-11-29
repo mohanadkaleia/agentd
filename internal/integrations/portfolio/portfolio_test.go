@@ -78,7 +78,9 @@ func TestToolIsReadOnlyAndFailsHonestly(t *testing.T) {
 		t.Fatalf("missing file err = %v", err)
 	}
 	path := filepath.Join(t.TempDir(), "h.json")
-	os.WriteFile(path, []byte(`{"as_of":"2026-11-21T10:00:00Z","source":"manual","base_currency":"USD","positions":[{"account":"a","symbol":"X","currency":"USD","quantity":"2","price":"5"}]}`), 0o600)
+	if err := os.WriteFile(path, []byte(`{"as_of":"2026-11-21T10:00:00Z","source":"manual","base_currency":"USD","positions":[{"account":"a","symbol":"X","currency":"USD","quantity":"2","price":"5"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	tool.Path = path
 	res, err := tool.Execute(context.Background(), tools.Invocation{})
 	if err != nil || !strings.Contains(string(res.Output), `"total_value_in_base":"10.00"`) {

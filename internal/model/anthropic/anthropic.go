@@ -126,7 +126,7 @@ func (p *Provider) params(req model.Request) (sdk.BetaMessageNewParams, error) {
 		return sdk.BetaMessageNewParams{}, err
 	}
 	params := sdk.BetaMessageNewParams{
-		Model:     sdk.Model(modelID),
+		Model:     modelID,
 		MaxTokens: maxTokens,
 		System:    system,
 		Messages:  messages,
@@ -235,10 +235,10 @@ func toResponse(resp *sdk.BetaMessage) (model.Response, error) {
 	msg.Content = strings.Join(text, "\n")
 	in, out := resp.Usage.InputTokens, resp.Usage.OutputTokens
 	return model.Response{
-		Model:      string(resp.Model),
+		Model:      resp.Model,
 		Message:    msg,
 		StopReason: stopReason(resp.StopReason, len(msg.ToolCalls) > 0),
-		Usage:      model.Usage{InputTokens: in, OutputTokens: out, CostMicros: CostMicros(string(resp.Model), in, out)},
+		Usage:      model.Usage{InputTokens: in, OutputTokens: out, CostMicros: CostMicros(resp.Model, in, out)},
 	}, nil
 }
 

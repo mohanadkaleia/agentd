@@ -100,7 +100,7 @@ func (w *Watchdog) Add(ctx context.Context, o Obligation) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	id, err := w.AddTx(ctx, tx, o)
 	if err != nil {
 		return "", err
@@ -265,6 +265,7 @@ func health(ctx context.Context, db *sql.DB, o Obligation, now time.Time) (Healt
 }
 
 func load(ctx context.Context, db *sql.DB, where string, args ...any) ([]Obligation, error) {
+	//nolint:gosec // G202: where is a constant SQL fragment from this package's callers; values go through args.
 	rows, err := db.QueryContext(ctx, `SELECT id, assignment_id, description, every_ms, grace_ms, evidence_json, on_miss,
 		COALESCE(skills_json, ''), COALESCE(tier, ''), created_at FROM obligations WHERE `+where+` ORDER BY created_at, rowid`, args...)
 	if err != nil {

@@ -204,7 +204,7 @@ func TestAirlineRefundRunsUnattendedForAWeek(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		w.app.Runtime.RunOnce(ctx, "doomed")
+		_, _ = w.app.Runtime.RunOnce(ctx, "doomed") // never returns: AfterExecute ends the goroutine to simulate a crash
 	}()
 	<-done
 	w.app.DB.Close()

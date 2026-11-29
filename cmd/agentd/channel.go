@@ -14,7 +14,7 @@ import (
 	"agentd/internal/tools"
 )
 
-const telegramTokenAccount = "telegram-bot-token"
+const telegramTokenAccount = "telegram-bot-token" //nolint:gosec // a keychain account name, not a credential
 
 const channelUsage = `usage:
   agentd channel pair telegram       print a one-time code to send to your bot (valid 10 minutes)

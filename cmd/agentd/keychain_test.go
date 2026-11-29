@@ -15,7 +15,7 @@ func TestFileSecretsAreOwnerOnly(t *testing.T) {
 	if err := keychainStoreHex("agentd", "gmail-oauth", []byte("token")); err == nil {
 		t.Fatal("stored a secret in a directory other users can open")
 	}
-	os.Chmod(dir, 0o700)
+	must(t, os.Chmod(dir, 0o700))
 	if err := keychainStoreHex("agentd", "gmail-oauth", []byte("token")); err != nil {
 		t.Fatal(err)
 	}

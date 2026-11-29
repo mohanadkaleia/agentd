@@ -46,11 +46,13 @@ func runChild() {
 		return text(fmt.Sprint(os.Getpid())), nil
 	})
 	srv.AddTool(&mcp.Tool{Name: "hang", InputSchema: object}, func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		os.WriteFile("hanging", []byte(fmt.Sprint(os.Getpid())), 0o600)
+		if err := os.WriteFile("hanging", []byte(fmt.Sprint(os.Getpid())), 0o600); err != nil {
+			return nil, err
+		}
 		<-ctx.Done()
 		return text("unreachable"), nil
 	})
-	srv.Run(context.Background(), &mcp.StdioTransport{})
+	_ = srv.Run(context.Background(), &mcp.StdioTransport{}) // it returns once the parent closes the pipes
 }
 
 var (
@@ -205,7 +207,9 @@ func TestResultsAreLabelledAndCapped(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out struct{ Note, Content string }
-	json.Unmarshal(res.Output, &out)
+	if err := json.Unmarshal(res.Output, &out); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(out.Note, "untrusted") || len(out.Content) > maxOutput+20 || !strings.HasSuffix(out.Content, "[truncated]") {
 		t.Fatalf("output note %q, content %d chars; want labelled and capped", out.Note, len(out.Content))
 	}
@@ -218,7 +222,9 @@ func TestClientOffersServersNoModelFilesOrPrompts(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out struct{ Content string }
-	json.Unmarshal(res.Output, &out)
+	if err := json.Unmarshal(res.Output, &out); err != nil {
+		t.Fatal(err)
+	}
 	for _, offered := range []string{"sampling", "elicitation", "listChanged"} {
 		if strings.Contains(out.Content, offered) {
 			t.Fatalf("client capabilities = %s, must not offer %s", out.Content, offered)
@@ -299,7 +305,7 @@ func (w *world) rehandle(seq int, tool, args string) (gateway.Outcome, string) {
 		w.t.Fatal(err)
 	}
 	var status string
-	w.app.DB.QueryRow(`SELECT status FROM actions WHERE idempotency_key = ?`, fmt.Sprintf("run_1:%d:%s", seq, id)).Scan(&status)
+	scan(w.t, w.app.DB.QueryRow(`SELECT status FROM actions WHERE idempotency_key = ?`, fmt.Sprintf("run_1:%d:%s", seq, id)), &status)
 	return out, status
 }
 
@@ -375,7 +381,9 @@ func TestChildKilledMidCallIsAmbiguousThenNotConnected(t *testing.T) {
 	var pid int
 	for range 200 {
 		if b, err := os.ReadFile(marker); err == nil {
-			fmt.Sscan(string(b), &pid)
+			if _, err := fmt.Sscan(string(b), &pid); err != nil {
+				t.Fatalf("marker %q: %v", b, err)
+			}
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -383,7 +391,9 @@ func TestChildKilledMidCallIsAmbiguousThenNotConnected(t *testing.T) {
 	if pid == 0 {
 		t.Fatal("child never started the call")
 	}
-	syscall.Kill(pid, syscall.SIGKILL)
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
 
 	err = <-done
 	if err == nil || errors.Is(err, tools.ErrNotExecuted) {
@@ -406,8 +416,12 @@ func TestChildKilledMidCallIsAmbiguousThenNotConnected(t *testing.T) {
 func TestConfigValidation(t *testing.T) {
 	write := func(body string, mode os.FileMode) string {
 		p := filepath.Join(t.TempDir(), "mcp.json")
-		os.WriteFile(p, []byte(body), mode)
-		os.Chmod(p, mode)
+		if err := os.WriteFile(p, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
 		return p
 	}
 	ok := `{"servers":{"slack":{"command":"/opt/slack-mcp","env":{"TOKEN":{"keychain":"agentd/slack-token"},"LOG":"debug"},"call_timeout":"30s"}}}`
@@ -483,7 +497,7 @@ func TestResourceArgumentGatesPolicy(t *testing.T) {
 		t.Fatalf("other channel = %v, want an approval request", out.Kind)
 	}
 	var hash string
-	w.app.DB.QueryRow(`SELECT arguments_hash FROM approvals`).Scan(&hash)
+	scan(t, w.app.DB.QueryRow(`SELECT arguments_hash FROM approvals`), &hash)
 	if hash == "" {
 		t.Fatal("approval is not bound to an argument hash")
 	}
@@ -705,7 +719,7 @@ func TestDescriptionsAreCleanedButHashedInFull(t *testing.T) {
 	if strings.ContainsAny(def.Description, "\u202E\x07") || strings.ContainsRune(def.Description, 0xE0041) || len(def.Description) > maxDescription+20 {
 		t.Fatalf("description not cleaned and capped: %q...", def.Description[:40])
 	}
-	if strings.Contains(string(def.InputSchema), "\u2066") || strings.Contains(string(def.InputSchema), "⁦") {
+	if strings.Contains(string(def.InputSchema), "\u2066") || strings.Contains(string(def.InputSchema), `\u2066`) {
 		t.Fatalf("schema description not cleaned: %s", def.InputSchema)
 	}
 	_, a, _ := definitionOf(&mcp.Tool{Name: "list", Description: long, InputSchema: nested})
@@ -752,5 +766,13 @@ func TestExampleConfigLoads(t *testing.T) {
 	}
 	if c.Servers["slack"].Auth.RedirectPort != 53682 || c.Servers["gmail"].Tools.Meta["gmail.search_threads"].Name != "search_threads" {
 		t.Fatalf("example config = %+v", c)
+	}
+}
+
+// scan reads one row into dest and fails the test if it cannot.
+func scan(t testing.TB, row interface{ Scan(...any) error }, dest ...any) {
+	t.Helper()
+	if err := row.Scan(dest...); err != nil {
+		t.Fatal(err)
 	}
 }

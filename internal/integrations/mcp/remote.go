@@ -96,7 +96,7 @@ func (v Vault) saveCredential(server string, c credential) error {
 	if v.Store == nil {
 		return errors.New("no secret store configured")
 	}
-	b, err := json.Marshal(c)
+	b, err := json.Marshal(c) //nolint:gosec // the credential, client secret included, is serialized only into the owner's secret store
 	if err != nil {
 		return err
 	}
@@ -280,7 +280,7 @@ func SignIn(ctx context.Context, name string, c ServerConfig, v Vault, open func
 	if c.URL == "" || c.Auth == nil || c.Auth.Type != "oauth" {
 		return "", fmt.Errorf("server %q is not a url server with oauth auth", name)
 	}
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", c.Auth.RedirectPort))
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", fmt.Sprintf("127.0.0.1:%d", c.Auth.RedirectPort))
 	if err != nil {
 		return "", err
 	}
@@ -303,7 +303,7 @@ func SignIn(ctx context.Context, name string, c ServerConfig, v Vault, open func
 		default:
 		}
 	})}
-	go srv.Serve(ln)
+	go func() { _ = srv.Serve(ln) }() // returns http.ErrServerClosed when the deferred Close runs
 	defer srv.Close()
 
 	var saved credential

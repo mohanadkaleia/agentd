@@ -50,7 +50,7 @@ func parseState(args json.RawMessage) (json.RawMessage, error) {
 func (t *StateTool) Execute(ctx context.Context, call tools.Invocation) (tools.Result, error) {
 	state, err := parseState(call.Arguments)
 	if err != nil {
-		return tools.Result{}, fmt.Errorf("%w: %v", tools.ErrNotExecuted, err)
+		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
 	if err := t.Assignments.SetState(ctx, call.AssignmentID, state, "agent"); err != nil {
 		return tools.Result{}, err

@@ -157,7 +157,7 @@ func (g *Gateway) prepare(ctx context.Context, c Call, key string) (Action, erro
 	if err != nil {
 		return a, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if _, err := tx.ExecContext(ctx, `INSERT INTO actions (id, run_id, task_id, assignment_id, tool_name, arguments_json, arguments_hash,
 		resource, policy_version, status, idempotency_key, result_json, definition_hash, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''), ?, ?)`,
@@ -306,7 +306,7 @@ func (g *Gateway) beginDispatch(ctx context.Context, a *Action, limit policy.Rat
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	if lease.Owner != "" {
 		if err := tasks.HoldsLease(ctx, tx, lease, now); err != nil {
 			return "", err
@@ -371,7 +371,7 @@ func (g *Gateway) finish(ctx context.Context, a *Action, from, to string, result
 	if err != nil {
 		return Outcome{}, err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	res, err := tx.ExecContext(ctx, `UPDATE actions SET status = ?, result_json = ?, external_id = NULLIF(?, ''), updated_at = ?
 		WHERE id = ? AND status = ?`, to, string(result), externalID, now.UnixMilli(), a.ID, from)
 	if err != nil {
@@ -399,7 +399,7 @@ func (g *Gateway) setStatus(ctx context.Context, a *Action, from, to string) err
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer func() { _ = tx.Rollback() }() // no-op after Commit; on error paths the original error is returned
 	res, err := tx.ExecContext(ctx, `UPDATE actions SET status = ?, updated_at = ? WHERE id = ? AND status = ?`,
 		to, now.UnixMilli(), a.ID, from)
 	if err != nil {

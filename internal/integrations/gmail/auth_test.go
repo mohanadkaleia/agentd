@@ -15,14 +15,17 @@ import (
 func TestAuthorizeUsesPKCEAndChecksState(t *testing.T) {
 	var gotVerifier string
 	tokenSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.ParseForm()
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		gotVerifier = r.Form.Get("code_verifier")
 		if r.Form.Get("code") != "the-code" {
 			http.Error(w, "bad code", 400)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "refresh_token": "rt", "token_type": "Bearer", "expires_in": 3600})
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "at", "refresh_token": "rt", "token_type": "Bearer", "expires_in": 3600}) // a failed write only means the client went away
 	}))
 	defer tokenSrv.Close()
 	endpoint := oauth2.Endpoint{AuthURL: "https://accounts.example/auth", TokenURL: tokenSrv.URL}
@@ -39,7 +42,14 @@ func TestAuthorizeUsesPKCEAndChecksState(t *testing.T) {
 			if state == "" {
 				state = q.Get("state")
 			}
-			go http.Get(q.Get("redirect_uri") + "?code=the-code&state=" + url.QueryEscape(state))
+			go func() {
+				// The listener may already be closed when the state is refused; the
+				// outcome is checked through authorize's result, not this request.
+				resp, err := http.Get(q.Get("redirect_uri") + "?code=the-code&state=" + url.QueryEscape(state))
+				if err == nil {
+					resp.Body.Close()
+				}
+			}()
 			return nil
 		}
 	}

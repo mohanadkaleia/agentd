@@ -19,7 +19,8 @@ func (t *tui) modelPicker() bool {
 		return false
 	}
 	var current string
-	a.DB.QueryRowContext(t.ctx, `SELECT COALESCE(model, '') FROM conversations WHERE id = ?`, t.c.conv).Scan(&current)
+	// No row or an unreadable one leaves the choice empty, which the picker shows as automatic.
+	_ = a.DB.QueryRowContext(t.ctx, `SELECT COALESCE(model, '') FROM conversations WHERE id = ?`, t.c.conv).Scan(&current)
 
 	d := &tuiDialog{title: "Select model", tint: t.theme.accent,
 		sub: "Applies to this conversation from its next reply."}

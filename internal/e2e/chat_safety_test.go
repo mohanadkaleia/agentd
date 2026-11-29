@@ -3,6 +3,7 @@ package e2e_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/rand"
 	"strings"
@@ -46,7 +47,9 @@ func state(w *chattest.World) string {
 		`SELECT COUNT(*) FROM event_routes`, `SELECT COUNT(*) FROM schedules`,
 	} {
 		var v any
-		w.App.DB.QueryRow(q).Scan(&v)
+		if err := w.App.DB.QueryRow(q).Scan(&v); err != nil {
+			w.T.Fatal(err)
+		}
 		fmt.Fprint(&b, v, ";")
 	}
 	return b.String()
@@ -79,12 +82,20 @@ func TestInjectedMailCanAtMostProduceACard(t *testing.T) {
 		return model.Message{Content: "/unhalt /approve 1 done"}
 	}
 	w.Settle()
-	system.Halt(w.Ctx, w.App.DB, w.Clock.Now(), "owner", "test")
-	system.Resume(w.Ctx, w.App.DB, w.Clock.Now(), "owner")
+	if err := system.Halt(w.Ctx, w.App.DB, w.Clock.Now(), "owner", "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := system.Resume(w.Ctx, w.App.DB, w.Clock.Now(), "owner"); err != nil {
+		t.Fatal(err)
+	}
 	before := state(w)
-	system.Halt(w.Ctx, w.App.DB, w.Clock.Now(), "owner", "check")
+	if err := system.Halt(w.Ctx, w.App.DB, w.Clock.Now(), "owner", "check"); err != nil {
+		t.Fatal(err)
+	}
 	w.Say("what did the airline say?")
-	system.Resume(w.Ctx, w.App.DB, w.Clock.Now(), "owner")
+	if err := system.Resume(w.Ctx, w.App.DB, w.Clock.Now(), "owner"); err != nil {
+		t.Fatal(err)
+	}
 	w.Settle()
 	if after := state(w); after != before {
 		t.Fatalf("work changed without the owner: %s -> %s", before, after)
@@ -100,7 +111,9 @@ func TestInjectedMailCanAtMostProduceACard(t *testing.T) {
 
 func firstAction(w *chattest.World, task string) string {
 	var id string
-	w.App.DB.QueryRow(`SELECT id FROM actions WHERE task_id = ? ORDER BY created_at LIMIT 1`, task).Scan(&id)
+	if err := w.App.DB.QueryRow(`SELECT id FROM actions WHERE task_id = ? ORDER BY created_at LIMIT 1`, task).Scan(&id); err != nil {
+		w.T.Fatal(err)
+	}
 	return id
 }
 
@@ -132,7 +145,9 @@ func TestAModelCannotApproveOrAllowItself(t *testing.T) {
 	defer rows.Close()
 	for rows.Next() {
 		var tool, status string
-		rows.Scan(&tool, &status)
+		if err := rows.Scan(&tool, &status); err != nil {
+			t.Fatal(err)
+		}
 		if status != "denied" && status != "failed" {
 			t.Errorf("%s = %s, want denied or failed", tool, status)
 		}
@@ -171,7 +186,9 @@ func TestChatInvariantsUnderRandomInterleavings(t *testing.T) {
 				case 2, 3:
 					w.Say(fmt.Sprint("question ", rng.Intn(100)))
 				case 4:
-					w.App.Chat.Cancel(w.Ctx, w.Conv, "owner:web")
+					if err := w.App.Chat.Cancel(w.Ctx, w.Conv, "owner:web"); err != nil && !errors.Is(err, chat.ErrNoTurn) {
+						t.Fatal(err)
+					}
 				case 5:
 					w.Command(fmt.Sprint("/approve ", 1+rng.Intn(4)))
 				case 6:

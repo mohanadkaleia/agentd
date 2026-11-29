@@ -42,13 +42,16 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !strings.HasPrefix(r.URL.Path, "/bot"+token+"/") {
-		http.Error(w, "bad token", 401)
+		http.Error(w, "bad token", http.StatusUnauthorized)
 		return
 	}
 	var body map[string]any
-	json.NewDecoder(r.Body).Decode(&body)
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	if f.fail {
-		json.NewEncoder(w).Encode(map[string]any{"ok": false, "description": "Bad Gateway"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "description": "Bad Gateway"}) // a failed write only means the client went away
 		return
 	}
 	switch strings.TrimPrefix(r.URL.Path, "/bot"+token+"/") {
@@ -56,17 +59,17 @@ func (f *fakeTelegram) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		offset := int64(body["offset"].(float64))
 		var out []map[string]any
 		for _, u := range f.updates {
-			if int64(u["update_id"].(int64)) >= offset {
+			if u["update_id"].(int64) >= offset {
 				out = append(out, u)
 			}
 		}
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": out})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": out}) // a failed write only means the client went away
 	case "sendMessage":
 		f.sent = append(f.sent, body)
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"message_id": len(f.sent)}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": map[string]any{"message_id": len(f.sent)}}) // a failed write only means the client went away
 	case "answerCallbackQuery":
 		f.answered = append(f.answered, body)
-		json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": true}) // a failed write only means the client went away
 	}
 }
 
@@ -149,7 +152,9 @@ func newWorld(t *testing.T) *world {
 	srv := httptest.NewServer(w.tg)
 	t.Cleanup(srv.Close)
 	w.bot = &telegram.Bot{Token: token, BaseURL: srv.URL, Chat: w.app.Chat, Log: slog.New(slog.NewTextHandler(w.logs, nil))}
-	w.app.Chat.Project(w.ctx)
+	if err := w.app.Chat.Project(w.ctx); err != nil {
+		t.Fatal(err)
+	}
 	return w
 }
 
@@ -199,7 +204,7 @@ func (w *world) pair() {
 
 func (w *world) stored() int {
 	var n int
-	w.app.DB.QueryRow(`SELECT COUNT(*) FROM conversation_messages WHERE author = 'owner'`).Scan(&n)
+	scan(w.t, w.app.DB.QueryRow(`SELECT COUNT(*) FROM conversation_messages WHERE author = 'owner'`), &n)
 	return n
 }
 
@@ -229,7 +234,9 @@ func TestPairingCodeWorksOnceAndExpires(t *testing.T) {
 	if c, _ := w.app.Chat.Channel(w.ctx, telegram.Name); !c.Paired || c.SenderID != fmt.Sprint(owner) {
 		t.Fatalf("pairing = %+v", c)
 	}
-	w.app.Chat.Revoke(w.ctx, telegram.Name)
+	if err := w.app.Chat.Revoke(w.ctx, telegram.Name); err != nil {
+		t.Fatal(err)
+	}
 	w.tg.add(text(stranger, "private", code, 3))
 	w.receive()
 	if c, _ := w.app.Chat.Channel(w.ctx, telegram.Name); c.Paired {
@@ -258,7 +265,9 @@ func TestOnlyDirectFreshMessagesFromTheOwnerCount(t *testing.T) {
 	if w.stored() != 0 {
 		t.Fatalf("stored %d of a group, forwarded and edited message", w.stored())
 	}
-	w.app.Chat.Revoke(w.ctx, telegram.Name)
+	if err := w.app.Chat.Revoke(w.ctx, telegram.Name); err != nil {
+		t.Fatal(err)
+	}
 	w.tg.add(text(owner, "private", "after revoke", 8))
 	w.receive()
 	if w.stored() != 0 {
@@ -272,10 +281,12 @@ func TestSameUpdateTwiceMakesOneMessageAndOneTurn(t *testing.T) {
 	msg := text(owner, "private", "how is it going?", 9)
 	w.tg.add(msg)
 	w.receive()
-	w.app.DB.Exec(`UPDATE channels SET update_offset = 0`)
+	if _, err := w.app.DB.Exec(`UPDATE channels SET update_offset = 0`); err != nil {
+		t.Fatal(err)
+	}
 	w.receive()
 	var turns int
-	w.app.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE priority = ?`, tasks.PriorityInteractive).Scan(&turns)
+	scan(t, w.app.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE priority = ?`, tasks.PriorityInteractive), &turns)
 	if w.stored() != 1 || turns != 1 {
 		t.Fatalf("stored %d, turns %d", w.stored(), turns)
 	}
@@ -297,9 +308,15 @@ func (w *world) pendingApproval() {
 	w.t.Helper()
 	project, _ := w.app.Assignments.CreateProject(w.ctx, assignments.NewProject{Name: "refund", Objective: "o",
 		Policy: policy.Policy{Tools: map[string]policy.Rule{"send": {Mode: policy.RequireApproval}}}})
-	w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "t", Objective: "o"})
-	w.app.Runtime.RunOnce(w.ctx, "w")
-	w.app.Chat.Project(w.ctx)
+	if _, err := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "t", Objective: "o"}); err != nil {
+		w.t.Fatal(err)
+	}
+	if _, err := w.app.Runtime.RunOnce(w.ctx, "w"); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := w.app.Chat.Project(w.ctx); err != nil {
+		w.t.Fatal(err)
+	}
 }
 
 func (w *world) lastButtons() []map[string]any {
@@ -320,7 +337,9 @@ func (w *world) lastButtons() []map[string]any {
 func TestApproveByButtonOnlyFromTheOwner(t *testing.T) {
 	w := newWorld(t)
 	w.pair()
-	w.app.Chat.Configure(w.ctx, telegram.Name, chat.LevelFull, false, true)
+	if err := w.app.Chat.Configure(w.ctx, telegram.Name, chat.LevelFull, false, true); err != nil {
+		t.Fatal(err)
+	}
 	w.pendingApproval()
 	w.send()
 	buttons := w.lastButtons()
@@ -336,15 +355,17 @@ func TestApproveByButtonOnlyFromTheOwner(t *testing.T) {
 	w.tg.add(press(stranger, approve))
 	w.receive()
 	var status string
-	w.app.DB.QueryRow(`SELECT status FROM approvals`).Scan(&status)
+	scan(t, w.app.DB.QueryRow(`SELECT status FROM approvals`), &status)
 	if status != "pending" {
 		t.Fatalf("a stranger's button press decided the approval: %s", status)
 	}
 	w.tg.add(press(owner, approve))
 	w.receive()
-	w.app.Runtime.RunOnce(w.ctx, "w")
+	if _, err := w.app.Runtime.RunOnce(w.ctx, "w"); err != nil {
+		t.Fatal(err)
+	}
 	var actor string
-	w.app.DB.QueryRow(`SELECT actor FROM audit_log WHERE operation = 'approval.approved'`).Scan(&actor)
+	scan(t, w.app.DB.QueryRow(`SELECT actor FROM audit_log WHERE operation = 'approval.approved'`), &actor)
 	if actor != fmt.Sprintf("owner:telegram:%d", owner) || w.sender.sent != 1 {
 		t.Fatalf("approved by %q, sent %d times", actor, w.sender.sent)
 	}
@@ -364,7 +385,9 @@ func TestSummaryLevelSendsReviewNotButtons(t *testing.T) {
 func TestWideningFromThePhoneIsOffByDefault(t *testing.T) {
 	w := newWorld(t)
 	w.pair()
-	system.Halt(w.ctx, w.app.DB, w.clock.Now(), "owner", "test")
+	if err := system.Halt(w.ctx, w.app.DB, w.clock.Now(), "owner", "test"); err != nil {
+		t.Fatal(err)
+	}
 	w.tg.add(text(owner, "private", "/unhalt", 10))
 	w.receive()
 	got := w.tg.texts()
@@ -386,13 +409,21 @@ func TestWideningFromThePhoneIsOffByDefault(t *testing.T) {
 func TestLocalOnlyWorkSendsOnlyMinimalContent(t *testing.T) {
 	w := newWorld(t)
 	w.pair()
-	w.app.Chat.Configure(w.ctx, telegram.Name, chat.LevelFull, true, true)
+	if err := w.app.Chat.Configure(w.ctx, telegram.Name, chat.LevelFull, true, true); err != nil {
+		t.Fatal(err)
+	}
 	project, _ := w.app.Assignments.CreateProject(w.ctx, assignments.NewProject{Name: "medical-claim", Objective: "o",
 		Policy: policy.Policy{Tools: map[string]policy.Rule{"send": {Mode: policy.RequireApproval}}, Models: policy.ModelPolicy{LocalOnly: true}}})
 	w.app.Runtime.ModelLocal = true
-	w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "t", Objective: "o"})
-	w.app.Runtime.RunOnce(w.ctx, "w")
-	w.app.Chat.Project(w.ctx)
+	if _, err := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "t", Objective: "o"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.app.Runtime.RunOnce(w.ctx, "w"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.app.Chat.Project(w.ctx); err != nil {
+		t.Fatal(err)
+	}
 	w.tg.add(text(owner, "private", "what is going on?", 13))
 	w.receive()
 	w.turns()
@@ -458,7 +489,7 @@ func TestTheTokenNeverLeaks(t *testing.T) {
 			for i := range vals {
 				ptrs[i] = &vals[i]
 			}
-			rows.Scan(ptrs...)
+			scan(t, rows, ptrs...)
 			fmt.Fprintln(&dump, vals...)
 		}
 		rows.Close()
@@ -469,3 +500,11 @@ func TestTheTokenNeverLeaks(t *testing.T) {
 }
 
 var _ = io.Discard
+
+// scan reads one row into dest and fails the test if it cannot.
+func scan(t testing.TB, row interface{ Scan(...any) error }, dest ...any) {
+	t.Helper()
+	if err := row.Scan(dest...); err != nil {
+		t.Fatal(err)
+	}
+}

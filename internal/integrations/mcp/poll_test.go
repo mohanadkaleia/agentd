@@ -64,9 +64,11 @@ func (w *world) events() []map[string]string {
 	var out []map[string]string
 	for rows.Next() {
 		var body string
-		rows.Scan(&body)
+		scan(w.t, rows, &body)
 		var m map[string]string
-		json.Unmarshal([]byte(body), &m)
+		if err := json.Unmarshal([]byte(body), &m); err != nil {
+			w.t.Fatal(err)
+		}
 		out = append(out, m)
 	}
 	return out
@@ -120,7 +122,9 @@ func TestPollCatchUpIsBoundedAndGroupedIntoOneTask(t *testing.T) {
 		Match: map[string]string{"channel": "C9"}, Title: "Other", Objective: "Never"}); err != nil {
 		t.Fatal(err)
 	}
-	w.poll(channelPoll)
+	if _, err := w.poll(channelPoll); err != nil {
+		t.Fatal(err)
+	}
 	for i := range 200 {
 		c.post(fmt.Sprint(100+i), "U1", "burst")
 	}
@@ -131,9 +135,9 @@ func TestPollCatchUpIsBoundedAndGroupedIntoOneTask(t *testing.T) {
 		t.Fatal(err)
 	}
 	var tasks int
-	w.app.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE assignment_id = ? AND title = 'Reply'`, w.asg).Scan(&tasks)
+	scan(t, w.app.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE assignment_id = ? AND title = 'Reply'`, w.asg), &tasks)
 	var other int
-	w.app.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE title = 'Other'`).Scan(&other)
+	scan(t, w.app.DB.QueryRow(`SELECT COUNT(*) FROM tasks WHERE title = 'Other'`), &other)
 	if tasks != 1 || other != 0 {
 		t.Fatalf("tasks = %d matching, %d non-matching; want the burst grouped into one and none for the other route", tasks, other)
 	}
@@ -149,11 +153,15 @@ func TestPollsPauseWhenTheyMayNotRun(t *testing.T) {
 		t.Fatalf("poll of an unreviewed tool = %v after %d calls, want paused with none", err, c.calls)
 	}
 	acceptAll(t, w.app.DB, "fake")
-	system.Halt(context.Background(), w.app.DB, time.Now(), "test", "stop")
+	if err := system.Halt(context.Background(), w.app.DB, time.Now(), "test", "stop"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := w.poll(channelPoll); !errors.Is(err, errPaused) || c.calls != 0 {
 		t.Fatalf("poll during an emergency stop = %v after %d calls, want paused with none", err, c.calls)
 	}
-	system.Resume(context.Background(), w.app.DB, time.Now(), "test")
+	if err := system.Resume(context.Background(), w.app.DB, time.Now(), "test"); err != nil {
+		t.Fatal(err)
+	}
 	w.server.needSignIn("revoked", "x")
 	if _, err := w.poll(channelPoll); !errors.Is(err, errPaused) || c.calls != 0 {
 		t.Fatalf("poll while the server needs sign-in = %v after %d calls, want paused with none", err, c.calls)
@@ -163,7 +171,9 @@ func TestPollsPauseWhenTheyMayNotRun(t *testing.T) {
 func TestFailingFeedNotifiesThatItIsFailing(t *testing.T) {
 	f, c := newChannel()
 	w := newWorldWith(t, f, channelFilter(), policy.Policy{}, true)
-	w.app.Scheduler.AddRoute(context.Background(), scheduler.Route{AssignmentID: w.asg, Source: "chat", Kind: "message.posted", Title: "t", Objective: "o"})
+	if _, err := w.app.Scheduler.AddRoute(context.Background(), scheduler.Route{AssignmentID: w.asg, Source: "chat", Kind: "message.posted", Title: "t", Objective: "o"}); err != nil {
+		t.Fatal(err)
+	}
 	c.broken = true
 	for range 5 {
 		_, err := w.poll(channelPoll)
@@ -174,7 +184,7 @@ func TestFailingFeedNotifiesThatItIsFailing(t *testing.T) {
 	}
 	var title, body string
 	n := w.count(`SELECT COUNT(*) FROM notifications WHERE dedup_key LIKE 'mcp-poll-failing:%'`)
-	w.app.DB.QueryRow(`SELECT title, body FROM notifications WHERE dedup_key LIKE 'mcp-poll-failing:%'`).Scan(&title, &body)
+	scan(t, w.app.DB.QueryRow(`SELECT title, body FROM notifications WHERE dedup_key LIKE 'mcp-poll-failing:%'`), &title, &body)
 	if n != 1 || !strings.Contains(title, "failing") || !strings.Contains(body, "not a quiet one") {
 		t.Fatalf("notifications = %d (%q / %q), want one saying the feed is failing", n, title, body)
 	}
@@ -200,7 +210,9 @@ func TestPollWithAWrongItemsPathFails(t *testing.T) {
 func TestPollConfigValidation(t *testing.T) {
 	write := func(body string) string {
 		p := t.TempDir() + "/mcp.json"
-		writeFile(p, body)
+		if err := writeFile(p, body); err != nil {
+			t.Fatal(err)
+		}
 		return p
 	}
 	ok := `{"servers":{"chat":{"command":"/x","tools":{"meta":{"read":{"effect":"read"}}},

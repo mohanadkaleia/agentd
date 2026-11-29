@@ -46,7 +46,8 @@ func (m *ttyMode) enter() (err error) {
 
 func (m *ttyMode) leave() {
 	if m.state != nil {
-		term.Restore(m.fd, m.state)
+		// Best effort on the way out: there is nothing more to do if the terminal refuses.
+		_ = term.Restore(m.fd, m.state)
 		m.state = nil
 	}
 }
@@ -263,7 +264,8 @@ func (c *chatClient) markRead(ctx context.Context) {
 	c.mu.Lock()
 	seq := c.after
 	c.mu.Unlock()
-	c.app.Chat.MarkRead(ctx, c.conv, chatChannel, seq)
+	// A missed read marker only shows these messages as unread again next time.
+	_ = c.app.Chat.MarkRead(ctx, c.conv, chatChannel, seq)
 }
 
 // goodbye tells the owner, the first time, that leaving the chat does not stop their work.
@@ -274,7 +276,8 @@ func (c *chatClient) goodbye() {
 	}
 	c.print(c.dim("· Your projects keep running; leaving the chat stops nothing."))
 	if os.MkdirAll(stateDir(), 0o700) == nil {
-		os.WriteFile(marker, nil, 0o600)
+		// Without the marker the note is shown again next time, which is harmless.
+		_ = os.WriteFile(marker, nil, 0o600)
 	}
 }
 
@@ -304,7 +307,7 @@ func editInEditor(card chat.Card) (string, error) {
 		return "", err
 	}
 	f.Close()
-	cmd := exec.Command("sh", "-c", editor+` "$1"`, "editor", f.Name())
+	cmd := exec.Command("sh", "-c", editor+` "$1"`, "editor", f.Name()) //nolint:gosec,noctx // the editor runs until the owner closes it, so no context ends it; runs the owner's own $VISUAL/$EDITOR, which may carry flags; the file name is passed as $1, not interpolated
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("editor: %w", err)

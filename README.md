@@ -54,6 +54,8 @@ and a model. Pick the model by your laptop:
 4. The server, when you need to look at it:
 
    ```bash
+   agentd jobs          # your jobs: how often each runs and what is next
+   agentd approvals     # what waits for your decision
    agentd status        # is it running, your jobs, what waits on you
    agentd logs -f       # what the background server writes
    agentd restart       # after an update; jobs resume where they stopped

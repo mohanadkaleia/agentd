@@ -190,7 +190,7 @@ func (c *chatClient) tui(ctx context.Context, in *os.File) error {
 	go t.stream()
 	_, err := tea.NewProgram(t, tea.WithContext(ctx), tea.WithInput(in), tea.WithOutput(c.out)).Run()
 	if errors.Is(err, tea.ErrProgramKilled) && ctx.Err() != nil {
-		return nil
+		return nil //nolint:nilerr // the program was killed because the caller's context ended, which is a normal exit
 	}
 	return err
 }
@@ -338,11 +338,11 @@ func detectModels(ctx context.Context) []string {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(host, "/")+"/api/tags", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(host, "/")+"/api/tags", nil) //nolint:gosec // OLLAMA_HOST is the owner's own setting for their local Ollama
 	if err != nil {
 		return out
 	}
-	res, err := http.DefaultClient.Do(req)
+	res, err := http.DefaultClient.Do(req) //nolint:gosec // OLLAMA_HOST is the owner's own setting for their local Ollama
 	if err != nil {
 		return out
 	}
@@ -512,7 +512,8 @@ func (t *tui) poll(after int64, turn string, withStatus bool) tea.Cmd {
 			}
 		}
 		if len(p.msgs) > 0 {
-			t.c.app.Chat.MarkRead(t.ctx, t.c.conv, chatChannel, p.msgs[len(p.msgs)-1].Seq)
+			// A missed read marker only shows these messages as unread again next time.
+			_ = t.c.app.Chat.MarkRead(t.ctx, t.c.conv, chatChannel, p.msgs[len(p.msgs)-1].Seq)
 		}
 		return p
 	}
@@ -564,7 +565,7 @@ func (t *tui) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return t, tea.Batch(cmd, t.flush())
 }
 
-func (t *tui) update(msg tea.Msg) tea.Cmd {
+func (t *tui) update(msg tea.Msg) tea.Cmd { //nolint:gocyclo // one flat switch over Bubble Tea message types; splitting it scatters the event loop
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		t.resize(msg.Width)
@@ -789,7 +790,7 @@ func (t *tui) show(m chat.Message) {
 func (t *tui) newest(fresh bool) *chat.Message {
 	var newest *chat.Message
 	for _, m := range t.open {
-		if (newest == nil || m.Seq > newest.Seq) && !(fresh && t.dismissed[m.Seq]) {
+		if (newest == nil || m.Seq > newest.Seq) && (!fresh || !t.dismissed[m.Seq]) {
 			card := m
 			newest = &card
 		}
@@ -927,7 +928,7 @@ func (t *tui) dialogKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 	return nil, true
 }
 
-func (t *tui) key(msg tea.KeyMsg) tea.Cmd {
+func (t *tui) key(msg tea.KeyMsg) tea.Cmd { //nolint:gocyclo // one flat switch over key bindings; splitting it scatters the keymap
 	t.hint = ""
 	if t.dialog != nil {
 		if cmd, used := t.dialogKey(msg); used {
@@ -1043,7 +1044,8 @@ func (t *tui) quit() tea.Cmd {
 	if _, err := os.Stat(marker); err != nil && stateDir() != "" {
 		t.emit(t.theme.muted.Render("· Your projects keep running; leaving the chat stops nothing."))
 		if os.MkdirAll(stateDir(), 0o700) == nil {
-			os.WriteFile(marker, nil, 0o600)
+			// Without the marker the note is shown again next time, which is harmless.
+			_ = os.WriteFile(marker, nil, 0o600)
 		}
 	}
 	t.quitting = true
@@ -1131,7 +1133,7 @@ func (t *tui) submit(text string) tea.Cmd {
 	// command a terminal would, with the chat stepping aside.
 	if fields := strings.Fields(text); len(fields) > 2 && fields[0] == "/mcp" && (fields[1] == "add" || fields[1] == "remove") && len(serveCommand) > 0 {
 		args := append(append([]string{}, serveCommand[1:len(serveCommand)-1]...), "mcp")
-		cmd := exec.Command(serveCommand[0], append(args, fields[1:]...)...)
+		cmd := exec.CommandContext(t.ctx, serveCommand[0], append(args, fields[1:]...)...) //nolint:gosec // re-runs this agentd binary with the owner's own /mcp arguments, no shell
 		t.emit("\n" + t.theme.muted.Render("> "+sanitize(text)))
 		return tea.ExecProcess(cmd, func(err error) tea.Msg {
 			if err != nil {

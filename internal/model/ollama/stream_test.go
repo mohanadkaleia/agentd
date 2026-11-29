@@ -27,7 +27,9 @@ var chunks = []string{
 func TestStreamReturnsWhatCompleteReturns(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req chatRequest
-		json.NewDecoder(r.Body).Decode(&req)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
 		if !req.Stream {
 			fmt.Fprint(w, whole)
 			return

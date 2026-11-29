@@ -126,7 +126,9 @@ func TestHaltAndRevocationStopDelivery(t *testing.T) {
 	if len(p.got) != 0 {
 		t.Fatal("delivered while halted")
 	}
-	system.Resume(context.Background(), o.DB, clock.Now(), "user")
+	if err := system.Resume(context.Background(), o.DB, clock.Now(), "user"); err != nil {
+		t.Fatal(err)
+	}
 	if err := o.Assignments.Revoke(context.Background(), id, "user"); err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +141,9 @@ func TestHaltAndRevocationStopDelivery(t *testing.T) {
 func TestCrashAfterClaimRedeliversAfterTheClaimLapses(t *testing.T) {
 	o, clock, id := setup(t)
 	n := send(t, o, id, "k", assignments.SeverityAction)
-	o.DB.Exec(`UPDATE notifications SET attempts = 1, next_attempt_at = ? WHERE id = ?`, clock.Now().Add(2*time.Minute).UnixMilli(), n.ID)
+	if _, err := o.DB.Exec(`UPDATE notifications SET attempts = 1, next_attempt_at = ? WHERE id = ?`, clock.Now().Add(2*time.Minute).UnixMilli(), n.ID); err != nil {
+		t.Fatal(err)
+	}
 	p := &phone{}
 	d := deliverer(o, clock, p)
 	deliver(t, d)
