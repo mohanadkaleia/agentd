@@ -381,6 +381,7 @@ func TestPolicyCardMarksEveryFieldThatWidens(t *testing.T) {
 		{"rate limit removed", rate(3, time.Hour), rate(0, 0), "- rate limit notify (removed)", true},
 		{"rate limit raised", rate(3, time.Hour), rate(5, time.Hour), "~ rate limit notify: 3 per 1h -> 5 per 1h", true},
 		{"rate limit window shortened", rate(3, time.Hour), rate(3, time.Minute), "~ rate limit notify: 3 per 1h -> 3 per 1m", true},
+		{"rate limit window of half an hour", rate(3, time.Hour), rate(2, 30*time.Minute), "~ rate limit notify: 3 per 1h -> 2 per 30m", true},
 		{"rate limit lowered", rate(5, time.Hour), rate(3, time.Hour), "~ rate limit notify: 5 per 1h -> 3 per 1h", false},
 		{"prefer changed", models(policy.ModelPolicy{}), models(policy.ModelPolicy{Prefer: []string{"scripted"}}), "~ models preferred: none -> scripted", false},
 		{"tier changed", models(policy.ModelPolicy{Tier: "fast"}), models(policy.ModelPolicy{Tier: "strong"}), "~ models tier: fast -> strong", false},
