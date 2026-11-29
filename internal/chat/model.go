@@ -50,6 +50,7 @@ const (
 		WHERE task_id IN (SELECT turn_task_id FROM conversation_messages WHERE conversation_id = ?)`
 	conversationOfTask = `SELECT id FROM conversations WHERE summary_task_id = ?1
 		OR id = (SELECT conversation_id FROM conversation_messages WHERE turn_task_id = ?1 LIMIT 1) LIMIT 1`
+	parentOfTask = `SELECT COALESCE(parent_task_id, '') FROM tasks WHERE id = ?`
 
 	heldRefusal = "This conversation has run on a local model while some of your work keeps its data on this machine, " +
 		"so it stays on local models. Start a new conversation with /new and choose the model there."
@@ -62,9 +63,10 @@ const (
 // that may be local stays on local models, and so does a turn or summary not yet started
 // in a conversation where a turn ran on one. Such a turn may have read local-only work, and
 // the conversation's messages and summary may repeat it. A started task is judged by its
-// own run, so a turn on a cloud model that waits for the owner finishes there. A fork is
-// not held here: it runs only on its source's model, and forkOpening refuses a question
-// from a local turn to a cloud fork.
+// own run, so a turn on a cloud model that waits for the owner finishes there. A task
+// started by a chat task is held when the task that started it ran on a model that may be
+// local. A fork is not held here: it runs only on its source's model, and forkOpening
+// refuses a question from a local turn to a cloud fork.
 func (s *Service) LocalOnly(ctx context.Context, taskID string) (bool, error) {
 	return s.localOnly(ctx, s.DB, taskID)
 }
@@ -96,14 +98,32 @@ func (s *Service) localOnly(ctx context.Context, q querier, taskID string) (bool
 	var conv string
 	err = q.QueryRowContext(ctx, conversationOfTask, taskID).Scan(&conv)
 	if errors.Is(err, sql.ErrNoRows) {
-		// Not a turn or the summary task of any conversation: its opening holds no conversation.
-		return false, nil
+		return s.startedByLocal(ctx, q, taskID)
 	}
 	if err != nil {
 		return false, fmt.Errorf("conversation of task %s: %w", taskID, err)
 	}
 	_, local, err = s.ranLocal(ctx, q, conversationRunModels, conv)
 	return local, err
+}
+
+// startedByLocal judges a chat task that is not a turn, a summary or a fork: a helper or a
+// follow-up. Its opening is text the task that started it wrote, so it is held when that
+// task's run may be local, or cannot be judged. A task that no task started holds only
+// what code or the owner wrote.
+func (s *Service) startedByLocal(ctx context.Context, q querier, taskID string) (bool, error) {
+	var parent string
+	if err := q.QueryRowContext(ctx, parentOfTask, taskID).Scan(&parent); err != nil {
+		return false, fmt.Errorf("parent of task %s: %w", taskID, err)
+	}
+	if parent == "" {
+		return false, nil
+	}
+	ran, local, err := s.ranLocal(ctx, q, runModels, parent)
+	if err != nil {
+		return false, err
+	}
+	return local || !ran, nil
 }
 
 // held reports whether a conversation stays on local models: some assignment keeps its

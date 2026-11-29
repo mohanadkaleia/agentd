@@ -709,3 +709,151 @@ func TestCloudConversationWithLocalOnlyWorkIsUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// A draft that takes local_only off a job ends the hold when it is the last such job. The
+// card the owner decides on says so, before anything is approved.
+func TestPolicyDraftThatDropsLocalOnlyShowsItOnTheCard(t *testing.T) {
+	h := newLocalWorld(t, true)
+	h.localTurn()
+	h.startNew()
+	h.project_()
+	var clinic string
+	if err := h.app.DB.QueryRow(`SELECT assignment_id FROM tasks WHERE id = ?`, h.task).Scan(&clinic); err != nil {
+		t.Fatal(err)
+	}
+	h.propose("raise the clinic's budget", "propose_policy", map[string]any{"assignment_id": clinic,
+		"policy": map[string]any{"tools": map[string]any{}, "limits": map[string]any{"max_llm_spend_usd": 0.5}}})
+	cards := h.by(chat.System, chat.KindProposal)
+	if len(cards) != 1 || cards[0].Status != "pending" {
+		t.Fatalf("proposal cards = %+v, errors = %+v; want one pending card", cards, h.by(chat.System, chat.KindError))
+	}
+	text := cards[0].Card().Text
+	for _, want := range []string{"WIDENS  ~ models: local only -> not local only",
+		"conversations that stay on local models can move to a cloud model"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("card text = %q, want it to hold %q", text, want)
+		}
+	}
+	a, err := h.app.Assignments.Get(h.ctx, clinic)
+	if err != nil || !a.Policy.Models.LocalOnly {
+		t.Fatalf("clinic local-only = %v, %v; want it unchanged before the owner decides", a.Policy.Models.LocalOnly, err)
+	}
+}
+
+// allowInChat adds one tool to the chat's default policy, as an owner can.
+func (h *localWorld) allowInChat(tool string) {
+	h.t.Helper()
+	p := chat.ChatPolicy()
+	p.Tools[tool] = policy.Rule{Mode: policy.Allow}
+	if _, err := h.app.Assignments.SetPolicy(h.ctx, h.chatAsg, p, "owner"); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// starting makes every model answer a turn by reading the local-only task, then starting
+// a task with one tool call, then replying; a started task replies at once.
+func (h *localWorld) starting(start llm.ToolCall) {
+	for _, p := range []*provider{h.model, h.local, h.backup} {
+		h.set(p, func(req llm.Request) (llm.Message, error) {
+			results := 0
+			for _, m := range req.Messages {
+				if m.Role == llm.RoleTool {
+					results++
+				}
+			}
+			switch {
+			case opensWith(req, handover):
+				return llm.Message{Content: "Helper done."}, nil
+			case results == 0:
+				return llm.Message{ToolCalls: []llm.ToolCall{call("get_task", map[string]string{"id": h.task})}}, nil
+			case results == 1:
+				return llm.Message{ToolCalls: []llm.ToolCall{start}}, nil
+			}
+			return llm.Message{Content: "Started."}, nil
+		})
+	}
+}
+
+// handover is text a turn gives to a task it starts.
+const handover = "HANDOVER of " + secret
+
+// opensWith reports whether a request's opening, not a tool call the model wrote, holds the text.
+func opensWith(req llm.Request, text string) bool {
+	for _, m := range req.Messages {
+		if (m.Role == llm.RoleSystem || m.Role == llm.RoleUser) && strings.Contains(m.Content, text) {
+			return true
+		}
+	}
+	return false
+}
+
+// startedOn is the models of the runs of tasks that a task started, joined by commas.
+func (h *localWorld) startedOn() string {
+	h.t.Helper()
+	var models string
+	if err := h.app.DB.QueryRow(`SELECT COALESCE(GROUP_CONCAT(r.model_id), '') FROM runs r JOIN tasks t ON t.id = r.task_id
+		WHERE t.parent_task_id IS NOT NULL`).Scan(&models); err != nil {
+		h.t.Fatal(err)
+	}
+	return models
+}
+
+var starters = []struct {
+	tool string
+	call llm.ToolCall
+}{
+	{"delegate", call("delegate", map[string]any{"title": "Check", "objective": handover, "allowed_tools": []string{"list_assignments"}})},
+	{"schedule_followup", call("schedule_followup", map[string]any{"after_hours": 0.5, "reason": handover})},
+}
+
+// A helper or a follow-up opens with text the turn that started it wrote. When that turn
+// ran on a local model it may be local-only work, so the started task runs only on local
+// models too.
+func TestTaskStartedByAHeldTurnStaysLocal(t *testing.T) {
+	for _, c := range starters {
+		t.Run(c.tool, func(t *testing.T) {
+			h := newLocalWorld(t, true)
+			h.allowInChat(c.tool)
+			h.starting(c.call)
+			if r := h.command("/model local"); h.failed(r) {
+				t.Fatal(r.Text())
+			}
+			h.say("what is the diagnosis?")
+			h.settle()
+			h.clock.Advance(time.Hour)
+			h.settle()
+			if got := h.startedOn(); got != "local" {
+				t.Errorf("runs of the started task = %q, want one on local", got)
+			}
+			opened := false
+			for _, req := range requests(h.local) {
+				opened = opened || opensWith(req, handover)
+			}
+			if !opened {
+				t.Errorf("no request to the local model opens with the text the turn handed over; tasks: %s",
+					h.dump(`SELECT id, status, COALESCE(parent_task_id, '') FROM tasks`))
+			}
+			h.offCloud()
+		})
+	}
+}
+
+// A turn on a cloud model was not shown local-only work, so the helper it starts runs on
+// the cloud model as before.
+func TestHelperOfACloudTurnRunsOnCloud(t *testing.T) {
+	h := newLocalWorld(t, true)
+	h.allowInChat("delegate")
+	h.starting(starters[0].call)
+	h.say("what is the diagnosis?")
+	h.settle()
+	if got := h.startedOn(); got != "cloud" || h.local.count() != 0 {
+		t.Fatalf("runs of the helper = %q with %d local calls, want it on cloud", got, h.local.count())
+	}
+	opened := false
+	for _, req := range requests(h.model) {
+		opened = opened || opensWith(req, handover)
+	}
+	if !opened {
+		t.Fatal("no request to the cloud model opens with the text the turn handed over")
+	}
+}

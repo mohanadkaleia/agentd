@@ -182,7 +182,7 @@ Each layer removes work before the next, more expensive one:
 16. The HTTP API refuses every request without the bearer token, including when no token is configured, and agentd refuses to bind it to every interface.
 17. A project completes on its own only when every completion criterion has recorded evidence and none of its actions has an unknown outcome. Evidence is either an ingested event that matches the criterion (source, kind and payload fields, received after the project was created) or an owner's `agentd confirm`. The model has no tool that records evidence, so a task finishing or an email being sent never completes a project. Evidence is append-only and recorded once per criterion.
 18. An obligation is judged only by recorded evidence (a delivered notification, a successful action, or a received event), never by a schedule having fired. An overdue obligation gets at most one remediation task per missed interval, none while an earlier one is still open or blocked, and an escalation to the owner after three missed intervals; an obligation about an outside feed notifies instead of spawning work. Nothing happens for a paused, revoked or halted assignment.
-19. A run talks to one model. It is pinned when the run opens, to the first configured model the assignment's `models` policy allows, and changes only before the model's first reply (fallback after an error) or when the pinned model is gone and the conversation holds no provider-private data. Every switch is audited, a local-only assignment is never sent to a cloud model, and a chat task whose run was on a local model while any assignment is local-only, and later turns and summaries of its conversation, run only on local models.
+19. A run talks to one model. It is pinned when the run opens, to the first configured model the assignment's `models` policy allows, and changes only before the model's first reply (fallback after an error) or when the pinned model is gone and the conversation holds no provider-private data. Every switch is audited, a local-only assignment is never sent to a cloud model, and a chat task whose run was on a local model while any assignment is local-only, later turns and summaries of its conversation, and the tasks it starts, run only on local models.
 20. A tool that is not registered when its persisted call comes up never crashes the process. A prepared or approved call waits for it with backoff, making no model call and counting no failure, and is authorized against the live tool once it returns; after 24 hours the task blocks and the owner is notified once. An interrupted dispatch whose tool is gone has an unknown outcome (invariant 4). A panic in one task fails only that attempt, and a panic in housekeeping is logged; the other workers keep running.
 21. An MCP tool runs only under a definition the owner accepted. Installing or connecting a server grants nothing, and a definition that changed since acceptance cannot dispatch until accepted again.
 22. An MCP tool is a write unless the owner declared it a read; server annotations are never applied. An interrupted MCP write is retried only when the owner declared it idempotent, and is settled without a person only by finding its marker through a declared lookup.
@@ -407,12 +407,18 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   models only; with none available the task is blocked, the conversation says "This conversation
   stays on local models and none is available now", and the next message starts a new turn. A
   model id that is no longer configured counts as local. A started task is judged by its own run,
-  so a turn on a cloud model that waits for a decision on a card finishes there. `/model` with a
+  so a turn on a cloud model that waits for a decision on a card finishes there. A task a chat
+  task starts (a helper from `delegate`, a follow-up from `schedule_followup`; neither is in the
+  chat's default policy) belongs to no conversation and is held when the task that started it ran
+  on a local model. `/model` with a
   cloud model, or a tier mapped to one, is refused for a held conversation, also while its first
   local turn is open, and so is a task override to a cloud model for one of its turns; a local
   model and `/model auto` are accepted, and a cloud choice stored earlier is skipped. There is no
   override: `/new` starts a conversation that can use a cloud model. With no local-only assignment
-  nothing is held.
+  nothing is held. The hold is not stored: it lasts while any assignment is local-only.
+  Cancelling, completing or revoking such an assignment keeps it; a policy change that removes
+  `local_only` from the last one releases every held conversation at once, and its next turn on a
+  cloud model receives the earlier replies and summary.
 - **Responsiveness.** Turns, and the forks they wait for, run at a higher priority, and `serve`
   runs one extra worker that takes only interactive tasks, so a turn never waits behind long work. A message posted in the same
   process wakes it at once; one written by another process is picked up within 200 ms.
@@ -438,7 +444,7 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   the owner. The card says in plain words what the work may do without asking, what needs approval,
   the budget, when it is done and when it runs, with warnings (writes without approval, a budget
   above $20, nothing to start it, criteria only the owner can confirm), and for a policy change marks
-  every rule it widens. `/edit <n> <json>` (or `e` in the terminal) replaces a draft with the owner's
+  every tool rule, budget and model limit it widens (`local_only` removed, more models allowed). `/edit <n> <json>` (or `e` in the terminal) replaces a draft with the owner's
   own version, which takes effect at once, as `agentd create` would. A turn that waits for a
   decision does not hold up the conversation, and when every draft in a turn failed, or a reply
   talks about approving something that does not exist, the thread says so.
@@ -522,9 +528,13 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   by a new choice of model (an owner's override or an escalation) before the hold existed records
   only the cloud model, so those old conversations are not detected; a move by a fallback or a
   re-pin keeps the model the run was resolved to and is detected, except on a run opened before
-  that column was added. Cards and command results of local-only work are still sent to cloud
-  chat turns, and `forward_owner_message` from a held conversation can carry the owner's words to
-  a task on a cloud model; both are tracked in issue #56.
+  that column was added. What a held turn writes through its tools is not held: a pending draft's
+  arguments (`list_waiting_on_owner`) and a decided draft's tool and resource (situation block) are
+  shown to cloud turns of other conversations, a pause reason becomes the job's status reason, and
+  an approved draft carries its text to the model of the work it creates; the card for a task,
+  schedule or route does not say where it will run. Cards and command results of local-only work
+  are still sent to cloud chat turns, and `forward_owner_message` from a held conversation can
+  carry the owner's words to a task on a cloud model. All are tracked in issue #56.
 
 ## Deliberately not built yet
 

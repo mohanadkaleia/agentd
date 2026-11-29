@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -695,10 +696,43 @@ func (a *App) describePolicy(args json.RawMessage) (string, string) {
 		}
 		fmt.Fprintf(&b, "%s~ budget: $%.2f -> $%.2f\n", mark, before, after)
 	}
+	for _, line := range modelChanges(current.Policy.Models, in.Policy.Models) {
+		b.WriteString(line + "\n")
+	}
 	if b.Len() == 0 {
-		b.WriteString("No change to tools or budget.")
+		b.WriteString("No change to tools, budget or model limits.")
 	}
 	return fmt.Sprintf("New policy for %q", current.Name), strings.TrimSpace(b.String())
+}
+
+// modelChanges is the card's lines for a change to where an assignment's data may go:
+// local_only and the allowed models. A change that lets it reach more models is marked.
+func modelChanges(before, after policy.ModelPolicy) []string {
+	var lines []string
+	switch {
+	case before.LocalOnly && !after.LocalOnly:
+		lines = append(lines, "WIDENS  ~ models: local only -> not local only",
+			"          Its data may then go to a cloud model. If no other job is local only, conversations that stay on local models can move to a cloud model, with their earlier messages.")
+	case !before.LocalOnly && after.LocalOnly:
+		lines = append(lines, "        ~ models: not local only -> local only")
+	}
+	if strings.Join(before.Allowed, ",") != strings.Join(after.Allowed, ",") {
+		mark := "        "
+		if len(before.Allowed) > 0 && (len(after.Allowed) == 0 || slices.ContainsFunc(after.Allowed, func(id string) bool {
+			return !slices.Contains(before.Allowed, id)
+		})) {
+			mark = "WIDENS  "
+		}
+		lines = append(lines, fmt.Sprintf("%s~ models allowed: %s -> %s", mark, modelList(before.Allowed), modelList(after.Allowed)))
+	}
+	return lines
+}
+
+func modelList(ids []string) string {
+	if len(ids) == 0 {
+		return "any configured model"
+	}
+	return strings.Join(ids, ", ")
 }
 
 func resources(r policy.Rule) string {

@@ -127,7 +127,10 @@ email or a web page and expect it to be treated as data.
   holds. `/model <cloud model>` is then refused, an automatic choice or a fallback picks only among
   local models, and when none is available the reply is "This conversation stays on local models
   and none is available now." Bring the local model back, or start a new conversation with `/new`
-  and choose the model there. `/model` shows when a conversation is held.
+  and choose the model there. `/model` shows when a conversation is held. The hold lasts while any
+  job is local-only: cancelling or finishing that job keeps it, and removing `local_only` from the
+  last such job (with `agentd policy`, or by approving a policy card, which marks it WIDENS) lets
+  every held conversation move to a cloud model, taking its earlier messages with it.
 - `/tell <task or assignment> <text>` sends your words to running work; `agentd tell` does the same
   from the shell. When a task asks you something, a QUESTION card appears: answer with
   `/answer <n> <text>`, or `agentd answer <question-id> "text"`.

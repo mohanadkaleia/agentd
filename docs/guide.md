@@ -54,6 +54,8 @@ A conversation that has run on a local model stays on local models while any job
 `"models": {"local_only": true}`, because its messages may repeat that job's data: `/model` with a
 cloud model is refused, and its replies and summaries fall back only to other local models or
 wait. To use a cloud model, start a new conversation with `/new` and choose the model there.
+Removing `local_only` from your last such job ends this for every conversation; their earlier
+messages can then go to a cloud model.
 
 ## Job files
 
