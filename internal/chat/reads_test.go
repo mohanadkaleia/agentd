@@ -287,7 +287,14 @@ func TestReadsNeverShowSecrets(t *testing.T) {
 		'pending_approval', 'k', json_object('token', 'SECRET4'), ?, ?)`, task, refund, args, now, now)
 	w.exec(`INSERT INTO approvals (id, action_id, arguments_hash, status, requested_at, expires_at) VALUES ('apr-s', 'act-s', 'h', 'pending', ?, ?)`, now, now+1e7)
 	w.steps("run-s", "send", "Sending with api_key=SECRET5 and the header Authorization: Bearer SECRET6 because the desk needs it.",
-		`Retrying with "password": "SECRET7 SECRET8" and Bearer SECRET9 as before.`)
+		`Retrying with "password": "SECRET7 SECRET8" and Bearer SECRET9 as before.`,
+		"Calling with Authorization: Basic SECRET10 because the API needs it.",
+		"The API key: SECRET11 and the private key: SECRET12 were in the email.",
+		`Stored token = "a\"b SECRET13" for later.`,
+		// Longer than a step note keeps, so the cut falls inside the quoted value.
+		strings.Repeat("Reading the page. ", 14)+`Then "password": "SECRET14 SECRET15 SECRET16 SECRET17 SECRET18 SECRET19"`,
+		"The basic idea is to use a token to digest the page.",
+		"The API keys are stored in the keychain.")
 	got := w.ask("everything",
 		call("list_assignments", map[string]string{}), call("get_assignment", map[string]string{"id": refund}),
 		call("get_task", map[string]string{"id": task}), call("get_task", map[string]string{"id": task, "action_id": "act-s"}),
@@ -299,6 +306,15 @@ func TestReadsNeverShowSecrets(t *testing.T) {
 	}
 	if !strings.Contains(all, "Sending with api_key=[redacted] and the header Authorization: Bearer [redacted] because the desk needs it.") {
 		t.Fatalf("the step note lost more than its secret values:\n%s", all)
+	}
+	for _, want := range []string{
+		"Authorization: Basic [redacted] because the API needs it.",
+		"The basic idea is to use a token to digest the page.",
+		"The API keys are stored in the keychain.",
+	} {
+		if !strings.Contains(all, want) {
+			t.Errorf("the step notes lack %q:\n%s", want, all)
+		}
 	}
 }
 

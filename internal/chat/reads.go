@@ -647,11 +647,13 @@ func excerpt(s string, limit int) string {
 	return s[:cut] + " [truncated]"
 }
 
-var secretKey = regexp.MustCompile(`(?i)(token|secret|passw|api[_-]?key|authorization|cookie|credential|private[_-]?key|bearer)`)
+var secretKey = regexp.MustCompile(`(?i)(token|secret|passw|api[ _-]?key|authorization|cookie|credential|private[ _-]?key|bearer)`)
 
 // secretText finds a value in running text that follows a secret-looking word and ":" or
-// "=", or the word Bearer.
-var secretText = regexp.MustCompile(`(?i)([\w-]*` + secretKey.String() + `[\w-]*["']?\s*[:=]\s*(?:bearer\s+)?|bearer\s+)("[^"]*"|'[^']*'|\S+)`)
+// "=" (and a scheme word such as Basic, if there is one), or the word Bearer. A quoted
+// value may hold escaped quotes, and one that is never closed runs to the end of the text:
+// a step note can be cut in the middle of it.
+var secretText = regexp.MustCompile(`(?i)([\w-]*` + secretKey.String() + `[\w-]*["']?\s*[:=]\s*(?:(?:bearer|basic|digest|token)\s+)?|bearer\s+)("(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|\S+)`)
 
 func scrubText(s string) string {
 	return secretText.ReplaceAllString(s, "${1}[redacted]")
