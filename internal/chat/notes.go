@@ -33,10 +33,14 @@ func (s *Service) cmdAnswer(ctx context.Context, c call) (string, error) {
 		if err != nil {
 			return "", err
 		}
+		c.card(card)
 		if card.Kind != KindQuestion {
 			return "", fmt.Errorf("[%d] is not a question", card.Card().N)
 		}
 		id = card.RefID
+	} else if q, err := ask.Get(ctx, s.DB, id); err == nil {
+		// A question that cannot be read records nothing, and the answer below reports why.
+		c.src.add(q.AssignmentID, q.TaskID)
 	}
 	return s.answer(ctx, id, strings.TrimSpace(strings.TrimPrefix(c.rest, c.args[0])), c.channel)
 }
@@ -52,6 +56,9 @@ func (s *Service) cmdTell(ctx context.Context, c call) (string, error) {
 			return "", err
 		}
 		target = id
+		c.from(id)
+	} else if err := s.fromTask(ctx, c, target); err != nil {
+		return "", err
 	}
 	task, when, err := s.Runner.Tell(ctx, runner.Note{Target: target, Text: strings.TrimSpace(strings.TrimPrefix(c.rest, c.args[0])),
 		By: "owner:" + c.channel})

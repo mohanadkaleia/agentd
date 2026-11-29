@@ -34,6 +34,7 @@ func (s *Service) cmdJobs(ctx context.Context, c call) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	c.from(ids...)
 	type job struct{ name, runs, next string }
 	var recurring, projects []job
 	width := 0

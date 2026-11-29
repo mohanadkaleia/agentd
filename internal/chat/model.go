@@ -215,6 +215,7 @@ func (s *Service) cmdModel(ctx context.Context, c call) (string, error) {
 	by := "owner:" + c.channel
 	switch {
 	case len(c.args) == 0:
+		c.from()
 		var b strings.Builder
 		var current string
 		if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(model, '') FROM conversations WHERE id = ?`, c.conv).Scan(&current); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -258,8 +259,12 @@ func (s *Service) cmdModel(ctx context.Context, c call) (string, error) {
 		b.WriteString("Change it with /model <model or tier>, /model auto, or /model <task-id> <model or tier>.")
 		return b.String(), nil
 	case len(c.args) == 1:
+		c.from()
 		return s.SetConversationModel(ctx, c.conv, c.args[0], by)
 	case len(c.args) == 2 && strings.HasPrefix(c.args[0], "tsk_"):
+		if err := s.fromTask(ctx, c, c.args[0]); err != nil {
+			return "", err
+		}
 		return s.Runner.SetTaskModel(ctx, c.args[0], c.args[1], by)
 	}
 	return "", errors.New("usage: /model, /model <model or tier or auto>, or /model <task-id> <model or tier or auto>")

@@ -135,6 +135,16 @@ email or a web page and expect it to be treated as data.
   approve, the approval is refused, nothing changes, and you ask for the draft again.
   `agentd approvals` lists a draft by tool and job only: read its card in the chat before
   `agentd approve <id>`.
+- A conversation on a cloud model is not sent the details of a job that keeps its data on this
+  machine: its cards arrive as the kind, the job's name and the status, with "details withheld",
+  and so does any `/command` about it, with what you typed after the command's name, and a reply
+  to one of its cards. `/show <that job>`, `/answer`, `/tell` and `/approve` for it are withheld;
+  `/status`, `/jobs`, `/waiting` and `/usage` are withheld when they list it; `/help`, `/model`
+  and commands about your other jobs are sent as before. A command that failed before it found its
+  job (a mistyped name), and commands typed before agentd recorded this, are withheld while any
+  job keeps its data on this machine. You still see all of it; only the model does not, so it may
+  say it cannot see a result you are looking at. Summaries and replies written before this was
+  withheld may still hold such details; `/new` starts a conversation without them.
 - `/tell <task or assignment> <text>` sends your words to running work; `agentd tell` does the same
   from the shell. When a task asks you something, a QUESTION card appears: answer with
   `/answer <n> <text>`, or `agentd answer <question-id> "text"`.

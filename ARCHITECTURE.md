@@ -397,7 +397,21 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   larger than 360 KB is refused with a pointer to `search`; each question is a new fork.
 - **Local-only work** is withheld rather than forcing the chat local: when the turn's model is
   not local, an assignment with `models.local_only` appears only by name and status, in the
-  situation block and in every read tool. A turn on a local model is shown that work, and its
+  situation block and in every read tool. The stored conversation is filtered the same way when
+  it is read for a model (`chat.Service.withheld`): a card of such an assignment, or of a chat
+  task that stays on local models, shows its kind, reference, assignment name and status only.
+  A slash command, or a reply that code applies to a card, records in the body of its result
+  and of the owner's line (`sources`) the assignments its output drew from and the tasks of the
+  cards it acted on; a command about no assignment (`/help`, `/model`, `/new`) records an empty
+  list, and one that failed before it found its target records nothing. Both messages are
+  withheld when a recorded assignment is local-only now, or a recorded task is a chat task that
+  stays on local models, and also when nothing was recorded while any assignment is local-only;
+  the owner's line then keeps only the command's name and is not offered to
+  `forward_owner_message`. The judgement is made at each read, so a job made local-only later is
+  covered. Nothing else stored changes, so a local turn and the owner still see all of it. The
+  summary task gets the full messages only when it runs on a local model and the conversation is
+  held; otherwise it gets what a cloud turn gets, because its summary is
+  read by the conversation's later turns. A turn on a local model is shown that work, and its
   reply and the owner's next messages may repeat it, so the conversation is then **held on local
   models** while any assignment (in any status) is local-only: a turn or summary task whose run
   was on, or was resolved to, a local model, and every later turn and summary task of that
@@ -532,9 +546,15 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   arguments (`list_waiting_on_owner`) and a decided draft's tool and resource (situation block) are
   shown to cloud turns of other conversations, a pause reason becomes the job's status reason, and
   an approved draft carries its text to the model of the work it creates; the card for a task,
-  schedule or route does not say where it will run. Cards and command results of local-only work
-  are still sent to cloud chat turns, and `forward_owner_message` from a held conversation can
-  carry the owner's words to a task on a cloud model. All are tracked in issue #56.
+  schedule or route does not say where it will run; `forward_owner_message` from a held
+  conversation can carry the owner's words to a task on a cloud model. All are tracked in issue
+  #56. Cards and command results are withheld from a cloud turn and its summary only when they are
+  read: summaries and replies written before cards and command results were withheld may still
+  hold details of local-only work; `/new` starts a conversation without them. A command and its
+  result stored before their sources were recorded are withheld from cloud turns while any
+  assignment is local-only, whatever they hold. Sources name assignments, not text: the reason
+  given to `/halt`, the counts under `/status`, an MCP server's error under `/mcp` and the JSON
+  typed after `/edit` for a draft made in a cloud conversation are shown to cloud turns.
 
 ## Deliberately not built yet
 

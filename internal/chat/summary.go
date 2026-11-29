@@ -61,7 +61,10 @@ func (s *Service) maybeSummarize(ctx context.Context, tx *sql.Tx, chatAsg, conv 
 	return err
 }
 
-func (s *Service) summaryOpening(ctx context.Context, t tasks.Task) ([]llm.Message, bool, error) {
+// summaryOpening gives the summary task the older messages. Its summary is read by every
+// later turn of the conversation, so it is shown local-only details only when it runs on a
+// local model and the conversation stays on local models too.
+func (s *Service) summaryOpening(ctx context.Context, t tasks.Task, model string) ([]llm.Message, bool, error) {
 	var conv, raw string
 	var through, target int64
 	err := s.DB.QueryRowContext(ctx, `SELECT id, summary_json, summary_through_seq, summary_target_seq FROM conversations
@@ -76,9 +79,19 @@ func (s *Service) summaryOpening(ctx context.Context, t tasks.Task) ([]llm.Messa
 	if err != nil {
 		return nil, false, err
 	}
+	local := s.Runner.IsLocal(model)
+	if local {
+		if local, err = s.held(ctx, s.DB, conv); err != nil {
+			return nil, false, err
+		}
+	}
+	hidden, err := s.withheld(ctx, older, local)
+	if err != nil {
+		return nil, false, err
+	}
 	var b strings.Builder
-	for _, m := range older {
-		line := render(m).Content
+	for i, m := range older {
+		line := render(m, hidden[i]).Content
 		switch m.Author {
 		case Owner:
 			line = "owner: " + line

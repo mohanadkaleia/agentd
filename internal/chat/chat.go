@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -87,6 +88,40 @@ type Text struct {
 	Text    string `json:"text"`
 	ReplyTo string `json:"reply_to,omitempty"`
 	Failed  bool   `json:"failed,omitempty"`
+	// Sources is set on a command's result and on the owner's line that asked for it. A
+	// message without it was stored before sources were recorded: what it holds is unknown.
+	Sources *Sources `json:"sources,omitempty"`
+}
+
+// Sources are the assignments a command's line and result may hold details of, and the
+// tasks of the cards it acted on. They are recorded when the command runs and judged when
+// a model reads the conversation, so work made local-only later is still withheld. An
+// empty list means the text holds no details of any assignment.
+type Sources struct {
+	Assignments []string `json:"assignments"`
+	Tasks       []string `json:"tasks,omitempty"`
+	// known is set once a command has said what it reads; until then nothing is recorded.
+	known bool
+}
+
+func (src *Sources) add(assignment, task string) {
+	src.known = true
+	if src.Assignments == nil {
+		src.Assignments = []string{}
+	}
+	if assignment != "" && !slices.Contains(src.Assignments, assignment) {
+		src.Assignments = append(src.Assignments, assignment)
+	}
+	if task != "" && !slices.Contains(src.Tasks, task) {
+		src.Tasks = append(src.Tasks, task)
+	}
+}
+
+// cardSources are the sources of a reply to a card: the card's assignment and task.
+func cardSources(card Message) *Sources {
+	c, src := card.Card(), &Sources{}
+	src.add(c.AssignmentID, c.TaskID)
+	return src
 }
 
 func (m Message) Text() string {
@@ -168,8 +203,8 @@ func (s *Service) Post(ctx context.Context, p Post) (Message, error) {
 		return Message{}, fmt.Errorf("message is %d bytes; the limit is %d", len(text), maxMessageBytes)
 	}
 	if strings.HasPrefix(text, "/") {
-		return s.direct(ctx, p, text, func(ctx context.Context) (string, error) {
-			return s.Command(ctx, p.ConversationID, p.Channel, text)
+		return s.direct(ctx, p, text, func(ctx context.Context) (string, *Sources, error) {
+			return s.command(ctx, p.ConversationID, p.Channel, text)
 		})
 	}
 	if p.ReplyTo != "" {
@@ -177,12 +212,14 @@ func (s *Service) Post(ctx context.Context, p Post) (Message, error) {
 		approve, ok := shortcuts[strings.ToLower(strings.Trim(text, " .!"))]
 		switch {
 		case err == nil && card.Kind == KindQuestion:
-			return s.direct(ctx, p, text, func(ctx context.Context) (string, error) {
-				return s.answer(ctx, card.RefID, text, p.Channel)
+			return s.direct(ctx, p, text, func(ctx context.Context) (string, *Sources, error) {
+				out, err := s.answer(ctx, card.RefID, text, p.Channel)
+				return out, cardSources(card), err
 			})
 		case err == nil && ok && (card.Kind == KindApproval || card.Kind == KindProposal):
-			return s.direct(ctx, p, text, func(ctx context.Context) (string, error) {
-				return s.Decide(ctx, p.ConversationID, card.RefID, approve, p.Channel)
+			return s.direct(ctx, p, text, func(ctx context.Context) (string, *Sources, error) {
+				out, err := s.Decide(ctx, p.ConversationID, card.RefID, approve, p.Channel)
+				return out, cardSources(card), err
 			})
 		}
 	}
@@ -244,8 +281,9 @@ func (s *Service) Post(ctx context.Context, p Post) (Message, error) {
 }
 
 // direct stores an owner message that code answers without a turn (a slash command or a
-// reply to a card), runs it, and stores the result.
-func (s *Service) direct(ctx context.Context, p Post, text string, run func(context.Context) (string, error)) (Message, error) {
+// reply to a card), runs it, and stores the result. The result and the owner's message
+// record the same sources; when the command did not say what it read, neither records any.
+func (s *Service) direct(ctx context.Context, p Post, text string, run func(context.Context) (string, *Sources, error)) (Message, error) {
 	now := s.Now()
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
@@ -275,10 +313,10 @@ func (s *Service) direct(ctx context.Context, p Post, text string, run func(cont
 		return Message{}, err
 	}
 	s.changed()
-	out, runErr := run(ctx)
-	result := Text{Text: out}
+	out, src, runErr := run(ctx)
+	result := Text{Text: out, Sources: src}
 	if runErr != nil {
-		result = Text{Text: runErr.Error(), Failed: true}
+		result.Text, result.Failed = runErr.Error(), true
 	}
 	b, _ := json.Marshal(result)
 	tx, err = s.DB.BeginTx(ctx, nil)
@@ -289,6 +327,13 @@ func (s *Service) direct(ctx context.Context, p Post, text string, run func(cont
 	if _, err := insert(ctx, tx, Message{ID: ids.New("msg"), ConversationID: m.ConversationID, Author: System,
 		Kind: KindCommandResult, Body: b, Channel: m.Channel, CreatedAt: s.Now()}); err != nil {
 		return m, err
+	}
+	if src != nil {
+		asked, _ := json.Marshal(Text{Text: text, ReplyTo: p.ReplyTo, Sources: src})
+		if _, err := tx.ExecContext(ctx, `UPDATE conversation_messages SET body_json = ? WHERE id = ?`, string(asked), m.ID); err != nil {
+			return m, fmt.Errorf("record the sources of message %s: %w", m.ID, err)
+		}
+		m.Body = asked
 	}
 	if err := tx.Commit(); err != nil {
 		return m, err
