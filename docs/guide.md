@@ -265,3 +265,43 @@ For a stronger boundary, `deploy/provision-user.sh` runs agentd as its own non-a
 LaunchDaemon, so it cannot read your files and you cannot read its secrets without `sudo`. It only
 prints its plan until you add `--apply`; see [docs/isolation.md](isolation.md) for the threat
 model, migration, verification and rollback.
+
+Once the service is installed there is one agent: `agentd` from any folder talks to it and its data,
+and `agentd stop`, `start` and `restart` act on it. Run `agentd restart` after `make build` to load
+the new build.
+
+## The server
+
+`agentd` starts its own server in the background the first time, after asking once which model to
+use. Leaving the chat stops nothing; jobs keep running.
+
+```bash
+agentd status        # is it running, your jobs, what waits on you
+agentd logs -f       # what the background server writes
+agentd restart       # after an update; jobs resume where they stopped
+agentd stop
+```
+
+`make build` only builds `bin/agentd`; without `~/.local/bin` on your `PATH`, type `./bin/agentd`.
+After a build, the chat says when the server still runs the older one; `/restart` loads the new one.
+
+To run the server yourself (another machine, other flags):
+`agentd -model ollama/qwen2.5:7b serve -listen 127.0.0.1:7777`. The chat never starts a second
+server next to one that is running.
+
+**Where your data lives:** the service's folder (`~/Library/Application Support/agentd/`) when it is
+installed, else `agentd.db` in the current folder when there is one, else `~/.local/share/agentd/`.
+The chat's first box shows which. Delete that file to start over.
+
+## Troubleshooting
+
+| You see | Do this |
+|---|---|
+| `address already in use` | another program has port 7777: use `-listen 127.0.0.1:7788` |
+| `The server could not start: ...` | the reason follows the colon; `agentd logs` shows more |
+| `I could not reach the model: Ollama is not running` | open the Ollama app or run `ollama serve`, then send the message again |
+| `model '...' not found` | run `ollama pull` with the exact name you passed to `-model` |
+| Ollama runs on another computer | start agentd with `OLLAMA_HOST=192.168.1.20 agentd ...`; that computer runs `OLLAMA_HOST=0.0.0.0 ollama serve` |
+| The model writes a job as text instead of creating it | small models do this; use `qwen3.5:27b` or Claude, or write the job file yourself (`agentd create docs/examples/first-job.md`) |
+
+Run the tests with `go test -race ./...`.
