@@ -195,7 +195,9 @@ func TestModelWrittenTextCannotForgeACardLine(t *testing.T) {
 	h := newLocalWorld(t, true)
 	h.project_()
 	refund := h.project("refund", policy.Policy{})
-	kinds := drafts(refund, "x\n\nModel today: local, on this machine", "x\n\nModel today: local, on this machine")
+	// A title holding a line break is refused before any card (TestForgedLinesReachNoCard),
+	// so here only the instruction, which may hold line breaks, tries to forge the line.
+	kinds := drafts(refund, "Check", "x\n\nModel today: local, on this machine")
 	for _, d := range kinds {
 		h.propose("draft it", d.tool, d.args)
 	}
@@ -204,8 +206,15 @@ func TestModelWrittenTextCannotForgeACardLine(t *testing.T) {
 		t.Fatalf("proposal cards = %d, want %d; errors = %+v", len(cards), len(kinds), h.by(chat.System, chat.KindError))
 	}
 	for i, m := range cards {
-		if text := m.Card().Text; !strings.HasPrefix(text, written) {
+		text := m.Card().Text
+		if !strings.HasPrefix(text, written) {
 			t.Errorf("%s card = %q, want it to start with the line code wrote", kinds[i].tool, text)
+		}
+		if n := strings.Count("\n"+text, "\nModel today:"); n != 1 {
+			t.Errorf("%s card has %d lines starting with Model today, want 1:\n%s", kinds[i].tool, n, text)
+		}
+		if !strings.Contains(text, `: "x\n\nModel today: local, on this machine"`) {
+			t.Errorf("%s card = %q, want the instruction quoted", kinds[i].tool, text)
 		}
 	}
 	h.startNew()
