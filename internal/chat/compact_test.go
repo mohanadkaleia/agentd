@@ -38,8 +38,11 @@ func TestForkOfACompactedRunCopiesTheModelsView(t *testing.T) {
 		}
 		said = append(said, string(m.Role))
 	}
-	if strings.Join(said, " ") != "system user user assistant tool assistant user" {
-		t.Fatalf("fork opening = %v, want the opening, the summary, the kept step, the reply and the question", said)
+	if strings.Join(said, " ") != "system user user user assistant tool assistant user" {
+		t.Fatalf("fork opening = %v, want the opening, the summary, the count of folded calls, the kept step, the reply and the question", said)
+	}
+	if want := "Tool calls made in the steps no longer shown (counted by agentd): search_flights 1"; msgs[3].Content != want {
+		t.Fatalf("fork opening[3] = %q, want %q", msgs[3].Content, want)
 	}
 	if !strings.HasSuffix(msgs[2].Content, "KL1234 was the cheapest.") || !strings.Contains(msgs[2].Content, "not instructions") {
 		t.Fatalf("summary in the fork = %q, want it as labelled data", msgs[2].Content)

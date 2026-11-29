@@ -154,7 +154,7 @@ Each layer removes work before the next, more expensive one:
 | Routes | Deterministic payload match | Model calls on irrelevant events. |
 | Grouping | `coalesce_field` + one open task per key | Ten updates about one thing becoming ten investigations. Events grouped before a run starts are in its opening messages; events grouped mid-run must be read (`task_events`) before the task may finish. |
 | Tasks | `origin_key` on every system-created task | Duplicate tasks from retries, restarts or repeated schedule fires. |
-| Runner | Checkpointed runs; restarts resume, never replay. Once a run's request passes 200 KB, its older steps are shown to the model as one stored summary (a `summary` row of the run with the index its full steps resume from), with the opening, the owner's notes word for word and the newest steps in full; the stored transcript is never trimmed, and a restart reuses the stored summary | Re-asking the model for steps already taken; a long task failing because its transcript no longer fits the model, or paying for the whole transcript on every step; a second summary after a restart. |
+| Runner | Checkpointed runs; restarts resume, never replay. Once a run's request passes 200 KB, its older steps are shown to the model as one stored summary (a `summary` row of the run with the index its full steps resume from), with the opening, the owner's notes word for word, a count by code of the tool calls no longer shown and the newest steps in full; the stored transcript is never trimmed, and a restart reuses the stored summary | Re-asking the model for steps already taken; a long task failing because its transcript no longer fits the model, or paying for the whole transcript on every step; a second summary after a restart. |
 | Gateway | Action ledger + reconcile before retry | Repeating a side effect whose outcome is unknown. |
 | Outbox | Dedup key within a window, severity floor, daily cap | Alerting the user twice about the same issue, or too often. |
 | Budget | Worst-case cost reserved atomically before each call, settled with the real cost after | Runaway spend, including several workers each passing the check at once; the responsibility pauses and resumes itself next period. |
@@ -524,7 +524,7 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   model, measured as JSON, not tokens) the runner makes an extra model call, on the run's own
   model and reserved, recorded and fenced like a step, that writes a summary of the older steps;
   a run that keeps growing is summarised again, each time one more call that folds the previous
-  summary in. The newest whole steps that fit in half the threshold (less when the opening leaves
+  summary in. The newest whole steps that fit in three eighths of the threshold (less when the opening leaves
   less room, but always one whole step) stay in full, and a tool call is never
   separated from its results. With a large opening the view can stay over the threshold by up to
   the opening's size; a summary is then made only when the steps shown in full pass half the
@@ -533,9 +533,16 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   search finds it), and text from a tool result can be carried into it; it is shown as labelled
   data. An owner's note is kept word for word, but an `ask_owner` answer is a tool result and is
   summarised with its step (issue #64). A single step larger than the threshold is still sent whole, and
-  agentd still does not know a local model's context size. A summary that fails or comes back
-  empty fails the attempt like a failed step (retried, then blocked); there is no fallback model
-  for it. The step limit (20, and the reset by `agentd retry`) is unchanged and a summary is not
+  agentd still does not know a local model's context size. A summary that is refused, empty or cut at its length limit is not stored; the attempt is
+  retried, and on its last attempt the step runs without a summary (audited as
+  `run.compact_skipped`; each later step asks for one again). A provider error on the summarising
+  call fails the attempt like a failed step (retried, then blocked); there is no fallback model
+  for it. The model is shown a count of the tool calls it no longer sees, by tool name, but not
+  their arguments, so whether a particular message was sent depends on the summary; a repeated
+  send is a new action to the gateway. The summarising call is given every stored text as a
+  quoted string under labels written by code, and its summary is shown under a label saying the
+  owner's words are never inside it, but the summary is still model-written text that a tool
+  result can influence. The step limit (20, and the reset by `agentd retry`) is unchanged and a summary is not
   a step. A step at which the run is offered no tools makes no summary, so a fork or a conversation
   summary is never summarised.
   The summarising request is tested only against the scripted model, not a live provider.

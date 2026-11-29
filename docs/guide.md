@@ -125,7 +125,7 @@ lists model specs by name.
 A task that reads a lot does not send everything it ever read on every step. Once what it sends
 passes about 200 KB, agentd asks the task's own model for a summary of the older steps (the
 objective, decisions and why, facts gathered, what is still open) and from then on sends that
-summary, your notes word for word and the most recent steps in full. Each summary is one extra model call
+summary, your notes word for word, a count of the tool calls it no longer sees and the most recent steps in full. Each summary is one extra model call
 (a task that keeps growing is summarised again),
 counted against the assignment's budget like any other and recorded in the audit log as
 `run.compacted`. Nothing is deleted: the task's page in the web app still lists every message,
