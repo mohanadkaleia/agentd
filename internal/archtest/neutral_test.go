@@ -210,7 +210,7 @@ func TestNoToolDecidesApprovals(t *testing.T) {
 	}
 }
 
-// TestOnlyOwnerPathsWriteModelChoices keeps model choices out of tools: only the runtime's
+// TestOnlyOwnerPathsWriteModelChoices keeps model choices out of tools: only the runner's
 // owner setters, escalation, the conversation layer and migrations write them.
 func TestOnlyOwnerPathsWriteModelChoices(t *testing.T) {
 	root := filepath.Join("..", "..")

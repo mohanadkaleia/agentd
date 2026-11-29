@@ -12,7 +12,7 @@ the code enforces. The README covers installing it; [docs/guide.md](docs/guide.m
    events and notifications live in SQLite. A restart or `kill -9` loses no work and repeats no
    side effect.
 3. **The engine is domain-agnostic.** Portfolio monitoring, refund disputes and apartment searches
-   are configurations of the same parts. No domain logic lives in the runtime.
+   are configurations of the same parts. No domain logic lives in the runner.
 4. **Spend the model only where judgement is needed.** Deduplication, routing, grouping, scheduling
    and limits are deterministic code that runs before any model call.
 
@@ -109,7 +109,7 @@ flowchart LR
     ROUTER -- "no open task" --> TASKS[("Tasks")]
     SCHED["Schedules"] --> TASKS
     FOLLOW["schedule_followup"] --> TASKS
-    TASKS --> RT["Runtime<br/>lease, checkpoint,<br/>skills + state in prompt"]
+    TASKS --> RT["Runner<br/>lease, checkpoint,<br/>skills + state in prompt"]
     RT --> BUDGET{"Budget for<br/>this period?"}
     BUDGET -- "exhausted" --> PAUSE["Pause assignment<br/>(auto-resumes)"]
     BUDGET -- "ok" --> MODEL["Model"]
@@ -154,7 +154,7 @@ Each layer removes work before the next, more expensive one:
 | Routes | Deterministic payload match | Model calls on irrelevant events. |
 | Grouping | `coalesce_field` + one open task per key | Ten updates about one thing becoming ten investigations. Events grouped before a run starts are in its opening messages; events grouped mid-run must be read (`task_events`) before the task may finish. |
 | Tasks | `origin_key` on every system-created task | Duplicate tasks from retries, restarts or repeated schedule fires. |
-| Runtime | Checkpointed runs; restarts resume, never replay | Re-asking the model for steps already taken. |
+| Runner | Checkpointed runs; restarts resume, never replay | Re-asking the model for steps already taken. |
 | Gateway | Action ledger + reconcile before retry | Repeating a side effect whose outcome is unknown. |
 | Outbox | Dedup key within a window, severity floor, daily cap | Alerting the user twice about the same issue, or too often. |
 | Budget | Worst-case cost reserved atomically before each call, settled with the real cost after | Runaway spend, including several workers each passing the check at once; the responsibility pauses and resumes itself next period. |
@@ -205,7 +205,7 @@ agentd -skills docs/examples/skills create docs/examples/portfolio-intelligence.
 agentd show <rsp_id>
 ```
 
-To make it live, only edge pieces are needed, none of them in the runtime:
+To make it live, only edge pieces are needed, none of them in the runner:
 
 - an **event source** that emits `market/price.moved` and `news/article.published` events;
 - live holdings from a broker (a snapshot file works today: `-holdings`);
@@ -215,7 +215,7 @@ To make it live, only edge pieces are needed, none of them in the runtime:
 
 Integrations live in `internal/tools/<name>` and plug in at the edges only: they contribute
 tools (which go through the gateway like any other) and event sources (which feed the inbox). The
-runtime never imports them; `cmd/` wires them in.
+runner never imports them; `cmd/` wires them in.
 
 **Gmail** (`internal/tools/gmail`): a small REST client, OAuth with PKCE and a loopback
 redirect, credentials in the keychain. Every outgoing message carries a `Message-ID` derived from
@@ -260,7 +260,7 @@ and poll, so `(source, external_id)` deduplicates overlaps and restarts), at mos
 poll, with only mapped fields in the payload. They pause while halted, while the server is down or
 needs sign-in, or while the tool is not accepted, back off on errors, and after three failures in a
 row notify the assignments routing that source that the feed is failing. Each remote tool becomes one `tools.Tool` named `<server>__<tool>`, so the
-runtime and gateway see nothing new. The client offers servers no sampling, elicitation or roots, so
+runner and gateway see nothing new. The client offers servers no sampling, elicitation or roots, so
 a server cannot spend the model budget, prompt the owner, or ask for files. A child process gets
 only `PATH`, `HOME` and its configured env. Server annotations (`readOnlyHint` and the rest) are
 self-reported and never trusted: a tool is a write unless the owner declares it a read in the
@@ -299,7 +299,7 @@ The command center (`internal/api/ui`, served at `/`) opens on the conversation 
 with a per-conversation SSE stream that wakes on in-process changes and resumes by message sequence)
 and renders every model, tool and project text as text nodes through a small allow-list Markdown
 reader that never produces HTML, images or links. It is a client of this same API through a browser session (HttpOnly cookie plus a CSRF header), started from the API token or from a single-use, one-minute login code that only a bearer-token caller (`agentd open`) can mint; it is the only way a phone or dashboard reaches agentd; it holds no state of its own and goes through
-the same stores and gateway as the runtime. Provider-native model payloads never leave the process.
+the same stores and gateway as the runner. Provider-native model payloads never leave the process.
 
 ## Conversation
 
@@ -320,7 +320,7 @@ How a turn runs:
 
 `internal/chat` is the owner's conversation with agentd. Each owner message becomes a **turn**: an
 ordinary task of the built-in **chat** responsibility, so a turn is leased, checkpointed,
-budgeted, fenced and audited like any other work, and the runtime knows nothing about chat beyond
+budgeted, fenced and audited like any other work, and the runner knows nothing about chat beyond
 an `Opener` hook that supplies a turn's opening messages and a release hook that records its reply
 (`internal/archtest` keeps the engine from importing `internal/chat`).
 
@@ -338,7 +338,7 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
 - **Read tools** let the chat answer "what is going on?": `list_assignments`,
   `get_assignment`, `get_task`, `list_waiting_on_owner`, `recent_activity`, `get_usage` and
   `list_tools`. They see every assignment, so they are `tools.Restricted` to the chat: the
-  runtime never offers them elsewhere and the gateway denies them elsewhere whatever a policy says.
+  runner never offers them elsewhere and the gateway denies them elsewhere whatever a policy says.
   `get_task` returns a digest (tools called and their status, the last agent message) and shows one
   action's raw result only when asked, wrapped as untrusted data. Values under secret-looking keys
   and keychain references are redacted, results are paged at about 12 KB, every result carries the
@@ -421,7 +421,7 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
 - **Unconfirmed Gmail sends wait.** A send Gmail never shows in Sent (a lost message, or a lag
   that never ends) stays blocked until a person resolves it. Safer than a duplicate, but it needs
   attention: `agentd status` lists it.
-- **Budget overshoot is one call.** Before each model call the runtime reserves the provider's
+- **Budget overshoot is one call.** Before each model call the runner reserves the provider's
   worst-case cost (prompt bytes / 2 as input tokens, plus the full max-tokens output). While another
   call's reservation is open, a call that would not fit waits. When nothing is in flight, one call
   may start as long as spend is under the cap, so the cap can be exceeded by at most that one call.

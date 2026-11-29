@@ -83,7 +83,7 @@ func (t tierFlags) Set(v string) error {
 	return nil
 }
 
-// configureModels installs the catalogue and tiers on the runtime, creating a provider for
+// configureModels installs the catalogue and tiers on the runner, creating a provider for
 // each model. Every tier must name a configured model.
 func configureModels(a *app.App, entries []catalogueEntry, tiers tierFlags, effort string) error {
 	if len(entries) == 0 {
