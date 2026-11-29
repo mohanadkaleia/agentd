@@ -40,10 +40,21 @@ func errNotLocal(task, model string) error {
 	return fmt.Errorf("task %s keeps its data on this machine and %s is not a local model", task, model)
 }
 
-func errLocalTurn(task, model string) error {
-	return fmt.Errorf("this conversation is on a local model and task %s ran on the cloud model %s: a question written here is not sent to a cloud model. "+
+// localTurn refuses a question that a turn on the model asker would send to a fork on the
+// model fork. The question is text written by the turn's model, so it goes to a cloud model
+// only when the turn's model is a configured cloud model: a turn on a local model, or on a
+// model that is not configured now and so may have been local, never asks a cloud fork.
+func localTurn(r *runner.Runner, asker, task, fork string) error {
+	if !r.MayBeLocal(asker) || r.IsLocal(fork) {
+		return nil
+	}
+	turn := "this conversation is on a local model"
+	if !r.IsLocal(asker) {
+		turn = fmt.Sprintf("this turn ran on model %q, which is not configured now and may have been a local model,", asker)
+	}
+	return fmt.Errorf("%s and task %s ran on the cloud model %s: a question written here is not sent to a cloud model. "+
 		"To ask it, the owner can start a new conversation with /new and choose that model there with /model %s; "+
-		"switching this conversation instead would send its earlier messages to that model. get_task's search still works from here", task, model, model)
+		"switching this conversation instead would send its earlier messages to that model. get_task's search still works from here", turn, task, fork, fork)
 }
 
 var errForkTooLong = errors.New("this task's transcript is too long to ask about in one piece; use get_task's search to find the passages instead")
@@ -156,8 +167,9 @@ func forkQuestion(question string) llm.Message {
 // forkOpening builds a fork's opening messages: the source's transcript and the question.
 // The fork runs only on the model that wrote the transcript; any other model is refused.
 // The question is text written by the model of the turn that asked, so a turn on a local
-// model never asks a fork on a cloud model: the check is made here against the model of
-// the turn's run now, and the fork is refused when that model cannot be read.
+// model, or on a model that is not configured now, never asks a fork on a cloud model: the
+// check is made here against the model of the turn's run now, and the fork is refused when
+// that model cannot be read.
 func (s *Service) forkOpening(ctx context.Context, t tasks.Task, a assignments.Assignment, source, question, model string) ([]llm.Message, bool, error) {
 	src, err := s.Tasks.Get(ctx, source)
 	if err != nil {
@@ -177,8 +189,8 @@ func (s *Service) forkOpening(ctx context.Context, t tasks.Task, a assignments.A
 	if err := s.DB.QueryRowContext(ctx, latestRunModel, t.ParentTaskID).Scan(&asker); err != nil {
 		return nil, false, fmt.Errorf("model of the turn that asked, %s: %w", t.ParentTaskID, err)
 	}
-	if s.Runner.IsLocal(asker) && !s.Runner.IsLocal(model) {
-		return nil, false, errLocalTurn(source, model)
+	if err := localTurn(s.Runner, asker, source, model); err != nil {
+		return nil, false, err
 	}
 	c, err := forkMessages(ctx, s.Runner, source)
 	if err != nil {
@@ -286,10 +298,9 @@ func (r *Reads) startFork(ctx context.Context, v view, source tasks.Task, questi
 	if owner.Policy.Models.LocalOnly && !r.Runner.IsLocal(c.model) {
 		return "", errNotLocal(source.ID, c.model)
 	}
-	// The question is text written by the turn's model, so a turn on a local model never
-	// asks a fork on a cloud model, whether or not it has read local-only work.
-	if v.local && !r.Runner.IsLocal(c.model) {
-		return "", errLocalTurn(source.ID, c.model)
+	// Whether or not the turn has read local-only work.
+	if err := localTurn(r.Runner, v.model, source.ID, c.model); err != nil {
+		return "", err
 	}
 	chatAsg, err := r.Runner.Assignments.Get(ctx, v.call.AssignmentID)
 	if err != nil {

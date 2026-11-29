@@ -42,18 +42,32 @@ func (r *Runner) candidates(p policy.Policy) []Candidate {
 	return out
 }
 
-// IsLocal reports whether a configured model keeps data on this machine.
+// IsLocal reports whether a configured model keeps data on this machine. A model that is
+// not configured now is not local: it answers whether a model may be shown local-only data.
 func (r *Runner) IsLocal(id string) bool {
 	return r.local(id)
 }
 
 func (r *Runner) local(id string) bool {
+	c, ok := r.configured(id)
+	return ok && c.Local
+}
+
+// MayBeLocal reports whether text a model wrote may hold local-only data: true for a local
+// model and for a model that is not configured now, which may have been one. It answers
+// whether what a model wrote may leave this machine, where IsLocal's answer would be unsafe.
+func (r *Runner) MayBeLocal(id string) bool {
+	c, ok := r.configured(id)
+	return !ok || c.Local
+}
+
+func (r *Runner) configured(id string) (Candidate, bool) {
 	for _, c := range r.Catalogue() {
 		if c.ID == id {
-			return c.Local
+			return c, true
 		}
 	}
-	return false
+	return Candidate{}, false
 }
 
 // Catalogue is every configured model, the default first.

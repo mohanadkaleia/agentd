@@ -50,6 +50,28 @@ func (h *harness) runModel() string {
 	return id
 }
 
+// A model that is not configured now is not local when the question is what it may be
+// shown, and may be local when the question is what it wrote.
+func TestLocalAndMayBeLocal(t *testing.T) {
+	r := &runner.Runner{ModelID: "anthropic", Fallbacks: []runner.Candidate{{ID: "ollama/qwen", Local: true}}}
+	for _, c := range []struct {
+		id                string
+		local, mayBeLocal bool
+	}{
+		{"ollama/qwen", true, true},
+		{"anthropic", false, false},
+		{"removed", false, true},
+		{"", false, true},
+	} {
+		if got := r.IsLocal(c.id); got != c.local {
+			t.Errorf("IsLocal(%q) = %v, want %v", c.id, got, c.local)
+		}
+		if got := r.MayBeLocal(c.id); got != c.mayBeLocal {
+			t.Errorf("MayBeLocal(%q) = %v, want %v", c.id, got, c.mayBeLocal)
+		}
+	}
+}
+
 func TestOutageBeforeTheFirstReplyFallsBack(t *testing.T) {
 	h := newHarness(t, airline.Script)
 	withModels(t, h, &outage{failAfter: 0}, h.model, nil)

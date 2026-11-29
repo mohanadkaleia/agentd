@@ -116,7 +116,8 @@ email or a web page and expect it to be treated as data.
   takes longer; the chat refuses when the call would not fit its budget or the transcript is over
   360 KB. A task that keeps its data on this machine is only asked on its local model, so switch
   the conversation to it first (`/model`). A conversation on a local model cannot ask a task that
-  ran on a cloud model, because the question itself would leave this machine; start a new
+  ran on a cloud model, because the question itself would leave this machine; the same refusal
+  applies when the model the turn ran on has since been removed from the configuration; start a new
   conversation (`/new`) and choose that model there with `/model` to ask; switching this
   conversation instead would send its earlier messages to that model. The answer has
   secret-looking values redacted, but this is best effort: the copy reads everything the task

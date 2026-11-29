@@ -82,6 +82,7 @@ type readTool struct {
 // the call itself.
 type view struct {
 	local bool
+	model string
 	now   time.Time
 	call  tools.Invocation
 }
@@ -118,7 +119,7 @@ func (t *readTool) Execute(ctx context.Context, call tools.Invocation) (tools.Re
 	if err := r.DB.QueryRowContext(ctx, `SELECT model_id FROM runs WHERE id = ?`, call.RunID).Scan(&modelID); err != nil {
 		return tools.Result{}, err
 	}
-	v := view{local: r.Runner.IsLocal(modelID), now: r.Now(), call: call}
+	v := view{local: r.Runner.IsLocal(modelID), model: modelID, now: r.Now(), call: call}
 	out, err := t.run(ctx, v, call.Arguments)
 	if err != nil {
 		return tools.Result{}, err

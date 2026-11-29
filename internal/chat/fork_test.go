@@ -15,6 +15,7 @@ import (
 	"agentd/internal/llm"
 	"agentd/internal/policy"
 	"agentd/internal/runner"
+	"agentd/internal/state/system"
 	"agentd/internal/tasks"
 )
 
@@ -1002,6 +1003,139 @@ func TestForkRefusals(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A turn whose model is no longer configured may have been on a local model, so its
+// question is not sent to a cloud fork either.
+func TestTurnOnAnUnconfiguredModelNeverAsksACloudFork(t *testing.T) {
+	const marker = "LOCALONLY-DIAGNOSIS-7"
+	question := "Does " + marker + " explain this flight?"
+	const refusal = "is not configured now"
+
+	// The local turn writes the call, the emergency stop lands before it is dispatched,
+	// agentd restarts without the local model and the stop is lifted. The turn's transcript
+	// holds its provider's private data, so the turn itself never moves to the cloud model.
+	t.Run("refused at the call", func(t *testing.T) {
+		w := newWorld(t)
+		local := w.withLocal()
+		_, task := w.flight(policy.Policy{}, "cloud")
+		if r := w.command("/model local"); w.failed(r) {
+			t.Fatal(r.Text())
+		}
+		got := w.script(says("Because."), []llm.ToolCall{askCall(task, question)}, local)
+		local.mu.Lock()
+		inner := local.reply
+		local.reply = func(req llm.Request) (llm.Message, error) {
+			m, err := inner(req)
+			if len(m.ToolCalls) > 0 {
+				if herr := system.Halt(w.ctx, w.app.DB, w.clock.Now(), "owner", "test"); herr != nil {
+					t.Error(herr)
+				}
+			}
+			m.Native = &llm.Native{Provider: "localprov", Payload: json.RawMessage(`{}`)}
+			return m, err
+		}
+		local.mu.Unlock()
+		w.say("why?")
+		w.settle()
+		if local.count() != 1 || len(w.forks()) != 0 {
+			t.Fatalf("local calls = %d, forks = %+v; want the call written and not dispatched", local.count(), w.forks())
+		}
+		w.app.Runner.Fallbacks = nil
+		if err := system.Resume(w.ctx, w.app.DB, w.clock.Now(), "owner"); err != nil {
+			t.Fatal(err)
+		}
+		w.settle()
+
+		if forks := w.forks(); len(forks) != 0 || len(got.forks) != 0 || w.model.count() != 0 {
+			t.Fatalf("forks = %+v, fork requests = %d, cloud calls = %d; want none", forks, len(got.forks), w.model.count())
+		}
+		w.cloudSaw(marker)
+		var out string
+		if err := w.app.DB.QueryRow(`SELECT status || ' ' || COALESCE(result_json, '') FROM actions WHERE tool_name = 'get_task'`).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, refusal) {
+			t.Fatalf("the call's outcome = %s, want the refusal", out)
+		}
+	})
+
+	t.Run("refused when the fork opens", func(t *testing.T) {
+		w := newWorld(t)
+		local := w.withLocal()
+		_, task := w.flight(policy.Policy{}, "local")
+		if r := w.command("/model local"); w.failed(r) {
+			t.Fatal(r.Text())
+		}
+		got := w.script(says("Because."), []llm.ToolCall{askCall(task, question)}, local)
+		w.say("why?")
+		w.attempt()
+		w.exec(`UPDATE runs SET model_id = 'cloud' WHERE task_id = ?`, task)
+		w.app.Runner.Fallbacks = nil
+		w.settle()
+
+		forks := w.forks()
+		if len(forks) != 1 || forks[0].Status != tasks.Blocked || len(got.forks) != 0 {
+			t.Fatalf("forks = %+v, fork requests = %d; want the one fork blocked and no fork request", forks, len(got.forks))
+		}
+		if !strings.Contains(string(forks[0].Result), refusal) {
+			t.Fatalf("fork result = %s, want the refusal", forks[0].Result)
+		}
+	})
+
+	t.Run("refused when a blocked fork is retried", func(t *testing.T) {
+		w := newWorld(t)
+		local := w.withLocal()
+		_, task := w.flight(policy.Policy{}, "local")
+		if r := w.command("/model local"); w.failed(r) {
+			t.Fatal(r.Text())
+		}
+		got := w.script(says("Because."), []llm.ToolCall{askCall(task, question)}, local)
+		w.say("why?")
+		w.attempt()
+		w.exec(`UPDATE runs SET model_id = 'cloud' WHERE task_id = ?`, task)
+		w.settle()
+		forks := w.forks()
+		if len(forks) != 1 || forks[0].Status != tasks.Blocked || w.model.count() != 0 {
+			t.Fatalf("forks = %+v, cloud calls = %d; want the fork blocked while the local model is configured", forks, w.model.count())
+		}
+		w.app.Runner.Fallbacks = nil
+		if err := w.app.Runner.Retry(w.ctx, forks[0].ID, "owner", ""); err != nil {
+			t.Fatal(err)
+		}
+		w.settle()
+
+		forks = w.forks()
+		if len(forks) != 1 || forks[0].Status != tasks.Blocked || len(got.forks) != 0 || w.model.count() != 0 {
+			t.Fatalf("forks = %+v, fork requests = %d, cloud calls = %d; want the fork blocked again and no call", forks, len(got.forks), w.model.count())
+		}
+		w.cloudSaw(marker, forkMarker)
+	})
+
+	// The fork is refused when the model of the turn that asked cannot be read, even when
+	// the fork itself would run on a local model.
+	t.Run("refused when the turn's model cannot be read", func(t *testing.T) {
+		w := newWorld(t)
+		local := w.withLocal()
+		_, task := w.flight(policy.Policy{}, "local")
+		if r := w.command("/model local"); w.failed(r) {
+			t.Fatal(r.Text())
+		}
+		got := w.script(says("Because."), []llm.ToolCall{askCall(task, question)}, local)
+		w.say("why?")
+		w.attempt()
+		forks := w.forks()
+		if len(forks) != 1 {
+			t.Fatalf("forks = %+v", forks)
+		}
+		w.exec(`PRAGMA foreign_keys = OFF`)
+		w.exec(`DELETE FROM runs WHERE task_id = ?`, forks[0].ParentTaskID)
+		worked, _ := w.app.Runner.RunOnceInteractive(w.ctx, "interactive")
+		forks = w.forks()
+		if !worked || forks[0].Status != tasks.Blocked || len(got.forks) != 0 || !strings.Contains(string(forks[0].Result), "model of the turn that asked") {
+			t.Fatalf("worked = %v, fork = %+v %s, fork requests = %d; want it blocked on the unread model", worked, forks[0], forks[0].Result, len(got.forks))
+		}
+	})
 }
 
 func TestTurnWaitsForItsForkWithoutALease(t *testing.T) {

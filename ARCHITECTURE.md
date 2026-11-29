@@ -382,8 +382,8 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   question is refused before a fork exists when the task's assignment is local-only and the
   model of its run is not local, and again when the fork's run opens. A turn on a cloud model
   gets the withheld note and no fork. The question is text written by the turn's model, so a
-  turn on a local model never asks a fork on a cloud model, whether or not it has read
-  local-only work: the call is refused before a fork exists, and again when the fork's run
+  turn on a local model, or on a model that is no longer configured (it may have been local),
+  never asks a fork on a cloud model, whether or not it has read local-only work: the call is refused before a fork exists, and again when the fork's run
   opens, against the model of the turn's run at that moment. To ask, the owner starts a new
   conversation and chooses that model there; local-only details are withheld from it. Switching
   the same conversation would carry its earlier messages to that model.
@@ -499,8 +499,9 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   pattern matches (spaced out, encoded, described); the code-written instruction not to repeat
   credentials lowers the chance and guarantees nothing. Such a value reaches the chat's model
   and its provider, which may not be the task's, and the turn's stored messages; it cannot
-  leave through a tool without an approval card. A conversation on a local model cannot ask a
-  task that ran on a cloud model.
+  leave through a tool without an approval card. A conversation on a local model, or a turn
+  whose model is no longer configured, cannot ask a task that ran on a cloud model. Local or
+  cloud is read from the current configuration by model id.
   A fork offers no tools, so its request does not share a provider's prompt cache with the
   task's own calls. For Anthropic, a history with tool calls and no tools is sent with one
   placeholder tool and `tool_choice: none`; this request shape is tested only against a fake
