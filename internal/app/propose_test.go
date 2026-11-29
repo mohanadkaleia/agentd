@@ -516,7 +516,7 @@ func TestNewJobCardRulesResourcesAndObligations(t *testing.T) {
 	args, _ := json.Marshal(map[string]any{"spec": spec})
 	_, text := a.Runner.Tools["propose_assignment"].(tools.Describer).Describe(args)
 	for _, want := range []string{
-		`May do without asking: ask_owner for "a@x.com (otherwise deny); send_email" (otherwise allow); notify for "a@x.com" (otherwise allow)`,
+		`May do without asking: ask_owner: approval for "a@x.com (otherwise deny); send_email" (otherwise allow); notify: deny for "a@x.com" (otherwise allow)`,
 		"Needs your approval: nothing",
 		`Must happen every 24h: "Brief\nBudget: $0.01"; if missed: "notify"`,
 	} {
@@ -526,5 +526,44 @@ func TestNewJobCardRulesResourcesAndObligations(t *testing.T) {
 	}
 	if strings.Contains(text, "\nBudget: $0.01") {
 		t.Errorf("an obligation's description added a line:\n%s", text)
+	}
+}
+
+// The new-job card names every tool that may act without asking, and for a rule with a
+// resource list it says the rule's own mode, so allow, approval and deny for the named
+// resources never read the same.
+func TestNewJobCardNamesEveryToolThatMayActFreely(t *testing.T) {
+	const free, ask = "May do without asking: ", "Needs your approval: "
+	cases := []struct {
+		name string
+		rule map[string]any
+		line string // "" when the tool is on neither line
+		want string
+	}{
+		{"allow, otherwise deny", map[string]any{"mode": "allow", "resources": []string{"a@x.com"}, "otherwise": "deny"}, free, `send_email: allow for "a@x.com" (otherwise deny)`},
+		{"deny, otherwise allow", map[string]any{"mode": "deny", "resources": []string{"a@x.com"}, "otherwise": "allow"}, free, `send_email: deny for "a@x.com" (otherwise allow)`},
+		{"approval, otherwise allow", map[string]any{"mode": "approval", "resources": []string{"a@x.com"}, "otherwise": "allow"}, free, `send_email: approval for "a@x.com" (otherwise allow)`},
+		{"deny, otherwise approval", map[string]any{"mode": "deny", "resources": []string{"a@x.com"}, "otherwise": "approval"}, ask, `send_email: deny for "a@x.com" (otherwise approval)`},
+		{"approval, otherwise deny", map[string]any{"mode": "approval", "resources": []string{"a@x.com"}, "otherwise": "deny"}, ask, `send_email: approval for "a@x.com" (otherwise deny)`},
+		{"allow, no resources", map[string]any{"mode": "allow"}, free, "send_email"},
+		{"deny, otherwise deny", map[string]any{"mode": "deny", "resources": []string{"a@x.com"}, "otherwise": "deny"}, "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := newApp(t)
+			args, _ := json.Marshal(map[string]any{"spec": map[string]any{"kind": "project", "name": "job", "objective": "o",
+				"policy":     map[string]any{"tools": map[string]any{"send_email": c.rule}, "limits": map[string]any{"max_llm_spend_usd": 1}},
+				"completion": map[string]any{"criteria": []any{map[string]any{"id": "done", "description": "Done"}}}}})
+			_, text := a.Runner.Tools["propose_assignment"].(tools.Describer).Describe(args)
+			for _, label := range []string{free, ask} {
+				want := label + "nothing"
+				if label == c.line {
+					want = label + c.want
+				}
+				if !slices.Contains(strings.Split(text, "\n"), want) {
+					t.Errorf("card:\n%s\nwant the line %q", text, want)
+				}
+			}
+		})
 	}
 }
