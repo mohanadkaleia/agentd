@@ -124,7 +124,7 @@ flowchart LR
    task already exists for that value, the event is linked to that task instead of creating new
    work.
 3. Schedules and agent-planned follow-ups create tasks at their due time, exactly once.
-4. The runtime leases a task, loads the assignment's state and the task's skills into the system
+4. The runner leases a task, loads the assignment's state and the task's skills into the system
    prompt, and checks the budget for the current period before every model call.
 5. Every tool call, including `notify` and `update_state`, goes through the gateway: assignment
    active, task allowlist, policy rule, rate limit, approval if required, then dispatch.
