@@ -129,15 +129,19 @@ func summaryRequest(msgs []llm.Message, cut int) llm.Request {
 	if err := prompts.ExecuteTemplate(&system, "compact.md", nil); err != nil {
 		panic(err) // the template is embedded, and every compaction test runs it
 	}
-	for _, m := range msgs[:start] {
-		if m.Role == llm.RoleSystem {
-			continue
+	// The last opening message is always given: it is what the run was asked.
+	skipped := false
+	for i, m := range msgs[:start] {
+		switch {
+		case m.Role == llm.RoleSystem:
+		case i < start-1 && opening.Len() > summaryOpeningBytes:
+			if !skipped {
+				opening.WriteString("[opening messages cut]\n")
+			}
+			skipped = true
+		default:
+			fmt.Fprintf(&opening, "%s: %s\n", m.Role, cutText(m.Content))
 		}
-		if opening.Len() > summaryOpeningBytes {
-			opening.WriteString("[later opening messages cut]\n")
-			break
-		}
-		fmt.Fprintf(&opening, "%s: %s\n", m.Role, cutText(m.Content))
 	}
 	toolOf := map[string]string{}
 	for _, m := range msgs[from:cut] {
@@ -177,7 +181,21 @@ func (r *Runner) compact(ctx context.Context, lease tasks.Lease, task tasks.Task
 	if before <= r.CompactBytes {
 		return false, false, nil
 	}
-	cut, ok := cutPoint(msgs, r.CompactBytes/2)
+	// A summary shortens only the steps shown in full. When they are already within half the
+	// threshold, what keeps the view large is the opening, and a summary cannot help. The
+	// steps kept after a summary fit in what the rest of the view leaves, which may be less
+	// than that half: the gap is what keeps the next step from asking for a summary again.
+	_, _, keepFrom := folded(msgs)
+	shown := 0
+	for _, m := range msgs[keepFrom:] {
+		if m.Role != llm.RoleSummary {
+			shown += jsonBytes(m)
+		}
+	}
+	if shown <= r.CompactBytes/2 {
+		return false, false, nil
+	}
+	cut, ok := cutPoint(msgs, min(r.CompactBytes/2, max(r.CompactBytes-(before-shown), 0)))
 	if !ok {
 		return false, false, nil
 	}
@@ -198,7 +216,7 @@ func (r *Runner) compact(ctx context.Context, lease tasks.Lease, task tasks.Task
 		if err := r.recordUsage(ctx, r.DB, task, *rn, res.id, resp); err != nil {
 			return false, true, r.fail(ctx, lease, task, err)
 		}
-		return false, true, r.fail(ctx, lease, task, errors.New("summarise earlier steps: the model wrote no summary"))
+		return false, true, r.fail(ctx, lease, task, fmt.Errorf("summarise earlier steps: the model wrote no summary (stopped with %s)", resp.StopReason))
 	}
 	resp.Message = llm.Message{Role: llm.RoleSummary, Content: text, KeepFrom: cut}
 	record := &compacted{KeepFrom: cut, BytesBefore: before, BytesAfter: jsonBytes(View(append(msgs[:len(msgs):len(msgs)], resp.Message)))}

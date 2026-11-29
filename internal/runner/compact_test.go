@@ -214,6 +214,30 @@ func TestSummaryRequestGivesTheFoldedStepsAsCutData(t *testing.T) {
 	}
 }
 
+func TestSummaryRequestKeepsTheEndOfALongOpening(t *testing.T) {
+	msgs := []llm.Message{{Role: llm.RoleSystem, Content: "system"}}
+	for i := range 8 {
+		msgs = append(msgs, llm.Message{Role: llm.RoleUser, Content: fmt.Sprint("earlier message ", i, " ", strings.Repeat("a", 3900))},
+			llm.Message{Role: llm.RoleAssistant, Content: fmt.Sprint("earlier reply ", i)})
+	}
+	msgs = append(msgs, llm.Message{Role: llm.RoleUser, Content: "THE QUESTION NOW"})
+	cut := len(msgs) + 2
+	msgs = append(msgs, calling("c1", "one"), resultOf("c1", "r1"), calling("c2", "two"), resultOf("c2", "r2"))
+	opening := runner.SummaryRequest(msgs, cut).Messages[1].Content
+	if !strings.HasSuffix(opening, "user: THE QUESTION NOW\n") {
+		t.Fatalf("opening ends %q, want the last opening message, which is what the run was asked", opening[len(opening)-200:])
+	}
+	if !strings.Contains(opening, "earlier message 0 ") || strings.Contains(opening, "earlier message 7 ") {
+		t.Fatal("want the start of the opening kept and the middle cut")
+	}
+	if n := strings.Count(opening, "[opening messages cut]"); n != 1 {
+		t.Fatalf("opening has %d cut markers, want one", n)
+	}
+	if len(opening) > (16<<10)+(4<<10)+500 {
+		t.Fatalf("opening is %d bytes, want it capped", len(opening))
+	}
+}
+
 // bigRead is web_search with a large result.
 type bigRead struct {
 	tools.WebSearch
@@ -430,6 +454,45 @@ func TestLongRunCompactsAndCompletes(t *testing.T) {
 	}
 }
 
+func TestLargeOpeningDoesNotSummariseEveryStep(t *testing.T) {
+	const searches = 10 // with the email and the final reply, 12 steps
+	l := newLongRun(t, searches)
+	l.app.Runner.CompactBytes = 16000
+	l.app.Runner.Opener = fixedOpening{{Role: llm.RoleSystem, Content: "system"},
+		{Role: llm.RoleUser, Content: "Research the airline refund policy. " + strings.Repeat("background ", 1000)}} // 11 KB: over half the threshold
+	afterSummary := false
+	l.model.before = func(req llm.Request, summary bool) error {
+		if summary {
+			if afterSummary {
+				t.Error("two summarising calls with no step between them")
+			}
+			afterSummary = true
+			return nil
+		}
+		if afterSummary {
+			inFull := 0
+			for _, m := range req.Messages {
+				if len(m.ToolCalls) > 0 {
+					inFull++
+				}
+			}
+			if inFull < 2 {
+				t.Errorf("%d step(s) shown in full after a summary, want more than one", inFull)
+			}
+		}
+		afterSummary = false
+		return nil
+	}
+	l.drain()
+	l.expectStatus(tasks.Completed)
+	if len(l.model.requests) != searches+2 {
+		t.Fatalf("steps = %d, want %d", len(l.model.requests), searches+2)
+	}
+	if n := len(l.model.summaries); n < 1 || n > 3 {
+		t.Fatalf("summarising calls = %d over %d steps, want 1 to 3", n, searches+2)
+	}
+}
+
 func TestCompactionAcrossRestart(t *testing.T) {
 	l := newLongRun(t, 5)
 	ctx := context.Background()
@@ -555,6 +618,28 @@ func TestSummaryFailureKeepsTheRun(t *testing.T) {
 			t.Fatalf("model_usage rows = %d, want the empty summary counted", got)
 		}
 	})
+	t.Run("a refused summary is a failure that still costs", func(t *testing.T) {
+		l := newLongRun(t, 5)
+		l.model.cost = 10
+		l.app.Runner.Model = refusedSummaries{l.model}
+		l.drain()
+		l.expectStatus(tasks.Retryable)
+		if roles(l.stored())[llm.RoleSummary] != 0 {
+			t.Fatal("a refused summary was stored")
+		}
+		if got := l.count(`SELECT COUNT(*) FROM model_usage`); int(got) != len(l.model.requests)+1 {
+			t.Fatalf("model_usage rows = %d, want the refused call counted", got)
+		}
+		if got := l.count(`SELECT COUNT(*) FROM model_reservations WHERE status != 'settled'`); got != 0 {
+			t.Fatalf("%d reservations were left open, want the refused call's settled", got)
+		}
+		if got := l.task(); got.AttemptCount != 1 || !strings.Contains(string(got.Result), "stopped with refusal") {
+			t.Fatalf("task = %d attempts, %s; want one failure that names the stop reason", got.AttemptCount, got.Result)
+		}
+		if got := l.count(`SELECT COUNT(*) FROM runs`); got != 1 {
+			t.Fatalf("runs = %d, want the same run", got)
+		}
+	})
 	t.Run("no budget left pauses the assignment", func(t *testing.T) {
 		if stepsBeforeSummary == 0 {
 			t.Fatal("the first case did not reach a summary")
@@ -600,6 +685,17 @@ func (e emptySummaries) Complete(ctx context.Context, req llm.Request) (llm.Resp
 	resp, err := e.inner.Complete(ctx, req)
 	if len(req.Tools) == 0 {
 		resp.Message.Content = "  \n"
+	}
+	return resp, err
+}
+
+// refusedSummaries makes every summarising call stop with a refusal.
+type refusedSummaries struct{ inner *longModel }
+
+func (r refusedSummaries) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	resp, err := r.inner.Complete(ctx, req)
+	if len(req.Tools) == 0 {
+		resp.StopReason = llm.StopRefusal
 	}
 	return resp, err
 }

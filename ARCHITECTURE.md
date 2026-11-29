@@ -521,18 +521,23 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
 - **In-flight model calls.** An emergency stop does not cancel a model request already in progress;
   its tool calls will not run.
 - **Long runs are summarised, not unbounded.** Past 200 KB of request (one threshold for every
-  model, measured as JSON, not tokens) the runner makes one extra model call, on the run's own
+  model, measured as JSON, not tokens) the runner makes an extra model call, on the run's own
   model and reserved, recorded and fenced like a step, that writes a summary of the older steps;
-  the newest whole steps that fit in half the threshold stay in full, and a tool call is never
-  separated from its results. The summary is the model's own account of what it read, so a
+  a run that keeps growing is summarised again, each time one more call that folds the previous
+  summary in. The newest whole steps that fit in half the threshold (less when the opening leaves
+  less room, but always one whole step) stay in full, and a tool call is never
+  separated from its results. With a large opening the view can stay over the threshold by up to
+  the opening's size; a summary is then made only when the steps shown in full pass half the
+  threshold. The summary is the model's own account of what it read, so a
   detail it left out is no longer in front of the model (it is still stored, and `get_task`'s
   search finds it), and text from a tool result can be carried into it; it is shown as labelled
   data. An owner's note is kept word for word, but an `ask_owner` answer is a tool result and is
-  summarised with its step. A single step larger than the threshold is still sent whole, and
+  summarised with its step (issue #64). A single step larger than the threshold is still sent whole, and
   agentd still does not know a local model's context size. A summary that fails or comes back
   empty fails the attempt like a failed step (retried, then blocked); there is no fallback model
   for it. The step limit (20, and the reset by `agentd retry`) is unchanged and a summary is not
-  a step. A run that is offered no tools (a fork, a conversation summary) is never summarised.
+  a step. A step at which the run is offered no tools makes no summary, so a fork or a conversation
+  summary is never summarised.
   The summarising request is tested only against the scripted model, not a live provider.
 - **Forks (asking a task's whole transcript).** agentd does not know a local model's context
   size, so a local server may silently drop the start of a long transcript; the 360 KB cap is

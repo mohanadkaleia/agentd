@@ -1,9 +1,13 @@
 package chat_test
 
 import (
+	"encoding/json"
+	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
+	"agentd/internal/chat"
 	"agentd/internal/llm"
 	"agentd/internal/policy"
 	"agentd/internal/tasks"
@@ -68,5 +72,103 @@ func TestSearchAndDigestReadEveryStoredStepOfACompactedRun(t *testing.T) {
 	}
 	if !strings.Contains(raw[2], `"model_steps":3`) || !strings.Contains(raw[2], "All done.") {
 		t.Fatalf("digest = %s, want three steps and the last reply", raw[2])
+	}
+}
+
+func TestChatTurnCompactsAndReplies(t *testing.T) {
+	w := newWorld(t)
+	task, _ := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: w.project("refund", policy.Policy{}), Title: "Read the reply", Objective: "o"})
+	stored := []llm.Message{{Role: llm.RoleSystem, Content: "You work on the refund."}, {Role: llm.RoleUser, Content: "Get the refund."}}
+	for i := range 6 {
+		id := fmt.Sprint("c", i)
+		stored = append(stored, step(id, "gmail_read", "Reading."), result(id, fmt.Sprint("refund letter ", i, " ", strings.Repeat("the refund was approved. ", 60))))
+	}
+	w.stored("run-long", task, stored...)
+
+	const earlier, question, final, summaryText = "An earlier reply.", "What did the airline write about the refund?", "They approved it.", "SUMMARY-OF-THE-TURN"
+	w.model.reply = func(llm.Request) (llm.Message, error) { return llm.Message{Content: earlier}, nil }
+	w.say("hello")
+	w.drain()
+
+	// The turn reads the task five times, one step each, then answers. It works out its next
+	// step from the last call in the request, so a folded step does not change its answer.
+	var opening []llm.Message
+	var steps, summaries []llm.Request
+	w.model.reply = func(req llm.Request) (llm.Message, error) {
+		if len(req.Tools) == 0 {
+			summaries = append(summaries, req)
+			return llm.Message{Content: summaryText}, nil
+		}
+		if opening == nil {
+			opening = req.Messages
+			body, _ := json.Marshal(opening)
+			w.app.Runner.CompactBytes = len(body) + 4000 // the opening is most of the threshold
+		}
+		steps = append(steps, req)
+		done := 0
+		for _, m := range req.Messages {
+			for _, c := range m.ToolCalls {
+				_, _ = fmt.Sscanf(c.ID, "r%d", &done) // every call id is r<step>
+			}
+		}
+		if done == 5 {
+			return llm.Message{Content: final}, nil
+		}
+		args, _ := json.Marshal(map[string]any{"id": task, "search": "refund", "search_offset": done})
+		return llm.Message{Content: "Reading more.", ToolCalls: []llm.ToolCall{{ID: fmt.Sprint("r", done+1), Name: "get_task", Arguments: args}}}, nil
+	}
+	stream := &streaming{provider: w.model}
+	w.app.Runner.Model = stream
+	deltas, stop := w.app.Chat.SubscribeDeltas()
+	defer stop()
+	w.say(question)
+	w.drain()
+
+	replies := w.by(chat.Agent, chat.KindText)
+	if len(replies) != 2 || replies[1].Text() != final {
+		t.Fatalf("replies = %d, want the turn's answer written to the conversation", len(replies))
+	}
+	if len(steps) != 6 || len(summaries) == 0 {
+		t.Fatalf("the turn made %d steps and %d summarising calls, want 6 steps and a summary", len(steps), len(summaries))
+	}
+	if n := len(opening); opening[n-1].Content != question || !reflect.DeepEqual(opening[n-2], llm.Message{Role: llm.RoleAssistant, Content: earlier}) {
+		t.Fatalf("the turn's opening does not end with the earlier reply and the question: %+v", opening[n-2:])
+	}
+	folded := false
+	for i, req := range steps {
+		if !reflect.DeepEqual(req.Messages[:len(opening)], opening) {
+			t.Fatalf("step %d does not start with the opening word for word", i)
+		}
+		for _, m := range req.Messages {
+			if m.Role == llm.RoleSummary {
+				t.Fatalf("a summary row reached the model at step %d", i)
+			}
+			folded = folded || strings.HasSuffix(m.Content, summaryText)
+		}
+	}
+	if !folded {
+		t.Fatal("no step was shown the summary")
+	}
+	if len(stream.streamed) == 0 {
+		t.Fatal("the turn was not streamed, so this test cannot tell a summary's stream apart")
+	}
+	for _, req := range stream.streamed {
+		if len(req.Tools) == 0 {
+			t.Fatal("a summarising call was streamed")
+		}
+	}
+	for {
+		select {
+		case d := <-deltas:
+			if strings.Contains(d.Text, summaryText) {
+				t.Fatalf("the summary was streamed to the owner: %q", d.Text)
+			}
+			continue
+		default:
+		}
+		break
+	}
+	if n := w.count(`SELECT COUNT(*) FROM conversation_messages WHERE body_json LIKE ?`, "%"+summaryText+"%"); n != 0 {
+		t.Fatalf("the summary was written to the conversation %d times", n)
 	}
 }
