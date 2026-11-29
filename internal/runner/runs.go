@@ -163,7 +163,9 @@ func (r *Runner) appendMessage(ctx context.Context, runID string, seq int, m llm
 	return err
 }
 
-func (r *Runner) appendModelMessage(ctx context.Context, lease tasks.Lease, t tasks.Task, rn *run, seq int, reservationID int64, resp llm.Response) error {
+// appendModelMessage stores what a model call produced with its usage, fenced on the lease,
+// in one transaction. A reply is a step of the run; a summary (folded is its record) is not.
+func (r *Runner) appendModelMessage(ctx context.Context, lease tasks.Lease, t tasks.Task, rn *run, seq int, reservationID int64, resp llm.Response, folded *compacted) error {
 	m := resp.Message
 	body, err := json.Marshal(m)
 	if err != nil {
@@ -186,6 +188,12 @@ func (r *Runner) appendModelMessage(ctx context.Context, lease tasks.Lease, t ta
 	if _, err := tx.ExecContext(ctx, `INSERT INTO run_messages (run_id, seq, message_json, created_at) VALUES (?, ?, ?, ?)`,
 		rn.ID, seq, string(body), r.Now().UnixMilli()); err != nil {
 		return err
+	}
+	if folded != nil {
+		if err := logs.Record(ctx, tx, r.Now(), t.AssignmentID, "runtime", "run.compacted", rn.ID, folded); err != nil {
+			return fmt.Errorf("record compaction of run %s: %w", rn.ID, err)
+		}
+		return tx.Commit()
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE runs SET step_count = step_count + 1 WHERE id = ?`, rn.ID); err != nil {
 		return err

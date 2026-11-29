@@ -12,6 +12,9 @@ const (
 	RoleUser      Role = "user"
 	RoleAssistant Role = "assistant"
 	RoleTool      Role = "tool"
+	// RoleSummary marks a stored summary of a run's earlier steps. It is a row of the
+	// transcript only; it is never sent to a provider (see runner.View).
+	RoleSummary Role = "summary"
 )
 
 type Message struct {
@@ -20,6 +23,9 @@ type Message struct {
 	ToolCallID string     `json:"tool_call_id,omitempty"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	Native     *Native    `json:"native,omitempty"`
+	// KeepFrom is set on a summary only: the index in the run of the first older message
+	// still shown in full.
+	KeepFrom int `json:"keep_from,omitempty"`
 }
 
 type Native struct {

@@ -449,3 +449,37 @@ func TestMCPServersOverHTTP(t *testing.T) {
 		t.Fatal("restart was not requested")
 	}
 }
+
+func TestTaskTranscriptListsTheSummaryOfACompactedRun(t *testing.T) {
+	e := setup(t, airline.Script)
+	ctx := context.Background()
+	_, taskID, err := airline.Seed(ctx, e.app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.drain()
+	stored, err := e.app.Runner.Transcript(ctx, taskID)
+	if err != nil || len(stored) < 4 {
+		t.Fatalf("stored = %d, %v", len(stored), err)
+	}
+	row, _ := json.Marshal(llm.Message{Role: llm.RoleSummary, Content: "Earlier: the policy was read.", KeepFrom: 2})
+	if _, err := e.app.DB.ExecContext(ctx, `INSERT INTO run_messages (run_id, seq, message_json, created_at)
+		SELECT id, ?, ?, ? FROM runs WHERE task_id = ?`, len(stored), string(row), e.clock.Now().UnixMilli(), taskID); err != nil {
+		t.Fatal(err)
+	}
+	var task struct {
+		Transcript []struct {
+			Role    string `json:"role"`
+			Content string `json:"content"`
+		} `json:"transcript"`
+	}
+	if code := e.do("GET", "/api/tasks/"+taskID, nil, &task); code != 200 {
+		t.Fatalf("task -> %d", code)
+	}
+	if len(task.Transcript) != len(stored)+1 {
+		t.Fatalf("transcript = %d messages, want all %d stored and the summary", len(task.Transcript), len(stored))
+	}
+	if last := task.Transcript[len(stored)]; last.Role != "summary" || last.Content != "Earlier: the policy was read." {
+		t.Fatalf("last message = %+v, want the summary row", last)
+	}
+}

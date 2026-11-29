@@ -83,6 +83,7 @@ func New(db *sql.DB, provider llm.Provider, modelID string, registry tools.Regis
 		Outbox:      outbox,
 
 		MaxRejectedCompletions: 2,
+		CompactBytes:           200 << 10,
 	}
 	conversations := &chat.Service{DB: db, Tasks: t, Assignments: a, Runner: rt, Now: now, Wake: rt.Wake}
 	reads := &chat.Reads{DB: db, Runner: rt, Now: now}

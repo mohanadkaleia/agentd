@@ -122,6 +122,15 @@ main one fails before the run's first reply. An assignment's policy can restrict
 use: `"models": {"local_only": true}` keeps its data on the Mac, and `"models": {"allowed": [...]}`
 lists model specs by name.
 
+A task that reads a lot does not send everything it ever read on every step. Once what it sends
+passes about 200 KB, agentd asks the task's own model for a summary of the older steps (the
+objective, decisions and why, facts gathered, what is still open) and from then on sends that
+summary, your notes word for word and the most recent steps in full. This is one extra model call,
+counted against the assignment's budget like any other and recorded in the audit log as
+`run.compacted`. Nothing is deleted: the task's page in the web app still lists every message,
+with the summary as its own row, and the chat can still search all of it. A task still stops at
+20 steps until you `agentd retry` it.
+
 ## Tests
 
 `go test -race ./...` runs the leasing, transition, crash-recovery, adapter and neutrality suites.
