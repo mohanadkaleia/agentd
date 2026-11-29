@@ -40,7 +40,7 @@ Each time a run opens, its model comes from the most specific choice:
 | 1 | the owner's choice for this task | `agentd task model <task> <model or tier>`, `/model <task> ...`, the task page |
 | 2 | the owner's choice for this conversation (chat replies) | `/model <model or tier>`, `agentd chat -model ...`, the chat header |
 | 3 | the job's preference | `models: {prefer: [big]}` in the job file |
-| 4 | the task's tier | chat replies are `fast`; `tier: strong` on a schedule, route or obligation; `models: {tier: ...}` for the whole job |
+| 4 | the task's tier | chat replies are `fast`; `tier: strong` on a schedule, route or obligation (in the job file, or on a drafted schedule or route you approve); `models: {tier: ...}` for the whole job |
 | 5 | the default | the first configured model |
 
 The job's models policy (`allowed`, `local_only`) is always the limit: a choice it forbids is

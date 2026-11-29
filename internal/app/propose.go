@@ -353,7 +353,7 @@ func (a *App) proposals() []tools.Tool {
 			}},
 		&proposal{app: a, name: "propose_schedule",
 			desc:   "Draft a recurring check on an existing assignment: every (like \"24h\"), title, objective.",
-			schema: `{"type":"object","properties":{"assignment_id":{"type":"string"},"schedule":{"type":"object","properties":{"every":{"type":"string"},"title":{"type":"string"},"objective":{"type":"string"},"skills":{"type":"array","items":{"type":"string"}}},"required":["every","title","objective"]}},"required":["assignment_id","schedule"]}`,
+			schema: `{"type":"object","properties":{"assignment_id":{"type":"string"},"schedule":{"type":"object","properties":{"every":{"type":"string"},"title":{"type":"string"},"objective":{"type":"string"},"skills":{"type":"array","items":{"type":"string"}},"tier":` + tierSchema + `},"required":["every","title","objective"]}},"required":["assignment_id","schedule"]}`,
 			check: func(ctx context.Context, args json.RawMessage) (string, error) {
 				in, err := decode[struct {
 					target
@@ -371,6 +371,9 @@ func (a *App) proposals() []tools.Tool {
 				if err := oneLine("a schedule title", in.Schedule.Title); err != nil {
 					return "", err
 				}
+				if !policy.ValidTier(in.Schedule.Tier) {
+					return "", fmt.Errorf("schedule tier %q is not one of fast, default, strong", in.Schedule.Tier)
+				}
 				_, err = a.Skills.Resolve(in.Schedule.Skills)
 				return in.AssignmentID, err
 			},
@@ -380,8 +383,8 @@ func (a *App) proposals() []tools.Tool {
 					Schedule ScheduleSpec `json:"schedule"`
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
-				return "New schedule on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID) + fmt.Sprintf("Every %s: %q\nInstruction (written by the agent): %q",
-					shortDuration(in.Schedule.Every.Duration), in.Schedule.Title, in.Schedule.Objective)
+				return "New schedule on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID, in.Schedule.Tier) + fmt.Sprintf("Every %s%s: %q\nInstruction (written by the agent): %q",
+					shortDuration(in.Schedule.Every.Duration), onTier(in.Schedule.Tier), in.Schedule.Title, in.Schedule.Objective)
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
 				var in struct {
@@ -392,11 +395,11 @@ func (a *App) proposals() []tools.Tool {
 					return "", err
 				}
 				return a.Scheduler.AddScheduleTx(ctx, tx, scheduler.Schedule{AssignmentID: in.AssignmentID, Every: in.Schedule.Every.Duration,
-					Skills: in.Schedule.Skills, Title: in.Schedule.Title, Objective: in.Schedule.Objective})
+					Skills: in.Schedule.Skills, Title: in.Schedule.Title, Objective: in.Schedule.Objective, Tier: in.Schedule.Tier})
 			}},
 		&proposal{app: a, name: "propose_route",
 			desc:   "Draft a route on an existing assignment: events of a source and kind (optionally matching payload fields) become tasks.",
-			schema: `{"type":"object","properties":{"assignment_id":{"type":"string"},"route":{"type":"object","properties":{"source":{"type":"string"},"kind":{"type":"string"},"match":{"type":"object"},"coalesce_field":{"type":"string"},"title":{"type":"string"},"objective":{"type":"string"}},"required":["source","kind","title","objective"]}},"required":["assignment_id","route"]}`,
+			schema: `{"type":"object","properties":{"assignment_id":{"type":"string"},"route":{"type":"object","properties":{"source":{"type":"string"},"kind":{"type":"string"},"match":{"type":"object"},"coalesce_field":{"type":"string"},"title":{"type":"string"},"objective":{"type":"string"},"tier":` + tierSchema + `},"required":["source","kind","title","objective"]}},"required":["assignment_id","route"]}`,
 			check: func(ctx context.Context, args json.RawMessage) (string, error) {
 				in, err := decode[struct {
 					target
@@ -417,6 +420,9 @@ func (a *App) proposals() []tools.Tool {
 				if err := oneLine("a route title", in.Route.Title); err != nil {
 					return "", err
 				}
+				if !policy.ValidTier(in.Route.Tier) {
+					return "", fmt.Errorf("route tier %q is not one of fast, default, strong", in.Route.Tier)
+				}
 				_, err = a.Skills.Resolve(in.Route.Skills)
 				return in.AssignmentID, err
 			},
@@ -427,8 +433,8 @@ func (a *App) proposals() []tools.Tool {
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				match, _ := json.Marshal(in.Route.Match)
-				return "New route on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID) + fmt.Sprintf("On %s/%s events matching %s: %q\nInstruction (written by the agent): %q",
-					in.Route.Source, in.Route.Kind, match, in.Route.Title, in.Route.Objective)
+				return "New route on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID, in.Route.Tier) + fmt.Sprintf("On %s/%s events matching %s%s: %q\nInstruction (written by the agent): %q",
+					in.Route.Source, in.Route.Kind, match, onTier(in.Route.Tier), in.Route.Title, in.Route.Objective)
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
 				var in struct {
@@ -439,7 +445,7 @@ func (a *App) proposals() []tools.Tool {
 					return "", err
 				}
 				return a.Scheduler.AddRouteTx(ctx, tx, scheduler.Route{AssignmentID: in.AssignmentID, Source: in.Route.Source, Kind: in.Route.Kind,
-					Match: in.Route.Match, CoalesceField: in.Route.CoalesceField, Skills: in.Route.Skills, Title: in.Route.Title, Objective: in.Route.Objective})
+					Match: in.Route.Match, CoalesceField: in.Route.CoalesceField, Skills: in.Route.Skills, Title: in.Route.Title, Objective: in.Route.Objective, Tier: in.Route.Tier})
 			}},
 		&proposal{app: a, name: "propose_task",
 			desc:   "Draft one extra task in an existing assignment, such as \"also check whether they charged me twice\".",
@@ -551,17 +557,27 @@ func (a *App) modelToday(p policy.Policy, tiers ...string) string {
 	return line + "\n"
 }
 
-// modelOf is modelToday for the assignment a draft adds work to; empty when the
-// assignment cannot be read, which check has already refused. A card's text starts with
-// it: a line code wrote comes before any text the drafting model wrote, which could
-// otherwise imitate it. A drafted schedule or route is stored without a tier of its own
-// (see their apply), so none is previewed.
-func (a *App) modelOf(id string) string {
+// modelOf is modelToday for the assignment a draft adds work to, with the tier the drafted
+// schedule or route asks for; empty when the assignment cannot be read, which check has
+// already refused. A card's text starts with it: a line code wrote comes before any text
+// the drafting model wrote, which could otherwise imitate it.
+func (a *App) modelOf(id string, tiers ...string) string {
 	got, err := a.Assignments.Get(context.Background(), id)
 	if err != nil {
 		return ""
 	}
-	return a.modelToday(got.Policy)
+	return a.modelToday(got.Policy, tiers...)
+}
+
+// tierSchema is the schema of a tier a drafted schedule or route may ask for.
+const tierSchema = `{"type":"string","enum":["fast","default","strong"]}`
+
+// onTier names the tier a drafted schedule or route asks for, on its card line.
+func onTier(tier string) string {
+	if tier == "" {
+		return ""
+	}
+	return ", on the " + tier + " tier"
 }
 
 func (a *App) nameOf(id string) string {

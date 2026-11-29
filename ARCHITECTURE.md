@@ -443,7 +443,9 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   The owner's card for a draft that adds a task, schedule or route says where that work runs
   ("Model today: …", as the new-job card does: every model the job would use, with the tier a
   schedule, route or obligation asks for; "on this machine" only when all of them are local, and
-  then whether the job is local-only or may still be read by cloud conversations), and a draft made by a held task says "Drafted in a
+  then whether the job is local-only or may still be read by cloud conversations). A drafted schedule or route may ask
+  for a tier (fast, default or strong, refused otherwise when the draft is made); its card names the tier and the model it
+  runs on, and approving stores it, so the tasks it makes ask for that tier as one written in the job file does. A draft made by a held task says "Drafted in a
   conversation that stays on local models; its text may quote local-only work." Both lines are
   written by code and come first in the card's text, the warning before the model line, ahead of
   anything the drafting model wrote, so that text cannot imitate them.
