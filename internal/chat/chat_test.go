@@ -634,7 +634,6 @@ func TestChatRenameMigrationKeepsTheAssignment(t *testing.T) {
 	}
 }
 
-
 func TestChatBasicQuestionsReachTheModel(t *testing.T) {
 	w := newWorld(t)
 	for _, question := range []string{"What are you?", "How can I define responsibilities?"} {
