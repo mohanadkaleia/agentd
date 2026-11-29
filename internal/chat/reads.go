@@ -46,6 +46,9 @@ type Reads struct {
 	DB     *sql.DB
 	Runner *runner.Runner
 	Now    func() time.Time
+	// Chat says which chat tasks stay on local models; what such a task wrote is withheld
+	// from a view that is not local.
+	Chat *Service
 }
 
 // ReadTools lists the read tool names, which the chat's default policy allows.
@@ -600,6 +603,25 @@ func (r *Reads) waitingOnOwner(ctx context.Context, v view, raw json.RawMessage)
 		names[id] = a
 		return a, err
 	}
+	// why says why this view does not get an item's details, or "" when it does: its
+	// assignment keeps its data on this machine, or the chat task that made it stays on
+	// local models.
+	why := func(a assignments.Assignment, task string) (string, error) {
+		if v.local {
+			return "", nil
+		}
+		if a.Policy.Models.LocalOnly {
+			return withheldNote, nil
+		}
+		if a.Builtin != ChatKey {
+			return "", nil
+		}
+		held, err := r.Chat.heldTask(ctx, task)
+		if err != nil || !held {
+			return "", err
+		}
+		return heldWithheld, nil
+	}
 	var items []any
 	approvals, err := r.Runner.Gateway.PendingApprovals(ctx)
 	if err != nil {
@@ -610,11 +632,17 @@ func (r *Reads) waitingOnOwner(ctx context.Context, v view, raw json.RawMessage)
 		if err != nil {
 			return nil, err
 		}
-		item := map[string]any{"kind": "approval", "approval_id": p.ID, "assignment": a.Name, "tool": p.ToolName,
-			"resource": p.Resource, "expires_at": p.ExpiresAt}
-		if withheld(a, v) {
-			item["arguments"] = withheldNote
+		task, err := actionTask(ctx, r.DB, p.ActionID)
+		if err != nil {
+			return nil, err
+		}
+		item := map[string]any{"kind": "approval", "approval_id": p.ID, "assignment": a.Name, "expires_at": p.ExpiresAt}
+		if note, err := why(a, task); err != nil {
+			return nil, err
+		} else if note != "" {
+			item["withheld"] = note
 		} else {
+			item["tool"], item["resource"] = p.ToolName, p.Resource
 			item["arguments"] = excerpt(string(redact(json.RawMessage(p.Arguments), excerptBytes)), 300)
 		}
 		items = append(items, item)
@@ -630,7 +658,11 @@ func (r *Reads) waitingOnOwner(ctx context.Context, v view, raw json.RawMessage)
 		}
 		item := map[string]any{"kind": "question", "question_id": q.ID, "task_id": q.TaskID, "assignment": a.Name,
 			"expires_at": q.ExpiresAt}
-		if !withheld(a, v) {
+		if note, err := why(a, q.TaskID); err != nil {
+			return nil, err
+		} else if note != "" {
+			item["withheld"] = note
+		} else {
 			item["question"], item["choices"] = q.Question, q.Choices
 		}
 		items = append(items, item)
@@ -644,9 +676,16 @@ func (r *Reads) waitingOnOwner(ctx context.Context, v view, raw json.RawMessage)
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, map[string]any{"kind": "unknown_outcome", "action_id": u.ID, "task_id": u.TaskID,
-			"assignment": a.Name, "tool": u.ToolName, "resource": u.Resource,
-			"how": "agentd resolve " + u.ID + " happened|not-happened"})
+		item := map[string]any{"kind": "unknown_outcome", "action_id": u.ID, "task_id": u.TaskID, "assignment": a.Name,
+			"how": "agentd resolve " + u.ID + " happened|not-happened"}
+		if note, err := why(a, u.TaskID); err != nil {
+			return nil, err
+		} else if note != "" {
+			item["withheld"] = note
+		} else {
+			item["tool"], item["resource"] = u.ToolName, u.Resource
+		}
+		items = append(items, item)
 	}
 	rows, err := r.DB.QueryContext(ctx, `SELECT t.id, t.assignment_id, t.title, COALESCE(json_extract(t.result_json, '$.error'), '')
 		FROM tasks t JOIN assignments a ON a.id = t.assignment_id
@@ -671,7 +710,9 @@ func (r *Reads) waitingOnOwner(ctx context.Context, v view, raw json.RawMessage)
 			return nil, err
 		}
 		item := map[string]any{"kind": "blocked_task", "task_id": b.id, "assignment": a.Name, "how": "agentd retry " + b.id}
-		if !withheld(a, v) {
+		if withheld(a, v) {
+			item["withheld"] = withheldNote
+		} else {
 			item["title"], item["cause"] = b.title, excerpt(b.cause, 300)
 		}
 		items = append(items, item)

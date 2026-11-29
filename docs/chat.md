@@ -146,6 +146,16 @@ email or a web page and expect it to be treated as data.
   say it cannot see a result you are looking at. Summaries and replies written before this was
   withheld, or while a job did not yet keep its data on this machine, may still hold its details
   and are sent to the cloud model; `/new` starts a conversation without them.
+- What a conversation that stays on local models drafts or does is kept from cloud conversations
+  too: its pending drafts are listed to them without tool, target or text, a draft you decided is
+  mentioned without its target, and when it pauses a job the reason it gave is not stored (the job
+  shows "paused from chat"). Every card for a new task, schedule or route says where that work
+  will run ("Model today: …"); a card drafted in such a conversation also says "Drafted in a
+  conversation that stays on local models; its text may quote local-only work." Read it before you
+  approve: approving sends the draft's text to the model that line names, and a new job's name is
+  shown everywhere. Your own words are yours to send: `/tell`, or asking the chat to pass on your
+  message, delivers them word for word to the job you name, also when that job runs on a cloud
+  model.
 - `/tell <task or assignment> <text>` sends your words to running work; `agentd tell` does the same
   from the shell. When a task asks you something, a QUESTION card appears: answer with
   `/answer <n> <text>`, or `agentd answer <question-id> "text"`.

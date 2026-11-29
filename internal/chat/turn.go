@@ -161,12 +161,11 @@ func (s *Service) withheld(ctx context.Context, msgs []Message, local bool) ([]s
 	held := map[string]bool{}
 	heldTask := func(task string) (bool, error) {
 		if _, seen := held[task]; !seen {
-			h, err := s.localOnly(ctx, s.DB, task)
-			// A task that is gone cannot be judged, so the details stay here.
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			h, err := s.heldTask(ctx, task)
+			if err != nil {
 				return false, err
 			}
-			held[task] = h || err != nil
+			held[task] = h
 		}
 		return held[task], nil
 	}
@@ -214,6 +213,26 @@ func (s *Service) withheld(ctx context.Context, msgs []Message, local bool) ([]s
 		}
 	}
 	return why, nil
+}
+
+// heldTask reports whether what a task wrote stays on local models: it is a chat task whose
+// run may be local while some assignment keeps its data on this machine (LocalOnly). A
+// task that is gone cannot be judged, so it counts as held.
+func (s *Service) heldTask(ctx context.Context, task string) (bool, error) {
+	held, err := s.localOnly(ctx, s.DB, task)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	return held, err
+}
+
+// actionTask is the task that asked for an action.
+func actionTask(ctx context.Context, q querier, action string) (string, error) {
+	var task string
+	if err := q.QueryRowContext(ctx, `SELECT task_id FROM actions WHERE id = ?`, action).Scan(&task); err != nil {
+		return "", fmt.Errorf("task of action %s: %w", action, err)
+	}
+	return task, nil
 }
 
 // render is a stored message as a model reads it. One whose details are withheld keeps
@@ -301,7 +320,7 @@ func (s *Service) situation(ctx context.Context, local bool) (string, error) {
 	}
 	fmt.Fprintf(&b, "Waiting on the owner: %d approval(s), %d open question(s), %d action(s) with an unknown outcome, %d blocked task(s).\n",
 		approvals, questions, unresolved, blocked)
-	decided, err := s.recentProposals(ctx)
+	decided, err := s.recentProposals(ctx, local)
 	if err != nil {
 		return "", err
 	}
@@ -587,28 +606,46 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-// recentProposals tells the chat how the owner decided its recent drafts.
-func (s *Service) recentProposals(ctx context.Context) (string, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT a.tool_name, a.resource, ap.status FROM approvals ap
+// recentProposals tells the chat how the owner decided its recent drafts. A draft's
+// resource is text its turn wrote, such as a new job's name, so a view that is not local
+// does not get the resource of a draft made by a task that stays on local models.
+func (s *Service) recentProposals(ctx context.Context, local bool) (string, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT a.tool_name, a.resource, ap.status, a.task_id FROM approvals ap
 		JOIN actions a ON a.id = ap.action_id JOIN assignments f ON f.id = a.assignment_id
 		WHERE f.builtin IS NOT NULL AND ap.status != 'pending' AND ap.requested_at > ?
 		ORDER BY ap.requested_at DESC LIMIT 5`, s.Now().Add(-7*24*time.Hour).UnixMilli())
 	if err != nil {
 		return "", err
 	}
-	defer rows.Close()
-	var b strings.Builder
+	type draft struct{ tool, resource, status, task string }
+	var drafts []draft
 	for rows.Next() {
-		var tool, resource, status string
-		if err := rows.Scan(&tool, &resource, &status); err != nil {
+		var d draft
+		if err := rows.Scan(&d.tool, &d.resource, &d.status, &d.task); err != nil {
+			rows.Close()
 			return "", err
 		}
-		fmt.Fprintf(&b, "- your %s %s was %s by the owner\n", tool, resource, status)
+		drafts = append(drafts, d)
 	}
-	if b.Len() > 0 {
-		return "Recent drafts:\n" + b.String(), rows.Err()
+	rows.Close()
+	if err := rows.Err(); err != nil || len(drafts) == 0 {
+		return "", err
 	}
-	return "", rows.Err()
+	var b strings.Builder
+	for _, d := range drafts {
+		if !local {
+			held, err := s.heldTask(ctx, d.task)
+			if err != nil {
+				return "", err
+			}
+			if held {
+				fmt.Fprintf(&b, "- your %s was %s by the owner\n", d.tool, d.status)
+				continue
+			}
+		}
+		fmt.Fprintf(&b, "- your %s %s was %s by the owner\n", d.tool, d.resource, d.status)
+	}
+	return "Recent drafts:\n" + b.String(), nil
 }
 
 // claimsDraft matches a reply that asks the owner to act on a draft, not one that merely

@@ -144,7 +144,16 @@ func (p *pauser) Execute(ctx context.Context, call tools.Invocation) (tools.Resu
 	if err := json.Unmarshal(call.Arguments, &in); err != nil {
 		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
-	reason := strings.TrimSpace("paused from chat: " + in.Reason)
+	// The reason is read by every view of the assignment, with no link back to its writer,
+	// so the reason a turn that stays on local models wrote is not stored.
+	held, err := p.app.Chat.LocalOnly(ctx, call.TaskID)
+	if err != nil {
+		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
+	}
+	reason := "paused from chat"
+	if !held && strings.TrimSpace(in.Reason) != "" {
+		reason += ": " + strings.TrimSpace(in.Reason)
+	}
 	if err := p.app.Assignments.Pause(ctx, in.AssignmentID, assignments.PausedByUser, reason, "chat"); err != nil {
 		return tools.Result{}, fmt.Errorf("%w: %w", tools.ErrNotExecuted, err)
 	}
@@ -357,7 +366,7 @@ func (a *App) proposals() []tools.Tool {
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				return "New schedule on " + a.nameOf(in.AssignmentID), fmt.Sprintf("Every %s: %s\nInstruction (written by the agent): %s",
-					shortDuration(in.Schedule.Every.Duration), in.Schedule.Title, in.Schedule.Objective)
+					shortDuration(in.Schedule.Every.Duration), in.Schedule.Title, in.Schedule.Objective) + a.modelOf(in.AssignmentID)
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
 				var in struct {
@@ -398,7 +407,7 @@ func (a *App) proposals() []tools.Tool {
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				match, _ := json.Marshal(in.Route.Match)
 				return "New route on " + a.nameOf(in.AssignmentID), fmt.Sprintf("On %s/%s events matching %s: %s\nInstruction (written by the agent): %s",
-					in.Route.Source, in.Route.Kind, match, in.Route.Title, in.Route.Objective)
+					in.Route.Source, in.Route.Kind, match, in.Route.Title, in.Route.Objective) + a.modelOf(in.AssignmentID)
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
 				var in struct {
@@ -436,7 +445,7 @@ func (a *App) proposals() []tools.Tool {
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				return "New task in " + a.nameOf(in.AssignmentID) + ": " + in.Title,
-					"Instruction (written by the agent; it becomes the task's objective): " + in.Objective
+					"Instruction (written by the agent; it becomes the task's objective): " + in.Objective + a.modelOf(in.AssignmentID)
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, origin string) (string, error) {
 				var in struct {
@@ -473,6 +482,33 @@ func (a *App) proposals() []tools.Tool {
 			}},
 		&pauser{app: a},
 	}
+}
+
+// modelToday is the card line that says where work under a policy would run now, ending
+// in a line break; empty when no model is configured.
+func (a *App) modelToday(p policy.Policy) string {
+	if a.Runner.ModelID == "" {
+		return ""
+	}
+	res, err := a.Runner.Preview(context.Background(), p, "")
+	if err != nil {
+		return "Model today: none allowed by its models policy\n"
+	}
+	where := "in the cloud: its content goes to " + strings.SplitN(res.Model, "/", 2)[0]
+	if a.Runner.IsLocal(res.Model) {
+		where = "on this machine"
+	}
+	return fmt.Sprintf("Model today: %s, %s\n", res.Model, where)
+}
+
+// modelOf is modelToday for the assignment a draft adds work to; empty when the
+// assignment cannot be read, which check has already refused.
+func (a *App) modelOf(id string) string {
+	got, err := a.Assignments.Get(context.Background(), id)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix("\n"+a.modelToday(got.Policy), "\n")
 }
 
 func (a *App) nameOf(id string) string {
@@ -620,17 +656,7 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 		runs = append(runs, "on "+r.Source+"/"+r.Kind+": "+r.Title)
 	}
 	fmt.Fprintf(&b, "Runs: %s\n", list(runs))
-	if a.Runner.ModelID != "" {
-		if res, err := a.Runner.Preview(context.Background(), s.Policy, ""); err == nil {
-			where := "in the cloud: its content goes to " + strings.SplitN(res.Model, "/", 2)[0]
-			if a.Runner.IsLocal(res.Model) {
-				where = "on this machine"
-			}
-			fmt.Fprintf(&b, "Model today: %s, %s\n", res.Model, where)
-		} else {
-			fmt.Fprintf(&b, "Model today: none allowed by its models policy\n")
-		}
-	}
+	b.WriteString(a.modelToday(s.Policy))
 	if in.FirstTask != nil {
 		fmt.Fprintf(&b, "First task instruction (written by the agent): %s\n", in.FirstTask.Objective)
 	}

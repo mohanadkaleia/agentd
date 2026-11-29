@@ -69,6 +69,9 @@ var (
 
 const cursorKey = "chat.cards_after"
 
+// heldDraft is the line on the card of a draft made by a task that stays on local models.
+const heldDraft = "Drafted in a conversation that stays on local models; its text may quote local-only work."
+
 // Project turns new audit entries into cards. It is code only: no model call, and it runs
 // while halted. Replaying entries adds nothing, because a card is unique per conversation,
 // kind and reference.
@@ -261,6 +264,13 @@ func (s *Service) approvalCard(ctx context.Context, id string, a assignments.Ass
 	}
 	if tools.NeedsOwner(tool) {
 		kind, c.Actions = KindProposal, []string{"approve", "reject", "edit", "details"}
+		held, err := s.localOnly(ctx, s.DB, c.TaskID)
+		if err != nil {
+			return "", c, "", false, err
+		}
+		if held {
+			c.Text = strings.TrimSpace(c.Text + "\n" + heldDraft)
+		}
 	}
 	conv, err := s.conversationFor(ctx, a, c.TaskID)
 	return kind, c, conv, err == nil, err

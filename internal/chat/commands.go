@@ -284,9 +284,9 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 	for _, p := range approvals {
 		label := p.ID
 		// The task is read from the action: a draft is listed before its card exists.
-		var task string
-		if err := s.DB.QueryRowContext(ctx, `SELECT task_id FROM actions WHERE id = ?`, p.ActionID).Scan(&task); err != nil {
-			return "", fmt.Errorf("task of action %s: %w", p.ActionID, err)
+		task, err := actionTask(ctx, s.DB, p.ActionID)
+		if err != nil {
+			return "", err
 		}
 		c.src.add(p.AssignmentID, task)
 		if card, err := s.findCard(ctx, c.conv, p.ID); err == nil && card.ConversationID == c.conv {

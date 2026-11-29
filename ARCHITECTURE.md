@@ -432,7 +432,16 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   nothing is held. The hold is not stored: it lasts while any assignment is local-only.
   Cancelling, completing or revoking such an assignment keeps it; a policy change that removes
   `local_only` from the last one releases every held conversation at once, and its next turn on a
-  cloud model receives the earlier replies and summary.
+  cloud model receives the earlier replies and summary. What a held chat task (`LocalOnly`)
+  writes through its tools is treated like local-only work for a view that is not local:
+  `list_waiting_on_owner` lists its pending draft or unknown-outcome action by kind, ids,
+  assignment and expiry only, as it does for a local-only assignment's items (tool, resource and
+  arguments are left out); the situation block's "Recent drafts" line gives its decided draft's
+  tool and status without the resource; and `pause_assignment` stores "paused from chat" without
+  the reason it gave, because the status reason is read by every view with no link to its writer.
+  The owner's card for a draft that adds a task, schedule or route says where that work runs
+  ("Model today: …", as the new-job card does), and a draft made by a held task adds "Drafted in a
+  conversation that stays on local models; its text may quote local-only work."
 - **Responsiveness.** Turns, and the forks they wait for, run at a higher priority, and `serve`
   runs one extra worker that takes only interactive tasks, so a turn never waits behind long work. A message posted in the same
   process wakes it at once; one written by another process is picked up within 200 ms.
@@ -544,13 +553,15 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   by a new choice of model (an owner's override or an escalation) before the hold existed records
   only the cloud model, so those old conversations are not detected; a move by a fallback or a
   re-pin keeps the model the run was resolved to and is detected, except on a run opened before
-  that column was added. What a held turn writes through its tools is not held: a pending draft's
-  arguments (`list_waiting_on_owner`) and a decided draft's tool and resource (situation block) are
-  shown to cloud turns of other conversations, a pause reason becomes the job's status reason, and
-  an approved draft carries its text to the model of the work it creates; the card for a task,
-  schedule or route does not say where it will run; `forward_owner_message` from a held
-  conversation can carry the owner's words to a task on a cloud model. All are tracked in issue
-  #56. Cards and command results are withheld from a cloud turn and its summary only when they are
+  that column was added. What a held turn writes through its tools is withheld from cloud turns
+  where code can tell who wrote it (see "Local-only work"), with these limits. An approved draft
+  carries its text to the model of the work it creates: its card says where that work runs and
+  that the draft was made in a held conversation, and the owner decides. The name of a job
+  created from an approved draft is shown to every view like any job's name. A held conversation
+  can pass the owner's own words to work that runs on a cloud model, with `/tell` or
+  `forward_owner_message`: they are the owner's words (invariant 27), copied by code, and the
+  model chooses only the target. A pause reason written before held turns stopped storing one
+  stays as the job's status reason. Cards and command results are withheld from a cloud turn and its summary only when they are
   read: summaries and replies written before cards and command results were withheld, or while
   a job was not yet local-only, may still hold its details and are sent to cloud turns and folded
   into later summaries; `/new` starts a conversation without them. A command and its
