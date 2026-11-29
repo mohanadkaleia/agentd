@@ -1,7 +1,7 @@
 // Tests for the conversation page's pure helpers. Run with: node --test internal/api/uitest
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blocks, inline, toolWords, merge, open, suggest, countdown } from "../ui/text.js";
+import { blocks, inline, toolWords, merge, open, suggest, countdown, takeLoginCode } from "../ui/text.js";
 
 const flat = (bs) => JSON.stringify(bs);
 
@@ -52,4 +52,12 @@ test("slash suggestions and countdowns", () => {
   assert.deepEqual(suggest("hello"), []);
   assert.equal(countdown(new Date(1000 + 90 * 60000), 1000), "1h 30m left");
   assert.equal(countdown(new Date(Date.now() - 1000)), "expired");
+});
+
+test("takeLoginCode accepts only a 64-hex agentd open link", () => {
+  const code = "0123456789abcdef".repeat(4);
+  assert.equal(takeLoginCode("#login=" + code), code);
+  for (const hash of ["#/inbox", "#/?about=x", "#login=short", "#login=" + code + "&x", "#login=" + code.toUpperCase(), "", undefined]) {
+    assert.equal(takeLoginCode(hash), "", String(hash));
+  }
 });

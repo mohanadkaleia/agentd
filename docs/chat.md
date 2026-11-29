@@ -112,8 +112,14 @@ email or a web page and expect it to be treated as data.
 
 ## In the web app
 
-The command center opens on the same conversation: http://<address>:7777 after signing in. Cards
-have Approve, Reject and Edit buttons, questions have choice buttons and a reply box, the Stop
+The command center opens on the same conversation. `agentd open` opens it in your browser on the
+same machine, already signed in, through a sign-in link that works once, for one minute. The
+sign-in code never appears on a command line. On macOS it goes to your default browser through
+`osascript` on standard input. On Linux it is written to a file only you can read, which
+`xdg-open` opens with your default app for HTML files. If that app is not a browser, or the
+browser is sandboxed (snap or flatpak) and cannot read the file, open http://127.0.0.1:7777 and
+paste the token instead. From another device (a phone over Tailscale), open
+http://<address>:7777 and paste the token from the `api-token` file instead. Cards have Approve, Reject and Edit buttons, questions have choice buttons and a reply box, the Stop
 button cancels a running turn, and a task page has a "Message this task" box. Replies are shown as
 plain text with light formatting; nothing in a reply can load an image or open a link by itself.
 
