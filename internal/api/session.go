@@ -52,7 +52,7 @@ func (s *sessions) create(now time.Time) (string, session) {
 			delete(s.byID, id)
 		}
 	}
-	for len(s.byID) >= maxSessions {
+	if len(s.byID) >= maxSessions {
 		var oldest string
 		for id, v := range s.byID {
 			if oldest == "" || v.expires.Before(s.byID[oldest].expires) {
@@ -78,7 +78,7 @@ func (s *sessions) mintCode(now time.Time) string {
 			delete(s.codes, c)
 		}
 	}
-	for len(s.codes) >= maxSessions {
+	if len(s.codes) >= maxSessions {
 		var oldest string
 		for c, expires := range s.codes {
 			if oldest == "" || expires.Before(s.codes[oldest]) {

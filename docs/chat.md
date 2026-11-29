@@ -113,7 +113,10 @@ email or a web page and expect it to be treated as data.
 ## In the web app
 
 The command center opens on the same conversation. `agentd open` opens it in your browser on the
-same machine, already signed in, through a sign-in link that works once, for one minute. From
+same machine, already signed in, through a sign-in link that works once, for one minute. The
+sign-in code never appears on a command line: `agentd open` writes it to a file only you can read
+and opens that file. On Linux a sandboxed (snap or flatpak) browser may not open that file; paste
+the token instead. From
 another device (a phone over Tailscale), open http://<address>:7777 and paste the token from the
 `api-token` file instead. Cards
 have Approve, Reject and Edit buttons, questions have choice buttons and a reply box, the Stop

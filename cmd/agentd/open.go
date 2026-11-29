@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -115,12 +117,62 @@ func browser(goos string) []string {
 }
 
 // launchBrowser opens a URL in the default browser of this system, or is nil when it has none.
-func launchBrowser(ctx context.Context) func(string) error {
+// The URL goes into a private redirect file, so the login code is never on a command line.
+func launchBrowser() func(string) error {
 	argv := browser(runtime.GOOS)
 	if argv == nil {
 		return nil
 	}
 	return func(url string) error {
-		return exec.CommandContext(ctx, argv[0], url).Run() //nolint:gosec // G204: a fixed browser opener with the URL as its one argument, no shell
+		path, err := redirectFile(url)
+		if err != nil {
+			return err
+		}
+		return runOpener(argv[0], path, 3*time.Second)
+	}
+}
+
+// redirectFile writes an owner-only HTML file that redirects to url and returns its path.
+// It exists to keep the one-time login code out of argv, where any local user could read it
+// with ps. Known limit: on Linux a sandboxed (snap/flatpak) browser cannot read the host's
+// temporary directory; the owner then runs `agentd open` again or pastes the token.
+func redirectFile(url string) (string, error) {
+	stale, _ := filepath.Glob(filepath.Join(os.TempDir(), "agentd-open-*")) // the pattern is fixed and valid
+	for _, old := range stale {
+		if info, err := os.Stat(old); err == nil && time.Since(info.ModTime()) > 2*time.Minute {
+			_ = os.RemoveAll(old) // best-effort cleanup of earlier runs; a leftover only holds a used code
+		}
+	}
+	dir, err := os.MkdirTemp("", "agentd-open-")
+	if err != nil {
+		return "", fmt.Errorf("sign-in file: %w", err)
+	}
+	esc := html.EscapeString(url)
+	body := fmt.Sprintf(`<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=%s"><title>agentd</title><a href="%s">Open agentd</a>`, esc, esc)
+	path := filepath.Join(dir, "open.html")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		return "", fmt.Errorf("sign-in file: %w", err)
+	}
+	return path, nil
+}
+
+// runOpener starts name with arg and waits up to wait for it to finish. An opener still running
+// after that is showing the browser in the foreground, so it is left running and counts as success.
+// It uses a context that is never cancelled, so Ctrl-C on agentd does not close the browser.
+func runOpener(name, arg string, wait time.Duration) error {
+	cmd := exec.CommandContext(context.Background(), name, arg) //nolint:gosec // G204: a fixed browser opener with a file path as its one argument, no shell
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start %s: %w", name, err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+		return nil
+	case <-time.After(wait):
+		return nil
 	}
 }

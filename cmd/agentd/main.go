@@ -255,7 +255,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 	}
 
 	if args[0] == "open" {
-		return openCommand(ctx, db, os.Stdout, launchBrowser(ctx))
+		return openCommand(ctx, db, os.Stdout, launchBrowser())
 	}
 	if args[0] == "mcp" {
 		return mcpCommand(ctx, db, filepath.Dir(*dbPath), args[1:])

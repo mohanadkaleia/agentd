@@ -200,6 +200,7 @@ async function signIn(body) {
 const Login = {
   setup() {
     const form = reactive({ token: "", error: linkFailed ? "That sign-in link was used or expired; run `agentd open` again." : "", busy: false });
+    linkFailed = false;
     const submit = async (e) => {
       e.preventDefault();
       form.busy = true;
