@@ -22,44 +22,66 @@ type StepNote struct {
 	Text  string
 }
 
-// StepNotes returns the notes of a task's latest run, oldest first. A step that called
-// no tool (the final summary) or wrote no text has no note.
-func (r *Runner) StepNotes(ctx context.Context, taskID string) ([]StepNote, error) {
+// TranscriptMessage is one stored message of a run with the step it belongs to and when it
+// was written. A step is one model reply: the opening messages have step 0, and a tool
+// result has the step of the reply that called the tool.
+type TranscriptMessage struct {
+	Step int
+	At   time.Time
+	llm.Message
+}
+
+// TranscriptMessages returns the messages of a task's latest run, oldest first.
+func (r *Runner) TranscriptMessages(ctx context.Context, taskID string) ([]TranscriptMessage, error) {
 	rows, err := r.DB.QueryContext(ctx, `SELECT message_json, created_at FROM run_messages
 		WHERE run_id = (SELECT id FROM runs WHERE task_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1)
 		ORDER BY seq`, taskID)
 	if err != nil {
-		return nil, fmt.Errorf("step notes of task %s: %w", taskID, err)
+		return nil, fmt.Errorf("transcript of task %s: %w", taskID, err)
 	}
 	defer rows.Close()
-	var notes []StepNote
+	var msgs []TranscriptMessage
 	step := 0
 	for rows.Next() {
 		var body string
 		var at int64
 		if err := rows.Scan(&body, &at); err != nil {
-			return nil, fmt.Errorf("step notes of task %s: %w", taskID, err)
+			return nil, fmt.Errorf("transcript of task %s: %w", taskID, err)
 		}
-		var m llm.Message
-		if err := json.Unmarshal([]byte(body), &m); err != nil {
-			return nil, fmt.Errorf("step notes of task %s: %w", taskID, err)
+		m := TranscriptMessage{At: time.UnixMilli(at)}
+		if err := json.Unmarshal([]byte(body), &m.Message); err != nil {
+			return nil, fmt.Errorf("transcript of task %s: %w", taskID, err)
 		}
-		if m.Role != llm.RoleAssistant {
-			continue
+		if m.Role == llm.RoleAssistant {
+			step++
 		}
-		step++
+		m.Step = step
+		msgs = append(msgs, m)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("transcript of task %s: %w", taskID, err)
+	}
+	return msgs, nil
+}
+
+// StepNotes returns the notes of a task's latest run, oldest first. A step that called
+// no tool (the final summary) or wrote no text has no note.
+func (r *Runner) StepNotes(ctx context.Context, taskID string) ([]StepNote, error) {
+	msgs, err := r.TranscriptMessages(ctx, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("step notes: %w", err)
+	}
+	var notes []StepNote
+	for _, m := range msgs {
 		text := oneLine(m.Content, stepNoteRunes)
-		if len(m.ToolCalls) == 0 || text == "" {
+		if m.Role != llm.RoleAssistant || len(m.ToolCalls) == 0 || text == "" {
 			continue
 		}
-		note := StepNote{Step: step, At: time.UnixMilli(at), Text: text}
+		note := StepNote{Step: m.Step, At: m.At, Text: text}
 		for _, c := range m.ToolCalls {
 			note.Tools = append(note.Tools, c.Name)
 		}
 		notes = append(notes, note)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("step notes of task %s: %w", taskID, err)
 	}
 	return notes, nil
 }
