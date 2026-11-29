@@ -119,8 +119,9 @@ func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assig
 	return out, true, nil
 }
 
-// window retains every message since this turn's first owner input, even when
-// the turn has more messages than the ordinary history count/byte limits.
+// window returns the recent conversation, bounded by count and bytes. When
+// a turn holds more than the normal message limit, enlarge that limit just
+// enough to include every message belonging to the turn being answered.
 func (s *Service) window(ctx context.Context, conv, turn string, through int64) ([]Message, error) {
 	limit, budget := s.windowSize()
 	var first int64
@@ -130,30 +131,30 @@ func (s *Service) window(ctx context.Context, conv, turn string, through int64) 
 	if err != nil {
 		return nil, fmt.Errorf("chat turn %s: find owner input: %w", turn, err)
 	}
-	current, err := messages(ctx, s.DB, `conversation_id = ? AND seq >= ? AND seq <= ? ORDER BY seq`, conv, first, through)
+	var current int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM conversation_messages
+		WHERE conversation_id = ? AND seq >= ? AND seq <= ?`,
+		conv, first, through).Scan(&current); err != nil {
+		return nil, err
+	}
+	limit = max(limit, current)
+	recent, err := messages(ctx, s.DB, `conversation_id = ? AND seq <= ? ORDER BY seq DESC LIMIT ?`, conv, through, limit)
 	if err != nil {
 		return nil, err
 	}
-	// The current turn is mandatory context. Only preceding history is bounded.
-	for _, m := range current {
-		budget -= len(m.Body)
-	}
-	recent, err := messages(ctx, s.DB, `conversation_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`, conv, first, limit)
-	if err != nil {
-		return nil, err
-	}
-	var earlier []Message
+	var out []Message
+	used := 0
 	for _, m := range recent {
-		if len(earlier) >= limit || budget-len(m.Body) < 0 {
+		used += len(m.Body)
+		if used > budget && len(out) > 0 && (m.Author != Owner || m.TurnTaskID != turn) {
 			break
 		}
-		budget -= len(m.Body)
-		earlier = append(earlier, m)
+		out = append(out, m)
 	}
-	for i, j := 0, len(earlier)-1; i < j; i, j = i+1, j-1 {
-		earlier[i], earlier[j] = earlier[j], earlier[i]
+	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+		out[i], out[j] = out[j], out[i]
 	}
-	return append(earlier, current...), nil
+	return out, nil
 }
 
 func (s *Service) windowSize() (int, int) {
