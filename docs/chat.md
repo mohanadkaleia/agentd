@@ -144,7 +144,8 @@ email or a web page and expect it to be treated as data.
   job (a mistyped name), and commands typed before agentd recorded this, are withheld while any
   job keeps its data on this machine. You still see all of it; only the model does not, so it may
   say it cannot see a result you are looking at. Summaries and replies written before this was
-  withheld may still hold such details; `/new` starts a conversation without them.
+  withheld, or while a job did not yet keep its data on this machine, may still hold its details
+  and are sent to the cloud model; `/new` starts a conversation without them.
 - `/tell <task or assignment> <text>` sends your words to running work; `agentd tell` does the same
   from the shell. When a task asks you something, a QUESTION card appears: answer with
   `/answer <n> <text>`, or `agentd answer <question-id> "text"`.

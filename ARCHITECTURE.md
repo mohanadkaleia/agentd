@@ -551,8 +551,9 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   schedule or route does not say where it will run; `forward_owner_message` from a held
   conversation can carry the owner's words to a task on a cloud model. All are tracked in issue
   #56. Cards and command results are withheld from a cloud turn and its summary only when they are
-  read: summaries and replies written before cards and command results were withheld may still
-  hold details of local-only work; `/new` starts a conversation without them. A command and its
+  read: summaries and replies written before cards and command results were withheld, or while
+  a job was not yet local-only, may still hold its details and are sent to cloud turns and folded
+  into later summaries; `/new` starts a conversation without them. A command and its
   result stored before their sources were recorded are withheld from cloud turns while any
   assignment is local-only, whatever they hold. Sources name assignments, not text: the reason
   given to `/halt`, the counts under `/status`, an MCP server's error under `/mcp` and the JSON

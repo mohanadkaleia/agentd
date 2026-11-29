@@ -182,7 +182,7 @@ func (s *Service) withheld(ctx context.Context, msgs []Message, local bool) ([]s
 			var jobs []string
 			for _, id := range t.Sources.Assignments {
 				if name, ok := names[id]; ok {
-					jobs = append(jobs, name)
+					jobs = append(jobs, fmt.Sprintf("%q", name))
 				}
 			}
 			if len(jobs) > 0 {
@@ -236,7 +236,7 @@ func render(m Message, withheld string) llm.Message {
 		return llm.Message{Role: llm.RoleUser, Content: "/" + name + " [" + withheld + "]"}
 	default:
 		c := m.Card()
-		line := fmt.Sprintf("[%s %s from %s", m.Kind, m.RefID, firstNonEmpty(c.Assignment, "agentd"))
+		line := fmt.Sprintf("[%s %s from %s", m.Kind, m.RefID, quotedJob(c.Assignment))
 		if m.Status != "" {
 			line += " (" + m.Status + ")"
 		}
@@ -255,14 +255,23 @@ func render(m Message, withheld string) llm.Message {
 		line = fmt.Sprintf("[%s %s for %s: %s]", m.Kind, m.RefID, c.Title, m.Status)
 	case KindQuestion:
 		c := m.Card()
-		line = fmt.Sprintf("[question %s from %s, asked by its task: %q (%s)]", m.RefID, c.Assignment, excerpt(c.Title, 300), m.Status)
+		line = fmt.Sprintf("[question %s from %q, asked by its task: %q (%s)]", m.RefID, c.Assignment, excerpt(c.Title, 300), m.Status)
 	case KindNotification, KindReport:
 		c := m.Card()
-		line = fmt.Sprintf("[%s from %s: %s; %s]", m.Kind, firstNonEmpty(c.Assignment, "agentd"), c.Title, excerpt(c.Text, 300))
+		line = fmt.Sprintf("[%s from %s: %s; %s]", m.Kind, quotedJob(c.Assignment), c.Title, excerpt(c.Text, 300))
 	default:
 		line = fmt.Sprintf("[%s %s: %s]", m.Author, m.Kind, excerpt(m.Text(), 500))
 	}
 	return llm.Message{Role: llm.RoleUser, Content: line}
+}
+
+// quotedJob is a card's assignment name as a model reads it. The name may be text a model
+// wrote, so it is quoted: a line break in it cannot start a line of its own.
+func quotedJob(name string) string {
+	if name == "" {
+		return "agentd"
+	}
+	return fmt.Sprintf("%q", name)
 }
 
 const situationLimit = 6 << 10

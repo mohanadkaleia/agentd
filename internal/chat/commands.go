@@ -283,12 +283,14 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 	c.from()
 	for _, p := range approvals {
 		label := p.ID
-		c.from(p.AssignmentID)
-		if card, err := s.findCard(ctx, c.conv, p.ID); err == nil {
-			c.src.add("", card.Card().TaskID)
-			if card.ConversationID == c.conv {
-				label = fmt.Sprintf("[%d]", card.Card().N)
-			}
+		// The task is read from the action: a draft is listed before its card exists.
+		var task string
+		if err := s.DB.QueryRowContext(ctx, `SELECT task_id FROM actions WHERE id = ?`, p.ActionID).Scan(&task); err != nil {
+			return "", fmt.Errorf("task of action %s: %w", p.ActionID, err)
+		}
+		c.src.add(p.AssignmentID, task)
+		if card, err := s.findCard(ctx, c.conv, p.ID); err == nil && card.ConversationID == c.conv {
+			label = fmt.Sprintf("[%d]", card.Card().N)
 		}
 		how := fmt.Sprintf("; agentd approve %s", p.ID)
 		if n := strings.Trim(label, "[]"); n != label {
