@@ -96,6 +96,9 @@ agentd export <id> > job.md       # the assignment as it is now (-format json fo
 agentd policy <id> policy.md      # a file whose header holds only policy
 ```
 
+`agentd policy` prints the new policy version, then one line per field it changed, each that
+widens marked `WIDENS`, as a policy card in the chat shows them.
+
 Examples: [first-job.md](examples/first-job.md), [airline-refund.md](examples/airline-refund.md),
 [portfolio-intelligence.md](examples/portfolio-intelligence.md) (with its JSON twin).
 

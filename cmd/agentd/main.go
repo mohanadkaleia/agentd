@@ -525,11 +525,18 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 		if err != nil {
 			return fmt.Errorf("%s: %w", cmd.Arg(1), err)
 		}
+		changes, err := a.PolicyChanges(ctx, cmd.Arg(0), p)
+		if err != nil {
+			return err
+		}
 		version, err := a.Assignments.SetPolicy(ctx, cmd.Arg(0), p, "cli")
 		if err != nil {
 			return err
 		}
 		fmt.Println("policy version", version)
+		for _, line := range changes {
+			fmt.Println(line)
+		}
 		return nil
 	case "pause", "resume", "complete", "cancel", "revoke":
 		if cmd.NArg() != 1 {
