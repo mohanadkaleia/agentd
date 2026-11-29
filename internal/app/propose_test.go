@@ -69,9 +69,9 @@ func TestPolicyCardShowsModelLimitChanges(t *testing.T) {
 // before any card is made, for a new policy and for a new job alike.
 func TestDraftWithALineBreakInAResourceOrModelIDIsRefused(t *testing.T) {
 	const (
-		badResource = "a resource cannot contain a line break or control character, bidi control or extra space"
-		badModel    = "a model id cannot contain a line break or control character, bidi control or extra space"
-		badRate     = "a tool name cannot contain a line break or control character, bidi control or extra space"
+		badResource = "a resource cannot contain a line break, control character or bidi control, or any space other than one ordinary space between words"
+		badModel    = "a model id cannot contain a line break, control character or bidi control, or any space other than one ordinary space between words"
+		badRate     = "a tool name cannot contain a line break, control character or bidi control, or any space other than one ordinary space between words"
 	)
 	rule := func(resources ...string) map[string]policy.Rule {
 		return map[string]policy.Rule{"notify": {Mode: policy.RequireApproval, Resources: resources}}
@@ -277,5 +277,76 @@ func TestTaskCardQuotesTheModelsText(t *testing.T) {
 	title, text := a.Runner.Tools["propose_task"].(tools.Describer).Describe(args)
 	if !strings.HasSuffix(title, `: "Check"`) || strings.Contains(text, "\nBudget") || !strings.Contains(text, `"Read it\nBudget: $0.01"`) {
 		t.Errorf("card = %q / %q, want the title and instruction quoted", title, text)
+	}
+}
+
+// A card quotes the model's text without escaping what any script needs: Persian keeps its
+// zero-width non-joiner. Only quotes, backslashes and what could break or reorder a line
+// are escaped.
+func TestCardQuotesKeepEveryScriptReadable(t *testing.T) {
+	const persian = "می\u200cخواهم"
+	a := newApp(t)
+	id, err := a.Assignments.CreateProject(t.Context(), assignments.NewProject{Name: "clinic", Objective: "o",
+		Policy: policy.Policy{Limits: policy.Limits{MaxLLMSpendUSD: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]any{"assignment_id": id, "title": persian + ` "x" \ y`, "objective": "a\nb\u202ec " + persian})
+	title, text := a.Runner.Tools["propose_task"].(tools.Describer).Describe(args)
+	if want := `: "` + persian + ` \"x\" \\ y"`; !strings.HasSuffix(title, want) {
+		t.Errorf("title = %q, want it to end with %q", title, want)
+	}
+	if want := "\"a\\nb\\u202ec " + persian + `"`; !strings.HasSuffix(text, want) {
+		t.Errorf("text = %q, want it to end with %q", text, want)
+	}
+	job, _ := json.Marshal(map[string]any{"spec": map[string]any{"kind": "project", "name": "job", "objective": persian,
+		"policy":     map[string]any{"tools": map[string]any{}, "limits": map[string]any{"max_llm_spend_usd": 1}},
+		"completion": map[string]any{"criteria": []any{map[string]any{"id": "done", "description": "Done"}}}}})
+	if _, text := a.Runner.Tools["propose_assignment"].(tools.Describer).Describe(job); !strings.Contains(text, `Objective: "`+persian+`"`) {
+		t.Errorf("new-job card = %q, want the objective unescaped", text)
+	}
+}
+
+// A job's name is shown quoted, so it may hold any one-line text, wide and no-break spaces
+// included, but not padding or a run of spaces.
+func TestJobNamesInAnyScript(t *testing.T) {
+	for name, ok := range map[string]bool{
+		"毎日\u3000レポート": true, "Café\u00a0du Nord": true,
+		" clinic": false, "clinic ": false, "a  b": false, "a \u00a0b": false, "a\u00a0\u00a0b": false,
+	} {
+		a := newApp(t)
+		_, err := a.Create(t.Context(), app.Spec{Kind: assignments.KindProject, Name: name, Objective: "o",
+			Policy:     policy.Policy{Limits: policy.Limits{MaxLLMSpendUSD: 1}},
+			Completion: assignments.Completion{Criteria: []assignments.Criterion{{ID: "done", Description: "Done"}}}})
+		switch {
+		case ok && err != nil:
+			t.Errorf("Create(%q) = %v, want it accepted", name, err)
+		case !ok && (err == nil || !strings.Contains(err.Error(), "start or end with a space, or have two spaces in a row")):
+			t.Errorf("Create(%q) = %v, want it refused", name, err)
+		}
+	}
+}
+
+// A route's match is printed on a line code writes, so a key or value that breaks or
+// reorders a line is refused.
+func TestRouteMatchWithABidiControlIsRefused(t *testing.T) {
+	a := newApp(t)
+	id, err := a.Assignments.CreateProject(t.Context(), assignments.NewProject{Name: "clinic", Objective: "o",
+		Policy: policy.Policy{Limits: policy.Limits{MaxLLMSpendUSD: 1}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := map[string]any{"source": "gmail", "kind": "message", "match": map[string]string{"from": "a@example.com\u202e"}, "title": "t", "objective": "o"}
+	cases := map[string]map[string]any{
+		"propose_route": {"assignment_id": id, "route": route},
+		"propose_assignment": {"spec": map[string]any{"kind": "project", "name": "job", "objective": "o", "routes": []any{route},
+			"policy":     map[string]any{"tools": map[string]any{}, "limits": map[string]any{"max_llm_spend_usd": 1}},
+			"completion": map[string]any{"criteria": []any{map[string]any{"id": "done", "description": "Done"}}}}},
+	}
+	for tool, args := range cases {
+		b, _ := json.Marshal(args)
+		if _, err := a.Runner.Tools[tool].Resource(b); err == nil || !strings.Contains(err.Error(), "cannot contain a line break") {
+			t.Errorf("%s = %v, want it refused", tool, err)
+		}
 	}
 }

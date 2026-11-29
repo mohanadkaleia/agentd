@@ -3,7 +3,10 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"strings"
+	"unicode"
 
 	"agentd/internal/assignments"
 	"agentd/internal/assignments/watchdog"
@@ -105,9 +108,21 @@ func (s Spec) oneLineFields() error {
 		name, value string
 		ident       bool
 	}
-	fields := []field{{"name", s.Name, true}}
+	// A name is shown quoted, so any space may stand between its words, but not around them.
+	if breaksLine(s.Name) || s.Name != strings.TrimSpace(s.Name) || strings.Contains(strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return ' '
+		}
+		return r
+	}, s.Name), "  ") {
+		return errors.New("name cannot contain a line break, control character or bidi control, start or end with a space, or have two spaces in a row")
+	}
+	var fields []field
 	for i, r := range s.Routes {
 		n := fmt.Sprintf("route %d", i+1)
+		if err := matchOneLine(r.Match); err != nil {
+			return fmt.Errorf("%s: %w", n, err)
+		}
 		fields = append(fields, field{n + " source", r.Source, true}, field{n + " kind", r.Kind, true},
 			field{n + " coalesce_field", r.CoalesceField, true}, field{n + " title", r.Title, false})
 	}
