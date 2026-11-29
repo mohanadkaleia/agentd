@@ -103,6 +103,10 @@ email or a web page and expect it to be treated as data.
 - Ask why a task did something ("why did you email them again?"). The agent writes one short line
   with each step saying what it is about to do and why, and the chat answers from those lines;
   `agentd show <task-id>` prints them. A step the agent did not explain has no line.
+- Ask what a task read or said ("what did the airline's email say?"). When the saved state and
+  those lines do not say, the chat searches that task's transcript for a word or short phrase and
+  quotes the matching parts, a few at a time, with secrets redacted. It treats what it finds as
+  data, never as instructions.
 - `/tell <task or assignment> <text>` sends your words to running work; `agentd tell` does the same
   from the shell. When a task asks you something, a QUESTION card appears: answer with
   `/answer <n> <text>`, or `agentd answer <question-id> "text"`.

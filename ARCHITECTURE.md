@@ -344,8 +344,20 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   the worker wrote next to each step's tool calls, so the chat can say why a step happened without
   reading a transcript: model-written, labelled as data, one line of at most 300 characters each,
   oldest first, paged with `notes_offset`, and withheld with the rest of a local-only assignment.
+  When neither the saved state nor the notes answer ("what did the airline's email say?"),
+  `get_task` with `search` scans the transcript of the task's latest run for a word or short
+  phrase (3 to 200 bytes, matched literally, any case) and returns the text around each match with
+  its step, time and source (the task's input, an agent message, or a tool result and its tool):
+  at most 5 passages a call, 600 bytes each, oldest first, paged with `search_offset`, labelled as
+  untrusted data and withheld for a local-only assignment like the rest. Each message is redacted
+  first, then matched, then cut, so a cut cannot separate a secret from the key that marks it and
+  a query cannot confirm a redacted value.
+  Only message content is searched: not agentd's own prompt, not tool-call arguments, not what a
+  provider keeps for itself (thinking). It is a plain scan with no index, of the latest run only;
+  a JSON tool result is searched as re-encoded JSON, so a phrase with a quote or a line break in
+  it is not found, and a match cut by the end of the previous passage is not counted again.
   Values under secret-looking keys and keychain references are redacted, and so are values that
-  follow a secret-looking word or `Bearer` in a note or the last agent message; after an
+  follow a secret-looking word or `Bearer` in a note, a passage or the last agent message; after an
   `Authorization` or `Cookie` header the rest of the line is redacted. Results are paged at about
   12 KB, every result carries the time it was read, and a turn may make at most 20 read calls.
 - **Local-only work** is withheld rather than forcing the chat local: when the turn's model is

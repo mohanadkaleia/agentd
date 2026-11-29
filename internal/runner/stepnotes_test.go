@@ -131,3 +131,40 @@ func TestStepNotesAreShortSingleLines(t *testing.T) {
 		})
 	}
 }
+
+func TestTranscriptMessagesCarryStepAndTime(t *testing.T) {
+	h := newHarness(t, airline.Script)
+	if _, err := h.db.Exec(`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run_t', ?, 'm', 'running', 1)`, h.taskID); err != nil {
+		t.Fatal(err)
+	}
+	search := []llm.ToolCall{{ID: "a", Name: "web_search", Arguments: json.RawMessage(`{}`)}}
+	msgs := []llm.Message{
+		{Role: llm.RoleSystem, Content: "s"},
+		{Role: llm.RoleUser, Content: "o"},
+		{Role: llm.RoleAssistant, Content: "Looking it up.", ToolCalls: search},
+		{Role: llm.RoleTool, ToolCallID: "a", Content: "found"},
+		{Role: llm.RoleAssistant, Content: "All done."},
+	}
+	for i, m := range msgs {
+		body, _ := json.Marshal(m)
+		if _, err := h.db.Exec(`INSERT INTO run_messages (run_id, seq, message_json, created_at) VALUES ('run_t', ?, ?, ?)`, i, string(body), 1000*(i+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := h.app.Runner.TranscriptMessages(context.Background(), h.taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(msgs) {
+		t.Fatalf("messages = %d, want %d", len(got), len(msgs))
+	}
+	for i, step := range []int{0, 0, 1, 1, 2} {
+		m := got[i]
+		if m.Step != step || !m.At.Equal(time.UnixMilli(int64(1000*(i+1)))) || m.Role != msgs[i].Role || m.Content != msgs[i].Content {
+			t.Errorf("message %d = step %d at %s %s %q, want step %d at %d ms", i, m.Step, m.At, m.Role, m.Content, step, 1000*(i+1))
+		}
+	}
+	if got[3].ToolCallID != "a" {
+		t.Errorf("tool result = %+v, want the id of the call that produced it", got[3])
+	}
+}
