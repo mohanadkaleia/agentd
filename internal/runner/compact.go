@@ -184,9 +184,10 @@ func isError(result string) bool {
 }
 
 // withoutAgentdLines drops every line of a summary that starts like a line agentd writes
-// into a run's view, whatever its case, markup, punctuation, invisible characters or
-// non-spacing and enclosing marks, so a summary cannot pass for a count, a note, an answer
-// or a label. Look-alike letters and copies in mid-line are not caught; the label the
+// into a run's view, whatever its case, markup, punctuation, spacing, invisible characters
+// or non-spacing and enclosing marks, so a summary cannot pass for a count, a note, an
+// answer or a label. Lines are compared without spaces, so an invisible character used as
+// the space between words cannot hide one. Look-alike letters and copies in mid-line are not caught; the label the
 // summary is shown under is the defence against those.
 func withoutAgentdLines(text string) string {
 	starts := []string{normal(NotePrefix), "a person reviewed this task", "tool calls made in the steps no longer shown",
@@ -194,9 +195,9 @@ func withoutAgentdLines(text string) string {
 	lines := strings.Split(text, "\n")
 	kept := lines[:0]
 	for _, line := range lines {
-		agentds, n := false, normal(line)
+		agentds, n := false, strings.ReplaceAll(normal(line), " ", "")
 		for _, start := range starts {
-			agentds = agentds || strings.HasPrefix(n, start)
+			agentds = agentds || strings.HasPrefix(n, strings.ReplaceAll(start, " ", ""))
 		}
 		if !agentds {
 			kept = append(kept, line)

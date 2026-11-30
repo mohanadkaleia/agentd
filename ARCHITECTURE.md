@@ -383,8 +383,8 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   after an upper-case `*_KEY=`; a URL password of digits followed by `?` or `#` (`u:123?x@h`) is
   taken for a port and kept; pretty-printed JSON inside plain prose, a lowercase-only password in
   a sentence, a private key body that has only its END line, and tokens of other shapes still pass
-  (issue #81 tracks more formats). Notifications already pending when agentd is upgraded to this
-  scrubbing may go to the phone unscrubbed once; their chat cards are scrubbed. An action's arguments and
+  (issue #81 tracks more formats). Delivery to the phone and the chat model's view of a
+  notification or report card scrub again, so a row stored before this scrubbing is sent and read scrubbed. An action's arguments and
   result, a task's result, a blocked task's cause and a pending approval's arguments are redacted
   the same way as a search passage: by key, in every string and in key names; text that looks like
   JSON but does not decode is withheld behind a marker, there and in the search. Results are paged at about
@@ -580,7 +580,7 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   data. An owner's note is kept word for word, and so is an `ask_owner` answer: it is shown as a
   message of its own, written by code, with the call it answers. A summary line that starts like
   one of agentd's own lines (the count, a note, a retry note, an answer or the summary label) is
-  dropped before the summary is stored, whatever its case, markup, invisible characters or non-spacing and enclosing marks;
+  dropped before the summary is stored, whatever its case, markup, spacing, invisible characters or non-spacing and enclosing marks;
   look-alike letters and copies in mid-line are not caught, and the label the summary is shown
   under is the real defence. A single step larger than the threshold is still sent whole, and
   agentd still does not know a local model's context size. A summary that is refused, empty or cut at its length limit is not stored; the attempt is
