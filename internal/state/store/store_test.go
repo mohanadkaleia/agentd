@@ -103,7 +103,8 @@ func TestOpenRefusesADatabaseANewerBuildMigrated(t *testing.T) {
 		db.Close()
 		t.Fatal("an older build opened a database a newer build migrated")
 	}
-	if !errors.Is(err, ErrNewerDatabase) || !strings.Contains(err.Error(), "999_future.sql") {
+	if !errors.Is(err, ErrNewerDatabase) || !strings.Contains(err.Error(), "999_future.sql") ||
+		!strings.Contains(err.Error(), "run that newer build") || strings.Contains(err.Error(), "restart") {
 		t.Fatalf("Open error = %v", err)
 	}
 }

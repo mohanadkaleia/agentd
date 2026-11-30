@@ -403,7 +403,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 		stopAPI()
 		select {
 		case v := <-newer:
-			return fmt.Errorf("database was upgraded by a newer agentd (migration %s); run that build or `agentd restart`: %w", v, store.ErrNewerDatabase)
+			return store.NewerError(v)
 		default:
 		}
 		if reload.Load() && ctx.Err() == nil {

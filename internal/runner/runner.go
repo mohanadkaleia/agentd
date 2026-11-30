@@ -74,7 +74,8 @@ type DeltaSink interface {
 
 // An Opener writes the opening messages for the tasks it recognises, in place of the
 // assignment's system prompt and the task objective. It is called once, when the task's run
-// is created; model is the id of the model the run was resolved to.
+// is created; model is the id of the model the run was resolved to. It returns an error
+// wrapping ErrNoOpening when a task it owns can never be opened.
 type Opener interface {
 	Opening(ctx context.Context, t tasks.Task, a assignments.Assignment, model string) ([]llm.Message, bool, error)
 }
@@ -144,7 +145,7 @@ func (r *Runner) execute(parent context.Context, lease tasks.Lease) error {
 		return r.Tasks.Release(ctx, lease, tasks.Release{Status: tasks.Blocked, Result: map[string]string{"error": err.Error()}})
 	}
 	rn, err := r.openRun(ctx, task)
-	if errors.Is(err, errNoModel) {
+	if errors.Is(err, errNoModel) || errors.Is(err, ErrNoOpening) {
 		return r.Tasks.Release(ctx, lease, tasks.Release{Status: tasks.Blocked, Result: map[string]string{"error": err.Error()}})
 	}
 	if err != nil {

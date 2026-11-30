@@ -37,6 +37,12 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 // build migrated it, and this one would misread its data.
 var ErrNewerDatabase = errors.New("database is newer than this build")
 
+// NewerError says that migration version, which this build does not have, was applied by a
+// newer build. Restarting this build would load the same old code, so it names the fix.
+func NewerError(version string) error {
+	return fmt.Errorf("database was upgraded by a newer agentd (migration %s); run that newer build, not this one: %w", version, ErrNewerDatabase)
+}
+
 // Unknown returns the first applied migration this build does not have, or "" when there is none.
 func Unknown(ctx context.Context, db *sql.DB) (string, error) {
 	rows, err := db.QueryContext(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
@@ -75,7 +81,7 @@ func migrateThrough(ctx context.Context, db *sql.DB, last string) error {
 	if v, err := Unknown(ctx, db); err != nil {
 		return err
 	} else if v != "" {
-		return fmt.Errorf("database was upgraded by a newer agentd (migration %s); run that build or `agentd restart`: %w", v, ErrNewerDatabase)
+		return NewerError(v)
 	}
 	entries, err := fs.ReadDir(migrations.FS, ".")
 	if err != nil {
