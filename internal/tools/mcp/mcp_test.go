@@ -738,6 +738,45 @@ func TestDescriptionsAreCleanedButHashedInFull(t *testing.T) {
 	}
 }
 
+func TestFormatAndSeparatorCharactersAreHidden(t *testing.T) {
+	for _, c := range []rune{0x00AD, 0x2028, 0x2029, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0xE0000} {
+		t.Run(fmt.Sprintf("U+%04X", c), func(t *testing.T) {
+			s := "a" + string(c) + "b"
+			if got, want := Visible(s), fmt.Sprintf("a\\u{%X}b", c); got != want {
+				t.Fatalf("Visible = %q, want %q", got, want)
+			}
+			if got := clean(s, 100); got != "ab" {
+				t.Fatalf("clean = %q, want %q", got, "ab")
+			}
+			schema, err := json.Marshal(map[string]any{"type": "object", "title": s, "properties": map[string]any{"q": map[string]any{"type": "string", "description": s}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cleaned, err := cleanSchema(schema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := `{"properties":{"q":{"description":"ab","type":"string"}},"title":"ab","type":"object"}`; string(cleaned) != want {
+				t.Fatalf("cleanSchema = %s, want %s", cleaned, want)
+			}
+		})
+	}
+}
+
+// An accepted tool's pin hash is taken from the definition as the server sent it, so
+// widening what clean removes must not change it.
+func TestPinHashIsTakenBeforeCleaning(t *testing.T) {
+	desc := "Soft\u00ADhyphen\u2028line\u2029para\u2060\u2061\u2062\u2063\u2064joined\U000E0000\u202Eend"
+	schema := map[string]any{"type": "object", "title": "T\u2028itle", "properties": map[string]any{"q": map[string]any{"type": "string", "description": "q\u00ADuery"}}}
+	_, hash, err := definitionOf(&mcp.Tool{Name: "list", Description: desc, InputSchema: schema})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "b8cee29e46a028f43bbd63633b3630d37201727814421a443a35cbec24ddcb40"; hash != want {
+		t.Fatalf("pin hash = %s, want %s", hash, want)
+	}
+}
+
 func TestAcceptRequiresTheShownDefinition(t *testing.T) {
 	db := testutil.Open(t, testutil.DBPath(t))
 	newFake().startOn(t, db, ToolFilter{}, false)
