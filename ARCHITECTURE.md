@@ -367,8 +367,9 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   variable ending in `_KEY=` or `_PAT=`; a key may be quoted with `'`, `"`, `%22`, `%27`
   (also encoded twice, `%2522`), `&quot;`, `&apos;`, `&#34;`, `&#39;`, `&#x22;` or `&#x27;`, or end
   a PHP array key (`$a['api_key'] =`); a `:` or `=` may be URL-encoded once or twice, `=>` counts
-  too, and a value that opens an object hides the rest of its line, or the lines up to the first
-  `}` and the rest of that line when the `{` ends the line. The password in a URL's
+  too, a list value is hidden to its `]` or the end of its line, and a value that opens an object
+  hides the rest of its line, or the lines up to the first `}` and the rest of that line when the
+  `{` ends the line. The password in a URL's
   `user:password@` (even one holding `@`), in a curl command's `-u user:password` and in a mysql,
   mysqldump, mysqladmin or mariadb command's `-ppassword` (quoted or not, up to a `;`, `&` or `|`),
   the value after a flag such as `--password`, `--token`, `--api_key` or `--client-secret` in any
@@ -390,7 +391,8 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   password with a space keeps everything after its first word; a nested object after a
   `{` ending a line closes at its first `}`; prose naming a flag (`use --password carefully`)
   loses the next word; code like `token => token.id` loses what follows `=>`, and `headers[token] = value` its value; a `{` with no `}` hides the
-  rest of the text; a mysql password shaped like `1:2` is taken for a docker port and kept; a URL
+  rest of the text; a mysql password shaped like `1:2` is taken for a docker port and kept, and
+  one after an earlier argument with an unclosed quote is kept; a URL
   password with `?` or `#` after an `@` (`u:p@ss?x@h`) keeps its tail; text encoded three times
   passes; a URL password of digits followed by `?` or `#` (`u:123?x@h`) is
   taken for a port and kept; pretty-printed JSON inside plain prose, a lowercase-only password in
