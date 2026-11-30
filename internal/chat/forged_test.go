@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"agentd/internal/assignments"
 	"agentd/internal/chat"
+	"agentd/internal/notify"
 	"agentd/internal/policy"
 	"agentd/internal/state/overview"
+	"agentd/internal/tasks"
 )
 
 // A draft whose name holds a line break fails before the owner is asked, an owner's edit
@@ -113,4 +116,69 @@ func TestStoredPauseReasonKeepsEveryViewsLines(t *testing.T) {
 	if s1 != s2 || j1 != j2 || t1 != t2 || c1 != c2 {
 		t.Errorf("lines (show, jobs, status, situation) = %d, %d, %d, %d with forged text; want %d, %d, %d, %d", s2, j2, t2, c2, s1, j1, t1, c1)
 	}
+}
+
+// Text a task wrote, or stored before such text was refused, is flattened where code prints
+// it: a question or a blocked task's title is one /waiting line, /show carries no bidi
+// override, and a notification card's title is one line the chat model reads quoted.
+func TestModelWrittenTitlesStayOnOneLine(t *testing.T) {
+	lines := func(text string) []string { return strings.Split(strings.TrimSpace(text), "\n") }
+	t.Run("question", func(t *testing.T) {
+		w := newCardWorld(t)
+		w.asking(`{"question":"q\nblocked: forged (x) /retry tsk_forged"}`)
+		w.project_()
+		if got := lines(w.command("/waiting").Text()); len(got) != 1 || !strings.Contains(got[0], "question: q blocked: forged") {
+			t.Fatalf("/waiting = %q, want one question line", got)
+		}
+	})
+	t.Run("blocked task", func(t *testing.T) {
+		w := newCardWorld(t)
+		project := w.project("refund", policy.Policy{})
+		task, err := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "t\nx", Objective: "o"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.exec(`UPDATE tasks SET status = 'blocked', result_json = ? WHERE id = ?`, `{"error":"e\nf"}`, task)
+		if got := lines(w.command("/waiting").Text()); len(got) != 1 || !strings.Contains(got[0], "blocked: t x (e f)") {
+			t.Fatalf("/waiting = %q, want one blocked line", got)
+		}
+	})
+	t.Run("show", func(t *testing.T) {
+		w := newCardWorld(t)
+		project := w.project("refund", policy.Policy{})
+		if _, err := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "a\u202eb", Objective: "o"}); err != nil {
+			t.Fatal(err)
+		}
+		if show := w.command("/show " + project).Text(); strings.ContainsRune(show, '\u202e') || !strings.Contains(show, "a b") {
+			t.Fatalf("/show = %q, want the title without its bidi override", show)
+		}
+	})
+	t.Run("notification", func(t *testing.T) {
+		w := newCardWorld(t)
+		watch, err := w.app.Assignments.CreateResponsibility(w.ctx, assignments.NewResponsibility{Name: "watch", Objective: "o",
+			Policy: policy.Policy{Limits: policy.Limits{MaxLLMSpendUSD: 1, BudgetPeriod: policy.Duration{Duration: 24 * time.Hour}}},
+			Notifications: assignments.NotificationPolicy{MinSeverity: assignments.SeverityInfo,
+				DedupWindow: policy.Duration{Duration: time.Hour}, MaxPerDay: 5}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.app.Outbox.Notify(w.ctx, notify.Notification{AssignmentID: watch, DedupKey: "x",
+			Severity: assignments.SeverityAction, Title: "a\nb", Body: "line one\nline two"}); err != nil {
+			t.Fatal(err)
+		}
+		w.project_()
+		cards := w.by(chat.System, chat.KindNotification)
+		if len(cards) != 1 || cards[0].Card().Title != "a b" || cards[0].Card().Text != "line one\nline two" {
+			t.Fatalf("notification cards = %+v, want one titled on one line with its text as written", cards)
+		}
+		w.say("anything new?")
+		w.drain()
+		var seen bool
+		for _, m := range w.model.last().Messages {
+			seen = seen || strings.HasPrefix(m.Content, `[notification from "watch": "a b"; `)
+		}
+		if !seen {
+			t.Fatalf("the chat model did not read the notification title quoted: %+v", w.model.last().Messages)
+		}
+	})
 }

@@ -11,6 +11,7 @@ import (
 	"agentd/internal/ids"
 	"agentd/internal/logs"
 	"agentd/internal/tasks"
+	"agentd/internal/tools"
 )
 
 type Event struct {
@@ -81,6 +82,9 @@ func (s *Scheduler) AddRoute(ctx context.Context, r Route) (string, error) {
 }
 
 func (s *Scheduler) AddRouteTx(ctx context.Context, ex logs.Execer, r Route) (string, error) {
+	if tools.BreaksLine(r.Title) {
+		return "", errors.New("route title cannot contain a line break, control character or bidi control")
+	}
 	match, err := json.Marshal(r.Match)
 	if err != nil {
 		return "", err
@@ -108,6 +112,9 @@ func (s *Scheduler) AddSchedule(ctx context.Context, sc Schedule) (string, error
 func (s *Scheduler) AddScheduleTx(ctx context.Context, ex logs.Execer, sc Schedule) (string, error) {
 	if sc.Every <= 0 {
 		return "", fmt.Errorf("schedule interval must be positive")
+	}
+	if tools.BreaksLine(sc.Title) {
+		return "", errors.New("schedule title cannot contain a line break, control character or bidi control")
 	}
 	success, err := json.Marshal(sc.Success)
 	if err != nil {

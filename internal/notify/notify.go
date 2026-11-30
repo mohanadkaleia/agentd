@@ -185,6 +185,9 @@ func parse(args json.RawMessage) (toolArgs, error) {
 	if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.DedupKey) == "" {
 		return in, fmt.Errorf("title and dedup_key are required")
 	}
+	if tools.BreaksLine(in.Title) {
+		return in, fmt.Errorf("title cannot contain a line break, control character or bidi control")
+	}
 	return in, nil
 }
 

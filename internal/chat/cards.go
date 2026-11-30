@@ -128,6 +128,9 @@ func (s *Service) addCard(ctx context.Context, ok bool, conv, kind, ref string, 
 				return err
 			}
 		}
+		// A title and an assignment name may be text a model wrote; the card shows each on
+		// one line. Its text may hold line breaks.
+		c.Title, c.Assignment = tools.Flat(c.Title), tools.Flat(c.Assignment)
 		b, err := json.Marshal(c)
 		if err != nil {
 			return err

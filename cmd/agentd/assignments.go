@@ -11,6 +11,7 @@ import (
 
 	"agentd/internal/app"
 	"agentd/internal/state/overview"
+	"agentd/internal/tools"
 )
 
 func readJob(path string) (app.Spec, error) {
@@ -93,7 +94,7 @@ func showTask(ctx context.Context, out io.Writer, a *app.App, id string) error {
 	if err != nil {
 		return fmt.Errorf("show task %s: %w", id, err)
 	}
-	fmt.Fprintf(out, "%s  %s  (%s)\n", t.ID, sanitize(t.Title), t.Status)
+	fmt.Fprintf(out, "%s  %s  (%s)\n", t.ID, tools.Flat(sanitize(t.Title)), t.Status)
 	if len(notes) == 0 {
 		fmt.Fprintln(out, "no step notes")
 		return nil

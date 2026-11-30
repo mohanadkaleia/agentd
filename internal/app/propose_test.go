@@ -582,6 +582,38 @@ func TestNewJobCardNamesEveryToolThatMayActFreely(t *testing.T) {
 	}
 }
 
+// An otherwise mode applies only to resources outside a rule's list, so a rule with no list
+// is its own mode: the card neither lists it as free nor warns that it can act without asking.
+func TestNewJobCardIgnoresOtherwiseWithoutResources(t *testing.T) {
+	const free, ask, warning = "May do without asking: ", "Needs your approval: ", "Warning: schedule_followup can act without asking you"
+	cases := []struct {
+		name       string
+		rule       map[string]any
+		free, ask  string
+		warnFreely bool
+	}{
+		{"deny, otherwise allow", map[string]any{"mode": "deny", "otherwise": "allow"}, "nothing", "nothing", false},
+		{"approval, otherwise allow", map[string]any{"mode": "approval", "otherwise": "allow"}, "nothing", "schedule_followup", false},
+		{"allow", map[string]any{"mode": "allow"}, "schedule_followup", "nothing", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := newApp(t)
+			args, _ := json.Marshal(map[string]any{"spec": map[string]any{"kind": "project", "name": "job", "objective": "o",
+				"policy":     map[string]any{"tools": map[string]any{"schedule_followup": c.rule}, "limits": map[string]any{"max_llm_spend_usd": 1}},
+				"completion": map[string]any{"criteria": []any{map[string]any{"id": "done", "description": "Done"}}}}})
+			_, text := a.Runner.Tools["propose_assignment"].(tools.Describer).Describe(args)
+			lines := strings.Split(text, "\n")
+			if !slices.Contains(lines, free+c.free) || !slices.Contains(lines, ask+c.ask) {
+				t.Errorf("card:\n%s\nwant %q and %q", text, free+c.free, ask+c.ask)
+			}
+			if got := slices.Contains(lines, warning); got != c.warnFreely {
+				t.Errorf("card:\n%s\nwarns it can act without asking = %v, want %v", text, got, c.warnFreely)
+			}
+		})
+	}
+}
+
 // A policy card says where the job would run after it, and the job's own schedules, routes
 // and obligations can each ask for a tier that runs elsewhere: the line names that model too.
 func TestPolicyCardNamesTheModelOfATierTheJobsPartsAskFor(t *testing.T) {

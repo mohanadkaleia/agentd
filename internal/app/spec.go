@@ -12,6 +12,7 @@ import (
 	"agentd/internal/assignments/watchdog"
 	"agentd/internal/policy"
 	"agentd/internal/scheduler"
+	"agentd/internal/tools"
 )
 
 type Spec struct {
@@ -109,7 +110,7 @@ func (s Spec) oneLineFields() error {
 		ident       bool
 	}
 	// A name is shown quoted, so any space may stand between its words, but not around them.
-	if breaksLine(s.Name) || s.Name != strings.TrimSpace(s.Name) || strings.Contains(strings.Map(func(r rune) rune {
+	if tools.BreaksLine(s.Name) || s.Name != strings.TrimSpace(s.Name) || strings.Contains(strings.Map(func(r rune) rune {
 		if unicode.IsSpace(r) {
 			return ' '
 		}

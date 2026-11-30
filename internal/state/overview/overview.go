@@ -10,13 +10,13 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
-	"unicode"
 
 	"agentd/internal/assignments"
 	"agentd/internal/assignments/outcomes"
 	"agentd/internal/assignments/watchdog"
 	"agentd/internal/runner"
 	"agentd/internal/state/system"
+	"agentd/internal/tools"
 )
 
 type Overview struct {
@@ -127,7 +127,7 @@ func Get(ctx context.Context, rt *runner.Runner, id string) (Overview, error) {
 	if o.Questions > 0 && strings.HasPrefix(o.Next.What, "waiting on workers or events") || o.Questions > 0 && o.Next.What == "idle until the next matching event" {
 		o.Next = Expected{What: "waiting for your answer: " + question.String}
 	}
-	o.Next.What = Flat(o.Next.What)
+	o.Next.What = tools.Flat(o.Next.What)
 	return o, nil
 }
 
@@ -269,9 +269,9 @@ func StateSummary(state json.RawMessage) string {
 func Write(out io.Writer, o Overview) error {
 	as := o.Assignment
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintf(w, "%s\t%s (%s)\n", as.ID, Flat(as.Name), as.Kind)
-	fmt.Fprintf(w, "objective\t%s\n", Flat(as.Objective))
-	fmt.Fprintf(w, "status\t%s %s\n", as.Status, Flat(as.StatusReason))
+	fmt.Fprintf(w, "%s\t%s (%s)\n", as.ID, tools.Flat(as.Name), as.Kind)
+	fmt.Fprintf(w, "objective\t%s\n", tools.Flat(as.Objective))
+	fmt.Fprintf(w, "status\t%s %s\n", as.Status, tools.Flat(as.StatusReason))
 	limit := "unlimited"
 	if o.LimitMicros > 0 {
 		limit = fmt.Sprintf("$%.2f", float64(o.LimitMicros)/1e6)
@@ -297,7 +297,7 @@ func Write(out io.Writer, o Overview) error {
 					how += " " + c.EventID
 				}
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\n", Flat(c.Criterion.ID), Flat(c.Criterion.Description), Flat(how))
+			fmt.Fprintf(w, "%s\t%s\t%s\n", tools.Flat(c.Criterion.ID), tools.Flat(c.Criterion.Description), tools.Flat(how))
 		}
 	}
 	if len(o.Obligations) > 0 {
@@ -307,7 +307,7 @@ func Write(out io.Writer, o Overview) error {
 			if ob.Overdue {
 				state = fmt.Sprintf("OVERDUE by %d interval(s)", ob.Missed)
 			}
-			fmt.Fprintf(w, "%s\tevery %s\t%s\n", Flat(ob.Description), ob.Every, state)
+			fmt.Fprintf(w, "%s\tevery %s\t%s\n", tools.Flat(ob.Description), ob.Every, state)
 		}
 	}
 	fmt.Fprintf(w, "\nOPEN TASKS\n")
@@ -316,25 +316,13 @@ func Write(out io.Writer, o Overview) error {
 		if t.Waiting != "" {
 			status += " (" + t.Waiting + ")"
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\n", t.ID, status, Flat(t.Title))
+		fmt.Fprintf(w, "%s\t%s\t%s\n", t.ID, status, tools.Flat(t.Title))
 	}
 	fmt.Fprintf(w, "\nRECENT ACTIVITY\n")
 	for _, r := range o.Recent {
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", r.At.Local().Format("01-02 15:04"), r.Actor, r.Operation, r.ObjectID)
 	}
 	return w.Flush()
-}
-
-// Flat keeps stored text on its line: control characters and Unicode line and paragraph
-// separators become spaces, and runs of spaces become one. Text stored before agentd
-// refused line breaks in names and titles may still hold them.
-func Flat(s string) string {
-	return strings.Join(strings.Fields(strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
-			return ' '
-		}
-		return r
-	}, s)), " ")
 }
 
 func criterionSource(c assignments.Criterion) string {

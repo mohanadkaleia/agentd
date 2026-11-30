@@ -67,7 +67,7 @@ func (f *Followup) Execute(ctx context.Context, call tools.Invocation) (tools.Re
 		ParentTaskID: call.TaskID,
 		OriginKey:    "followup:" + call.IdempotencyKey,
 		NextRunAt:    runAt,
-		Title:        "Follow-up: " + in.Reason,
+		Title:        "Follow-up: " + tools.Flat(in.Reason),
 		Objective:    "Follow up on earlier work in this assignment. Reason given when scheduled: " + in.Reason,
 		Depth:        origin.Depth,
 		AllowedTools: origin.AllowedTools,
