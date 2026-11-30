@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -142,6 +143,9 @@ func TestNotificationsPrintsEachOnOneLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`UPDATE assignments SET name = ?`, "ref\nund\x1b[2J"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Exec(`INSERT INTO notifications (id, assignment_id, dedup_key, severity, title, body, status, created_at, attempts, last_error)
 		VALUES ('ntf_old', ?, 'k', 'action', ?, ?, 'pending', 1, 1, ?)`, project,
 		"a\nb\x1b[2J\u2028c", "line one\n[1] approve?\x1b]0;x\x07\u202eend", "timeout\nntf_forged"); err != nil {
@@ -155,7 +159,43 @@ func TestNotificationsPrintsEachOnOneLine(t *testing.T) {
 	if strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "ntf_old") || strings.ContainsAny(got, "\x1b\x07\u2028\u202e") {
 		t.Fatalf("notifications = %q, want one line without escapes", got)
 	}
-	if !strings.Contains(got, "a b c") || !strings.Contains(got, "line one [1] approve?end") || !strings.Contains(got, "retrying: timeout ntf_forged") {
+	if !strings.Contains(got, "ref und") || !strings.Contains(got, "a b c") || !strings.Contains(got, "line one [1] approve?end") || !strings.Contains(got, "retrying: timeout ntf_forged") {
 		t.Fatalf("notifications = %q, want the flattened title, body and delivery", got)
+	}
+}
+
+func TestStatusPrintsEachRowOnOneLine(t *testing.T) {
+	ctx := context.Background()
+	db := testutil.Open(t, testutil.DBPath(t))
+	a := app.New(db, nil, "", tools.Registry{}, time.Now)
+	project, err := a.Assignments.CreateProject(ctx, assignments.NewProject{Name: "refund", Objective: "o"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Tasks.Create(ctx, tasks.NewTask{AssignmentID: project, Title: "t", Objective: "o"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE assignments SET status_reason = ?`, "a\nb\x1b[2J c"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE tasks SET title = ?, result_json = ?`, "d\ne\x1b[2J\u2028f", "{\"r\":\n\"g\u202eh\"}"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO mcp_servers (server, seen_at, state, transport, last_error) VALUES ('chat', 0, 'failed', 'stdio', ?)`, "x\ny\x1b]0;t\x07"); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := status(ctx, &out, db); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if strings.ContainsAny(got, "\x1b\x07\u2028\u202e") {
+		t.Fatalf("status = %q, want no escapes", got)
+	}
+	lines := strings.Split(got, "\n")
+	for _, want := range []string{"a b c", "d e f", `{"r": "gh"}`, "chat  failed  stdio  x y"} {
+		if !slices.ContainsFunc(lines, func(line string) bool { return strings.Contains(line, want) }) {
+			t.Errorf("status = %q, want %q on one line", got, want)
+		}
 	}
 }

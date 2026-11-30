@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -473,7 +474,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 		return nil
 	case "status":
 		if *all {
-			return status(ctx, a)
+			return status(ctx, os.Stdout, a.DB)
 		}
 		fmt.Println(serverLine(ctx, db))
 		summary, err := a.Chat.Command(ctx, "", "cli", "/status")
@@ -650,9 +651,9 @@ func piped(f *os.File) bool {
 	return err == nil && (st.Mode()&os.ModeNamedPipe != 0 || st.Mode().IsRegular())
 }
 
-func status(ctx context.Context, a *app.App) error {
-	fmt.Println(serverLine(ctx, a.DB))
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+func status(ctx context.Context, out io.Writer, db *sql.DB) error {
+	fmt.Fprintln(out, serverLine(ctx, db))
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	defer w.Flush()
 	sections := []struct {
 		title string
@@ -670,7 +671,7 @@ func status(ctx context.Context, a *app.App) error {
 	}
 	for _, s := range sections {
 		fmt.Fprintf(w, "\n%s\n", s.title)
-		rows, err := a.DB.QueryContext(ctx, s.query)
+		rows, err := db.QueryContext(ctx, s.query)
 		if err != nil {
 			return err
 		}
@@ -689,7 +690,7 @@ func status(ctx context.Context, a *app.App) error {
 				if i > 0 {
 					fmt.Fprint(w, "\t")
 				}
-				fmt.Fprint(w, v)
+				fmt.Fprint(w, cell(fmt.Sprint(v)))
 			}
 			fmt.Fprintln(w)
 		}
