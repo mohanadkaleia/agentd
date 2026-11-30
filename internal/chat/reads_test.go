@@ -832,3 +832,15 @@ func TestWaitingQuestionsAreScrubbed(t *testing.T) {
 		t.Fatalf("/waiting = %q, want the question scrubbed", got)
 	}
 }
+
+// A question's choices are written by its task too, and are scrubbed like the question.
+func TestWaitingChoicesAreScrubbed(t *testing.T) {
+	w := newCardWorld(t)
+	w.asking(`{"question":"q","choices":["yes","no"]}`)
+	w.project_()
+	w.exec(`UPDATE questions SET choices_json = '["token=EXAMPLE1","no"]'`)
+	got := strings.Join(w.ask("what is waiting?", call("list_waiting_on_owner", map[string]string{})), "\n")
+	if !strings.Contains(got, "[redacted]") || strings.Contains(got, "EXAMPLE1") {
+		t.Fatalf("list_waiting_on_owner = %s, want the choices scrubbed", got)
+	}
+}

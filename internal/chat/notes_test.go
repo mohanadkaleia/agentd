@@ -371,3 +371,15 @@ func TestOverdueWorkWaitingOnAQuestionNamesIt(t *testing.T) {
 		t.Fatalf("catch-up tasks = %d while waiting on the owner", n)
 	}
 }
+
+// The reply to /answer quotes the question, which a task wrote and may hold a credential.
+func TestAnswerReplyScrubsTheQuestion(t *testing.T) {
+	w := newCardWorld(t)
+	w.asking(`{"question":"Use token=EXAMPLE1?","choices":["yes","no"]}`)
+	w.exec(`UPDATE questions SET question = 'Use token=EXAMPLE1?'`)
+	w.project_()
+	r := w.command("/answer 1 yes")
+	if w.failed(r) || strings.Contains(r.Text(), "EXAMPLE1") || !strings.Contains(r.Text(), "[redacted]") {
+		t.Fatalf("/answer = %q, want the question scrubbed", r.Text())
+	}
+}

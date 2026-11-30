@@ -583,7 +583,7 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   message of its own, written by code, with the call it answers. A summary line that starts like
   one of agentd's own lines (the count, a note, a retry note, an answer or the summary label) is
   dropped before the summary is stored, whatever its case, markup, spacing, invisible characters or non-spacing and enclosing marks, and also when
-  a part after a line break other than a newline starts like one (lines are compared without spaces, so "The owners answered…" is dropped too);
+  a part after any control character, line or paragraph separator or bidi control starts like one, or the whole line does (lines are compared without spaces, so "The owners answered…" is dropped too);
   look-alike letters and copies in mid-line are not caught, and the label the summary is shown
   under is the real defence. A single step larger than the threshold is still sent whole, and
   agentd still does not know a local model's context size. A summary that is refused, empty or cut at its length limit is not stored; the attempt is
