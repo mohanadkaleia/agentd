@@ -669,7 +669,7 @@ func (r *Reads) waitingOnOwner(ctx context.Context, v view, raw json.RawMessage)
 		} else if note != "" {
 			item["withheld"] = note
 		} else {
-			item["question"], item["choices"] = q.Question, q.Choices
+			item["question"], item["choices"] = tools.Scrub(q.Question), q.Choices
 		}
 		items = append(items, item)
 	}

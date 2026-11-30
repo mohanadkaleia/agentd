@@ -816,3 +816,19 @@ func TestSearchQuotesExactlyWhatTheResultSays(t *testing.T) {
 		})
 	}
 }
+
+// A question a task asked may hold a credential, or was stored before questions were
+// scrubbed: the chat model's list and /waiting show it scrubbed.
+func TestWaitingQuestionsAreScrubbed(t *testing.T) {
+	w := newCardWorld(t)
+	w.asking(`{"question":"q"}`)
+	w.project_()
+	w.exec(`UPDATE questions SET question = 'use token=EXAMPLE1'`)
+	got := strings.Join(w.ask("what is waiting?", call("list_waiting_on_owner", map[string]string{})), "\n")
+	if !strings.Contains(got, "[redacted]") || strings.Contains(got, "EXAMPLE") {
+		t.Fatalf("list_waiting_on_owner = %s, want the question scrubbed", got)
+	}
+	if got := w.command("/waiting").Text(); !strings.Contains(got, "[redacted]") || strings.Contains(got, "EXAMPLE") {
+		t.Fatalf("/waiting = %q, want the question scrubbed", got)
+	}
+}

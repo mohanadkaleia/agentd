@@ -307,7 +307,7 @@ func render(m Message, withheld string) llm.Message {
 		line = fmt.Sprintf("[%s %s for %s: %s]", m.Kind, m.RefID, tools.Flat(c.Title), m.Status)
 	case KindQuestion:
 		c := m.Card()
-		line = fmt.Sprintf("[question %s from %q, asked by its task: %q (%s)]", m.RefID, c.Assignment, excerpt(c.Title, 300), m.Status)
+		line = fmt.Sprintf("[question %s from %q, asked by its task: %q (%s)]", m.RefID, c.Assignment, excerpt(tools.Scrub(c.Title), 300), m.Status)
 	case KindNotification, KindReport:
 		c := m.Card()
 		line = fmt.Sprintf("[%s from %s: %q; %q]", m.Kind, quotedJob(c.Assignment), tools.Scrub(c.Title), excerpt(tools.Scrub(c.Text), 300))
@@ -339,7 +339,7 @@ func (s *Service) situation(ctx context.Context, local bool) (string, error) {
 		return "", err
 	}
 	if reason.Valid {
-		fmt.Fprintf(&b, "EMERGENCY STOP is set (%s): no work runs until the owner lifts it.\n", reason.String)
+		fmt.Fprintf(&b, "EMERGENCY STOP is set (%s): no work runs until the owner lifts it.\n", tools.Scrub(reason.String))
 	}
 	var approvals, unresolved, blocked, questions int
 	if err := s.DB.QueryRowContext(ctx, `SELECT

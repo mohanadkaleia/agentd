@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -275,6 +276,25 @@ func TestNotificationsCanBeAcknowledged(t *testing.T) {
 	e.do("GET", "/api/notifications", nil, &list)
 	if len(list) != 0 {
 		t.Fatal("acknowledged notification still pending")
+	}
+}
+
+// A notification stored before scrubbing existed is listed scrubbed.
+func TestNotificationsAreListedScrubbed(t *testing.T) {
+	e := setup(t, airline.Script)
+	ctx := context.Background()
+	id, _ := e.app.Assignments.CreateProject(ctx, assignments.NewProject{Name: "p", Objective: "o"})
+	res, err := e.app.Outbox.Notify(ctx, notify.Notification{AssignmentID: id, DedupKey: "k", Severity: assignments.SeverityAction, Title: "t", Body: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.app.DB.Exec(`UPDATE notifications SET title = 'token=EXAMPLE1', body = 'https://u:EXAMPLEpw@h/x' WHERE id = ?`, res.ID); err != nil {
+		t.Fatal(err)
+	}
+	var list []map[string]any
+	e.do("GET", "/api/notifications", nil, &list)
+	if got := fmt.Sprint(list); len(list) != 1 || strings.Contains(got, "EXAMPLE") || !strings.Contains(got, "[redacted]") {
+		t.Fatalf("notifications = %v, want one, scrubbed", list)
 	}
 }
 
