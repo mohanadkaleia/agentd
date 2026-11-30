@@ -704,7 +704,7 @@ func (r *Reads) waitingOnOwner(ctx context.Context, v view, raw json.RawMessage)
 		if withheld(a, v) {
 			item["withheld"] = withheldNote
 		} else {
-			item["title"], item["cause"] = b.title, excerpt(b.cause, 300)
+			item["title"], item["cause"] = b.title, excerpt(scrubText(b.cause), 300)
 		}
 		items = append(items, item)
 	}

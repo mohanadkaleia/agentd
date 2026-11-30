@@ -208,7 +208,7 @@ func (s *Service) cardFor(ctx context.Context, e logs.Entry) (string, Card, stri
 			e.ObjectID).Scan(&title, &cause); err != nil {
 			return "", Card{}, "", false, err
 		}
-		kind, c, conv, ok, err := report("Task blocked: "+title, cause, "retry")
+		kind, c, conv, ok, err := report("Task blocked: "+title, scrubText(cause), "retry")
 		c.TaskID = e.ObjectID
 		return kind, c, conv, ok, err
 	case e.Operation == "action.needs_reconciliation":

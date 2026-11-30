@@ -337,7 +337,7 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 			return "", err
 		}
 		c.from(assignment)
-		fmt.Fprintf(&b, "%s blocked: %s (%s) /retry %s\n", id, tools.Flat(title), excerpt(tools.Flat(cause), 200), id)
+		fmt.Fprintf(&b, "%s blocked: %s (%s) /retry %s\n", id, tools.Flat(title), excerpt(tools.Flat(scrubText(cause)), 200), id)
 	}
 	if b.Len() == 0 {
 		return "Nothing is waiting on you.", rows.Err()

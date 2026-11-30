@@ -293,6 +293,9 @@ func TestReadsNeverShowSecrets(t *testing.T) {
 		`"note":"use token=SECRET41","https://x.test/cb?access_token=SECRET43":1}`
 	w.exec(`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run-s', ?, 'cloud', 'running', ?)`, task, now)
 	w.exec(`UPDATE tasks SET result_json = '{"error":"the password: SECRET42"}' WHERE id = ?`, task)
+	stuck, _ := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: refund, Title: "stuck", Objective: "o"})
+	w.exec(`UPDATE tasks SET status = 'blocked', result_json = ? WHERE id = ?`,
+		`{"error":"send: 401 for Authorization: Bearer SECRET50 password=SECRET51"}`, stuck)
 	w.exec(`INSERT INTO actions (id, run_id, task_id, assignment_id, tool_name, arguments_json, arguments_hash, policy_version,
 		status, idempotency_key, result_json, created_at, updated_at) VALUES ('act-s', 'run-s', ?, ?, 'send', ?, 'h', 1,
 		'pending_approval', 'k', json_object('token', 'SECRET4', 'body', 'your password: SECRET40'), ?, ?)`, task, refund, args, now, now)
@@ -334,6 +337,9 @@ func TestReadsNeverShowSecrets(t *testing.T) {
 	}
 	if !strings.Contains(all, "access_token=[redacted]") || !strings.Contains(all, "[withheld: not valid JSON]") {
 		t.Fatalf("a key with a credential should be scrubbed, and arguments that do not decode withheld:\n%s", all)
+	}
+	if !strings.Contains(all, "send: 401 for Authorization: [redacted]") {
+		t.Fatalf("a blocked task's cause should be scrubbed, not hidden:\n%s", all)
 	}
 	// The closing quote of the JSON string shows that nothing follows the marker.
 	if !strings.Contains(all, `Sending with api_key=[redacted] and the header Authorization: [redacted]"`) {
@@ -672,10 +678,11 @@ func TestSearchNeverShowsSecretsOrProviderData(t *testing.T) {
 		"claim desk": {"Use the token: [redacted] at the claim desk.", "Calling the claim desk with Cookie: [redacted]",
 			`"api_key":"[redacted]"`, `"auth":"[secret reference]"`, `Authorization: [redacted]\nAccept: text/plain for the claim desk`,
 			"the portal password: [redacted] opens the claim desk", "claim desk said: Set-Cookie: [redacted]\nand a second line"},
-		"waypoint":    {"password: [redacted] waypoint reached"},
-		"second line": {"and a second line"},
-		"[redacted]":  {"[redacted]"},
-		"ledger":      {`{"auth":"[secret reference]","n":1e400,"note":"ledger closed"}`},
+		"waypoint":       {"password: [redacted] waypoint reached"},
+		"second line":    {"and a second line"},
+		"[redacted]":     {"[redacted]"},
+		"ledger":         {`{"auth":"[secret reference]","n":1e400,"note":"ledger closed"}`},
+		"not valid JSON": {"[withheld: not valid JSON]"},
 		// The key names a token, so its value is hidden too; the key itself keeps its URL.
 		"x.test/cb": {"https://x.test/cb?access_token=[redacted]"},
 	} {

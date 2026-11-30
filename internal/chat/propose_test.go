@@ -336,6 +336,17 @@ func TestASpecAtTheTopLevelIsAccepted(t *testing.T) {
 	}
 }
 
+func TestANoticeOfAFailedDraftIsScrubbed(t *testing.T) {
+	w := newCardWorld(t)
+	args := refundSpec()
+	args["spec"].(map[string]any)["policy"].(map[string]any)["tools"] = map[string]any{"token=SECRET1": map[string]any{"mode": "allow"}}
+	w.propose("refund please", "propose_assignment", args)
+	notices := w.by(chat.System, chat.KindNotice)
+	if len(notices) != 1 || strings.Contains(notices[0].Text(), "SECRET") || !strings.Contains(notices[0].Text(), "token=[redacted]") {
+		t.Fatalf("notices = %+v, want one with the secret redacted", notices)
+	}
+}
+
 func TestAReplyCannotHideThatNoDraftWasMade(t *testing.T) {
 	w := newCardWorld(t)
 	args := refundSpec()
