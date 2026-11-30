@@ -337,6 +337,7 @@ func (r *Runner) execute(parent context.Context, lease tasks.Lease) error {
 			return r.fail(ctx, lease, task, fmt.Errorf("model stopped with %s", resp.StopReason))
 		}
 		resp.Message.Role = llm.RoleAssistant
+		uniqueCallIDs(resp.Message.ToolCalls)
 		quarantineInvalidArguments(resp.Message.ToolCalls)
 		if err := r.appendModelMessage(ctx, lease, task, &rn, len(msgs), res.id, resp, nil); err != nil {
 			if streamed {
@@ -365,6 +366,20 @@ func (r *Runner) reserveCall(ctx context.Context, lease tasks.Lease, task tasks.
 		return res, false, r.Tasks.Release(ctx, lease, tasks.Release{Status: tasks.Ready, NextRunAt: r.Now().Add(r.BaseBackoff)})
 	}
 	return res, true, nil
+}
+
+// uniqueCallIDs renames a call whose id repeats one earlier in the same reply to <id>_2,
+// <id>_3 and so on, so each call gets its own action and its own result.
+func uniqueCallIDs(calls []llm.ToolCall) {
+	seen := map[string]bool{}
+	for i, c := range calls {
+		id := c.ID
+		for n := 2; seen[id]; n++ {
+			id = fmt.Sprintf("%s_%d", c.ID, n)
+		}
+		calls[i].ID = id
+		seen[id] = true
+	}
 }
 
 func quarantineInvalidArguments(calls []llm.ToolCall) {

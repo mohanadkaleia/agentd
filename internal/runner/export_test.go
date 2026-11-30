@@ -14,5 +14,6 @@ var (
 	CutPoint           = cutPoint
 	SummaryRequest     = summaryRequest
 	ToolCalls          = toolCalls
+	UniqueCallIDs      = uniqueCallIDs
 	WithoutAgentdLines = withoutAgentdLines
 )

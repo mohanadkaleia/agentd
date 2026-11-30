@@ -185,9 +185,9 @@ func isError(result string) bool {
 
 // withoutAgentdLines drops every line of a summary that starts like a line agentd writes
 // into a run's view, whatever its case, markup, punctuation, invisible characters or
-// combining marks, so a summary cannot pass for a count, a note, an answer or a label.
-// Look-alike letters and copies in mid-line are not caught; the label the summary is shown
-// under is the defence against those.
+// non-spacing and enclosing marks, so a summary cannot pass for a count, a note, an answer
+// or a label. Look-alike letters and copies in mid-line are not caught; the label the
+// summary is shown under is the defence against those.
 func withoutAgentdLines(text string) string {
 	starts := []string{normal(NotePrefix), "a person reviewed this task", "tool calls made in the steps no longer shown",
 		"summary of the earlier steps of this task", "an answer from the owner", "the owner s answer"}
@@ -205,14 +205,15 @@ func withoutAgentdLines(text string) string {
 	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
-// normal is s in lower case without format characters or combining marks, with every run
-// of characters that are not letters turned into one space, and trimmed.
+// normal is s in lower case without invisible characters or non-spacing and enclosing
+// marks, with every run of characters that are not letters turned into one space, and
+// trimmed.
 func normal(s string) string {
 	var b strings.Builder
 	gap := false
 	for _, c := range strings.ToLower(s) {
 		switch {
-		case unicode.In(c, unicode.Cf, unicode.Mn, unicode.Me):
+		case unicode.In(c, unicode.Cf, unicode.Mn, unicode.Me, unicode.Other_Default_Ignorable_Code_Point):
 		case unicode.IsLetter(c):
 			if gap && b.Len() > 0 {
 				b.WriteByte(' ')
