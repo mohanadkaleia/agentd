@@ -68,7 +68,7 @@ func TestRefundRequestBecomesAProposalAndApprovalCreatesIt(t *testing.T) {
 	}
 	cards := w.by(chat.System, chat.KindProposal)
 	if len(cards) != 1 || !strings.Contains(cards[0].Card().Text, "Needs your approval: send") ||
-		!strings.Contains(cards[0].Card().Text, "Done when: Refund received") || !strings.Contains(cards[0].Card().Title, "lh123-refund") {
+		!strings.Contains(cards[0].Card().Text, `Done when: "Refund received"`) || !strings.Contains(cards[0].Card().Title, "lh123-refund") {
 		t.Fatalf("proposal cards = %+v", cards)
 	}
 	w.model.reply = nil
@@ -209,7 +209,7 @@ func TestRejectedProposalCreatesNothingAndTheNextTurnKnows(t *testing.T) {
 			situation = m.Content
 		}
 	}
-	if !strings.Contains(situation, "propose_assignment lh123-refund was rejected") {
+	if !strings.Contains(situation, `propose_assignment "lh123-refund" was rejected`) {
 		t.Fatalf("situation:\n%s", situation)
 	}
 }
@@ -452,33 +452,78 @@ func (w *world) refusedAsStale(action string) {
 	}
 }
 
+// responsibility makes a responsibility job, which needs a budget period in its policy.
+func (w *world) responsibility(name string, p policy.Policy) string {
+	w.t.Helper()
+	id, err := w.app.Assignments.CreateResponsibility(w.ctx, assignments.NewResponsibility{Name: name, Objective: "Watch " + name, Policy: p,
+		Notifications: assignments.NotificationPolicy{MinSeverity: assignments.SeverityInfo, DedupWindow: policy.Duration{Duration: time.Hour}, MaxPerDay: 3}})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return id
+}
+
+// hourlyBudget is budgetPolicy with the budget period a responsibility needs.
+func hourlyBudget(localOnly bool, usd float64) policy.Policy {
+	p := budgetPolicy(localOnly, usd)
+	p.Limits.BudgetPeriod = policy.Duration{Duration: time.Hour}
+	return p
+}
+
 // A policy card shows what the draft changes against the policy the job had when it was
 // drafted, and approving applies the whole drafted policy. When the owner changes the
 // policy in between, approving would undo that change without the card showing it, so the
 // approval is refused and nothing is applied.
 func TestPolicyDraftIsRefusedWhenThePolicyChangedAfterIt(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		job  func(w *world, name string, p policy.Policy) string
+	}{
+		{"project", (*world).project},
+		{"responsibility", (*world).responsibility},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newCardWorld(t)
+			clinic := c.job(w, "clinic", hourlyBudget(false, 0.1))
+			action, _ := w.draftPolicy(clinic, hourlyBudget(false, 0.5))
+			cards := w.by(chat.System, chat.KindProposal)
+			if len(cards) != 1 || cards[0].Card().Text != "WIDENS  ~ budget: $0.10 -> $0.50" {
+				t.Fatalf("proposal cards = %+v; want one card with the budget line only", cards)
+			}
+			w.ownerSets(clinic, hourlyBudget(true, 0.1))
+			before := w.assignment(clinic)
+			w.approve("1")
+			after := w.assignment(clinic)
+			if !after.Policy.Models.LocalOnly || after.Policy.Limits.MaxLLMSpendUSD != 0.1 || after.PolicyVersion != before.PolicyVersion {
+				t.Fatalf("after approving a draft older than the owner's change: local_only %v, budget %v, policy version %d (was %d); want the owner's policy untouched",
+					after.Policy.Models.LocalOnly, after.Policy.Limits.MaxLLMSpendUSD, after.PolicyVersion, before.PolicyVersion)
+			}
+			w.refusedAsStale(action)
+			told := false
+			for _, m := range w.by(chat.System, chat.KindNotice) {
+				told = told || strings.Contains(m.Text(), draftIsStale)
+			}
+			if !told {
+				t.Fatalf("no notice in the thread says the policy %s: %+v", draftIsStale, w.by(chat.System, chat.KindNotice))
+			}
+		})
+	}
+}
+
+// Only a change to the drafted job's own policy refuses its draft: the owner changing
+// another job's policy leaves the card true.
+func TestPolicyDraftAppliesWhenAnotherJobsPolicyChanged(t *testing.T) {
 	w := newCardWorld(t)
 	clinic := w.project("clinic", budgetPolicy(false, 0.1))
+	dentist := w.project("dentist", budgetPolicy(false, 0.1))
 	action, _ := w.draftPolicy(clinic, budgetPolicy(false, 0.5))
-	cards := w.by(chat.System, chat.KindProposal)
-	if len(cards) != 1 || cards[0].Card().Text != "WIDENS  ~ budget: $0.10 -> $0.50" {
-		t.Fatalf("proposal cards = %+v; want one card with the budget line only", cards)
-	}
-	w.ownerSets(clinic, budgetPolicy(true, 0.1))
-	before := w.assignment(clinic)
+	w.ownerSets(dentist, budgetPolicy(true, 0.2))
 	w.approve("1")
-	after := w.assignment(clinic)
-	if !after.Policy.Models.LocalOnly || after.Policy.Limits.MaxLLMSpendUSD != 0.1 || after.PolicyVersion != before.PolicyVersion {
-		t.Fatalf("after approving a draft older than the owner's change: local_only %v, budget %v, policy version %d (was %d); want the owner's policy untouched",
-			after.Policy.Models.LocalOnly, after.Policy.Limits.MaxLLMSpendUSD, after.PolicyVersion, before.PolicyVersion)
+	if status, result := w.outcome(action); status != "succeeded" {
+		t.Fatalf("action %s %s, want succeeded", status, result)
 	}
-	w.refusedAsStale(action)
-	told := false
-	for _, m := range w.by(chat.System, chat.KindNotice) {
-		told = told || strings.Contains(m.Text(), draftIsStale)
-	}
-	if !told {
-		t.Fatalf("no notice in the thread says the policy %s: %+v", draftIsStale, w.by(chat.System, chat.KindNotice))
+	if got := w.assignment(clinic).Policy; got.Limits.MaxLLMSpendUSD != 0.5 {
+		t.Fatalf("budget = %v; want the draft applied", got.Limits.MaxLLMSpendUSD)
 	}
 }
 

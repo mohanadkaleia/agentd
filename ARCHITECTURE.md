@@ -154,7 +154,7 @@ Each layer removes work before the next, more expensive one:
 | Routes | Deterministic payload match | Model calls on irrelevant events. |
 | Grouping | `coalesce_field` + one open task per key | Ten updates about one thing becoming ten investigations. Events grouped before a run starts are in its opening messages; events grouped mid-run must be read (`task_events`) before the task may finish. |
 | Tasks | `origin_key` on every system-created task | Duplicate tasks from retries, restarts or repeated schedule fires. |
-| Runner | Checkpointed runs; restarts resume, never replay | Re-asking the model for steps already taken. |
+| Runner | Checkpointed runs; restarts resume, never replay. Once a run's request passes 200 KB, its older steps are shown to the model as one stored summary (a `summary` row of the run with the index its full steps resume from), with the opening, the owner's notes word for word, a count by code of the tool calls no longer shown and the newest steps in full; the stored transcript is never trimmed, and a restart reuses the stored summary | Re-asking the model for steps already taken; a long task failing because its transcript no longer fits the model, or paying for the whole transcript on every step; a second summary after a restart. |
 | Gateway | Action ledger + reconcile before retry | Repeating a side effect whose outcome is unknown. |
 | Outbox | Dedup key within a window, severity floor, daily cap | Alerting the user twice about the same issue, or too often. |
 | Budget | Worst-case cost reserved atomically before each call, settled with the real cost after | Runaway spend, including several workers each passing the check at once; the responsibility pauses and resumes itself next period. |
@@ -191,7 +191,7 @@ Each layer removes work before the next, more expensive one:
 25. Only the owner decides an approval, through code: a button, the CLI, the API, a slash command, or a direct reply to an approval card that is exactly `approve`, `yes`, `reject` or `no`. No tool approves, and only the owner's own messages are parsed for commands, never text from a model, a tool or an email. A decision from a card is refused unless the approval is still pending and its argument hash still matches the card.
 26. Chat grants nothing by itself. The chat can draft a new assignment, a policy, a schedule, a route, a task or a resume, but each draft is an action whose decision is fixed in code to the owner's approval: a policy that allows a propose tool is refused when it is set, and ignored at dispatch. A draft takes effect only through the same code `agentd create` and `agentd policy` use, in one transaction that records which action applied it, so a crash is reconciled without guessing. Lifting the emergency stop, revoking, cancelling, completing, confirming a criterion, resolving an outcome and accepting an MCP tool have no tool at all. Only pausing, which narrows what runs, takes effect without approval.
 27. Text reaches a task as an instruction only as the owner's own words, copied by code: a note (`agentd tell`, `/tell`, the API, or the chat's `forward_owner_message`, which chooses only the target) or an answer to the task's own question. A note is appended to the run at a step boundary, after pending tool results, in a transaction fenced on the lease, exactly once; a task cannot complete while a note is unread. A note changes no tool, permission or budget.
-29. A model choice narrows within policy and never widens it. A run's model comes from the owner's choice for the task, then for the conversation, then the assignment's preference, then the task's tier, then the default, and every candidate passes the assignment's `models` limits, and the conversation's local hold (invariant 19) beside them, first; only the owner (by command, CLI, API or web) or the assignment file can make a choice, escalation after a failed run moves one tier up within the same limits, and no tool writes a choice. The choice is recorded with the run, and a change applies at a step boundary only when the transcript holds no provider-private data. A fork's model is the one exception to who chooses: code sets it to the model of the run the fork copies, still inside the chat's `models` limits, and a fork that cannot get that model is refused.
+29. A model choice narrows within policy and never widens it. A run's model comes from the owner's choice for the task, then for the conversation, then the assignment's preference, then the task's tier, then the default, and every candidate passes the assignment's `models` limits, and the conversation's local hold (invariant 19) beside them, first; only the owner (by command, CLI, API or web), the assignment file, or a draft the owner approved (invariant 26: a new job, a policy, a schedule or a route, whose card names the model it would run on) can make a choice, escalation after a failed run moves one tier up within the same limits, and no tool writes a choice without that approval. The choice is recorded with the run, and a change applies at a step boundary only when the transcript holds no provider-private data. A fork's model is the one exception to who chooses: code sets it to the model of the run the fork copies, still inside the chat's `models` limits, and a fork that cannot get that model is refused.
 
 ## Example: Portfolio Intelligence is configuration
 
@@ -364,8 +364,9 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   flight?"), `get_task` with `ask` starts a **fork**: a read-only copy of the task's session that
   answers one question and is then not reused; its task, run and copied transcript stay in the
   database under the chat. A fork is a child task of the chat, created by that
-  tool call, whose opening messages are the stored messages of the task's latest run up to its
-  last finished step (an agent message whose tool calls are not all answered is left out), then
+  tool call, whose opening messages are what the task's model is shown of its latest run up to its
+  last finished step (an agent message whose tool calls are not all answered is left out; steps
+  the run has folded into a summary are copied as that summary, as the task's own model sees them), then
   the question, framed by code; the framing tells the fork never to repeat a credential. It has an empty tool allowlist, so it is offered no tool and the
   gateway denies any call it makes (invariant 7); it cannot ask the owner, notify, delegate or
   save state. It only reads the task's run and messages: the working run, its checkpoints and
@@ -442,7 +443,9 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   The owner's card for a draft that adds a task, schedule or route says where that work runs
   ("Model today: …", as the new-job card does: every model the job would use, with the tier a
   schedule, route or obligation asks for; "on this machine" only when all of them are local, and
-  then whether the job is local-only or may still be read by cloud conversations), and a draft made by a held task says "Drafted in a
+  then whether the job is local-only or may still be read by cloud conversations). A drafted schedule or route may ask
+  for a tier (fast, default or strong, refused otherwise when the draft is made); its card names the tier and the model it
+  runs on, and approving stores it, so the tasks it makes ask for that tier as one written in the job file does. A draft made by a held task says "Drafted in a
   conversation that stays on local models; its text may quote local-only work." Both lines are
   written by code and come first in the card's text, the warning before the model line, ahead of
   anything the drafting model wrote, so that text cannot imitate them.
@@ -470,9 +473,11 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   criteria for a project), so a bad one comes back to the model as a tool error and never reaches
   the owner. The card says in plain words what the work may do without asking, what needs approval,
   the budget, when it is done and when it runs, with warnings (writes without approval, a budget
-  above $20, nothing to start it, criteria only the owner can confirm), and for a policy change marks
-  every tool rule, budget and model limit it widens (`local_only` removed, more models allowed). The card compares the draft with the policy the job had when the draft was made, so an approved policy draft is refused, and nothing is applied, when that job's policy changed after it (by `agentd policy`, the API, another approved draft or an edit); the owner asks for a new draft. A draft's model ids and resources cannot contain a line break or control character. `/edit <n> <json>` (or `e` in the terminal) replaces a draft with the owner's
-  own version, which takes effect at once, as `agentd create` would. An edited policy applies as written, with no card and no marks, as `agentd policy` does. A turn that waits for a
+  above $20, nothing to start it, criteria only the owner can confirm), and for a policy change shows every
+  field it changes, model lines first (after a `Model today` line when the models block changed, naming the model of each tier the job's schedules, routes and obligations ask for), a budget of 0 shown as no limit, then budget, budget period and
+  tool rate limits, then tool rules, and marks each that widens (`local_only` removed, a model not allowed before, a tool rule under which any resource (or any other resource) gets a looser mode, a higher budget,
+  a budget period added or shortened, a rate limit removed, raised or given a shorter window); a changed preference or tier is shown unmarked (invariant 29). The card compares the draft with the policy the job had when the draft was made, so an approved policy draft is refused, and nothing is applied, when that job's policy changed after it (by `agentd policy`, the API, another approved draft or an edit); the owner asks for a new draft. Text a model wrote can add no line to a card, `/show` or the situation block: a string that is one line by nature (a job's name, a title, a description, a resource, a model id, a route or event source and kind, a criterion id, a pause reason) is refused where it enters (a draft's check, and `agentd create`, the API and an edit, which share the spec's validation) if it holds a control character, a line or paragraph separator or a bidi control (a route's match keys and values too). A job's name also cannot start or end with a space or have two in a row; one printed unquoted and compared exactly (a resource, model id, rate-limit key, source, kind or id) also cannot hold an invisible format character (a zero-width space, joiner or direction mark) or any space but one ordinary space between words. Text that may hold line breaks (an objective, a task or schedule instruction) is stored as written and shown on a card only inside quotes, after every line code wrote, with only quotes, backslashes and what could break or reorder a line escaped; resources, sources and kinds are quoted too. `/show`, `/jobs`, `/status` and the situation block print stored names, reasons and titles with line breaks and control characters replaced by spaces. `/edit <n> <json>` (or `e` in the terminal) replaces a draft with the owner's
+  own version, which takes effect at once, as `agentd create` would. An edited policy applies at once, and the reply lists what it changed with the marks a card shows, compared with the policy just before it applied; `agentd policy` prints the same lines. The reply is a detail of the edited job, so it is withheld from cloud turns while that job is local-only. `/approvals` names a draft by its card's title and number; from the CLI it says the card is in `agentd chat` or the web app. A turn that waits for a
   decision does not hold up the conversation, and when every draft in a turn failed, or a reply
   talks about approving something that does not exist, the thread says so.
 - **Talking to running work.** `/tell <task or assignment> <text>` gives a task the owner's words:
@@ -532,6 +537,32 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   the estimate. Ollama reports no cost and reserves nothing.
 - **In-flight model calls.** An emergency stop does not cancel a model request already in progress;
   its tool calls will not run.
+- **Long runs are summarised, not unbounded.** Past 200 KB of request (one threshold for every
+  model, measured as JSON, not tokens) the runner makes an extra model call, on the run's own
+  model and reserved, recorded and fenced like a step, that writes a summary of the older steps;
+  a run that keeps growing is summarised again, each time one more call that folds the previous
+  summary in. The newest whole steps that fit in three eighths of the threshold (less when the opening leaves
+  less room, but always one whole step) stay in full, and a tool call is never
+  separated from its results. With a large opening the view can stay over the threshold by up to
+  the opening's size; a summary is then made only when the steps shown in full pass half the
+  threshold. The summary is the model's own account of what it read, so a
+  detail it left out is no longer in front of the model (it is still stored, and `get_task`'s
+  search finds it), and text from a tool result can be carried into it; it is shown as labelled
+  data. An owner's note is kept word for word, but an `ask_owner` answer is a tool result and is
+  summarised with its step (issue #64). A single step larger than the threshold is still sent whole, and
+  agentd still does not know a local model's context size. A summary that is refused, empty or cut at its length limit is not stored; the attempt is
+  retried, and on its last attempt the step runs without a summary (audited as
+  `run.compact_skipped`; each later step asks for one again). A provider error on the summarising
+  call fails the attempt like a failed step (retried, then blocked); there is no fallback model
+  for it. The model is shown a count of the tool calls it no longer sees, by tool name, but not
+  their arguments, so whether a particular message was sent depends on the summary; a repeated
+  send is a new action to the gateway. The summarising call is given every stored text as a
+  quoted string under labels written by code, and its summary is shown under a label saying the
+  owner's words are never inside it, but the summary is still model-written text that a tool
+  result can influence. The step limit (20, and the reset by `agentd retry`) is unchanged and a summary is not
+  a step. A step at which the run is offered no tools makes no summary, so a fork or a conversation
+  summary is never summarised.
+  The summarising request is tested only against the scripted model, not a live provider.
 - **Forks (asking a task's whole transcript).** agentd does not know a local model's context
   size, so a local server may silently drop the start of a long transcript; the 360 KB cap is
   the only guard. A turn waiting for a fork holds the conversation's next turn until the fork
@@ -539,6 +570,8 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   A turn cancelled with `agentd cancel` rather than Stop leaves its fork to finish at most one
   model call, charged to the chat, with nobody to read the answer. A fork never leaves the model
   its run opened on.
+  A fork of a run that has been summarised copies the summary and the steps after it, not the
+  folded steps, so it cannot answer from a detail the summary dropped; `search` still reads them.
   A fork reads the task's transcript unredacted, including values `search` and the action view
   hide. Its answer is redacted by pattern only, so a fork can restate a secret in a form no
   pattern matches (spaced out, encoded, described); the code-written instruction not to repeat
@@ -588,7 +621,7 @@ The folders under `internal/` follow the boxes of the design diagram.
 | Diagram box | Package | Role |
 |---|---|---|
 | Chat | `internal/chat` | The owner's conversation: messages, turns as chat tasks, the model's view, summaries, slash commands. |
-| Runner, sessions | `internal/runner` | Agent loop, checkpoints (a session is a run), budget checks and auto-resume, model choice per run. The text a step writes next to its tool calls is that step's note (`StepNotes`), stored with the step's message. |
+| Runner, sessions | `internal/runner` | Agent loop, checkpoints (a session is a run), budget checks and auto-resume, model choice per run. The text a step writes next to its tool calls is that step's note (`StepNotes`), stored with the step's message. `compact.go` summarises the older steps of a long run and builds the model's view of it (`View`). |
 | | `internal/runner/delegation` | `delegate` and `await_workers`: helper agents as child tasks. |
 | | `internal/runner/skills` | Skill registry, loaded from `.md` files. |
 | Tasks, Leasing/Locking manager | `internal/tasks` | Durable task queue: atomic claim, leases, transitions, wake-ups. |

@@ -218,7 +218,7 @@ func (s *Service) cmdStatus(ctx context.Context, c call) (string, error) {
 			return "", err
 		}
 		a := o.Assignment
-		fmt.Fprintf(&b, "%s  %s (%s, %s)\n    next: %s\n", a.ID, a.Name, a.Kind, a.Status, o.Next)
+		fmt.Fprintf(&b, "%s  %s (%s, %s)\n    next: %s\n", a.ID, overview.Flat(a.Name), a.Kind, a.Status, o.Next)
 	}
 	waiting, err := s.waitingCounts(ctx)
 	if err != nil {
@@ -289,14 +289,19 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 			return "", err
 		}
 		c.src.add(p.AssignmentID, task)
-		if card, err := s.findCard(ctx, c.conv, p.ID); err == nil && card.ConversationID == c.conv {
-			label = fmt.Sprintf("[%d]", card.Card().N)
+		what, how := p.ToolName+" "+p.Resource, fmt.Sprintf("; agentd approve %s", p.ID)
+		// A card is named by its title, which holds details of the same approval, so the
+		// owner knows which card to read before deciding.
+		if card, err := s.findCard(ctx, c.conv, p.ID); err == nil {
+			what = card.Card().Title
+			if card.ConversationID == c.conv {
+				label = fmt.Sprintf("[%d]", card.Card().N)
+				how = fmt.Sprintf("; /approve %d or /reject %d", card.Card().N, card.Card().N)
+			} else {
+				how = fmt.Sprintf("; its card is in agentd chat or the web app; agentd approve %s", p.ID)
+			}
 		}
-		how := fmt.Sprintf("; agentd approve %s", p.ID)
-		if n := strings.Trim(label, "[]"); n != label {
-			how = fmt.Sprintf("; /approve %s or /reject %s", n, n)
-		}
-		fmt.Fprintf(&b, "%s approve? %s %s (expires %s%s)\n", label, p.ToolName, p.Resource, whenWords(p.ExpiresAt, s.Runner.Now()), how)
+		fmt.Fprintf(&b, "%s approve? %s (expires %s%s)\n", label, what, whenWords(p.ExpiresAt, s.Runner.Now()), how)
 	}
 	questions, err := ask.OpenFor(ctx, s.DB, "")
 	if err != nil {
@@ -536,6 +541,14 @@ func (s *Service) cmdEdit(ctx context.Context, c call) (string, error) {
 	args := strings.TrimSpace(strings.TrimPrefix(c.rest, c.args[0]))
 	if !json.Valid([]byte(args)) && !strings.HasPrefix(args, "---") {
 		return "", errors.New("the edited proposal must be JSON or a job file starting with ---")
+	}
+	// The reply to an edit of a draft for a job, such as a policy, says what it changed in that job.
+	for _, draft := range []json.RawMessage{card.Card().Arguments, json.RawMessage(args)} {
+		var target struct {
+			AssignmentID string `json:"assignment_id"`
+		}
+		_ = json.Unmarshal(draft, &target) // a draft with no target, such as a job file, names no job but the card's
+		c.src.add(target.AssignmentID, "")
 	}
 	return s.Edit(ctx, card.RefID, json.RawMessage(args), "owner:"+c.channel)
 }

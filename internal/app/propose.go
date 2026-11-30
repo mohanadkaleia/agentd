@@ -1,11 +1,13 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"unicode"
 
 	"agentd/internal/assignments"
+	"agentd/internal/assignments/watchdog"
 	"agentd/internal/chat"
 	"agentd/internal/llm"
 	"agentd/internal/logs"
@@ -130,8 +133,15 @@ func (p *pauser) Definition() llm.ToolDefinition {
 func (p *pauser) Effect() tools.Effect { return tools.EffectWrite }
 func (p *pauser) OnlyFor() string      { return chat.ChatKey }
 func (p *pauser) Resource(args json.RawMessage) (string, error) {
-	var in target
+	var in struct {
+		target
+		Reason string `json:"reason"`
+	}
 	if err := json.Unmarshal(args, &in); err != nil {
+		return "", err
+	}
+	// Every view of the assignment shows the reason on its status line.
+	if err := oneLine("a pause reason", in.Reason); err != nil {
 		return "", err
 	}
 	return in.AssignmentID, p.app.ordinary(context.Background(), in.AssignmentID)
@@ -278,6 +288,11 @@ func (a *App) proposals() []tools.Tool {
 				if err != nil {
 					return "", err
 				}
+				if in.FirstTask != nil {
+					if err := oneLine("first_task title", in.FirstTask.Title); err != nil {
+						return "", err
+					}
+				}
 				return in.Spec.Name, a.checkSpec(in.Spec)
 			},
 			describe: a.describeAssignment,
@@ -341,7 +356,7 @@ func (a *App) proposals() []tools.Tool {
 			}},
 		&proposal{app: a, name: "propose_schedule",
 			desc:   "Draft a recurring check on an existing assignment: every (like \"24h\"), title, objective.",
-			schema: `{"type":"object","properties":{"assignment_id":{"type":"string"},"schedule":{"type":"object","properties":{"every":{"type":"string"},"title":{"type":"string"},"objective":{"type":"string"},"skills":{"type":"array","items":{"type":"string"}}},"required":["every","title","objective"]}},"required":["assignment_id","schedule"]}`,
+			schema: `{"type":"object","properties":{"assignment_id":{"type":"string"},"schedule":{"type":"object","properties":{"every":{"type":"string"},"title":{"type":"string"},"objective":{"type":"string"},"skills":{"type":"array","items":{"type":"string"}},"tier":` + tierSchema + `},"required":["every","title","objective"]}},"required":["assignment_id","schedule"]}`,
 			check: func(ctx context.Context, args json.RawMessage) (string, error) {
 				in, err := decode[struct {
 					target
@@ -356,6 +371,12 @@ func (a *App) proposals() []tools.Tool {
 				if in.Schedule.Every.Duration < 5*time.Minute || in.Schedule.Title == "" || in.Schedule.Objective == "" {
 					return "", errors.New("a schedule needs every (5m or more), title and objective")
 				}
+				if err := oneLine("a schedule title", in.Schedule.Title); err != nil {
+					return "", err
+				}
+				if !policy.ValidTier(in.Schedule.Tier) {
+					return "", fmt.Errorf("schedule tier %q is not one of fast, default, strong", in.Schedule.Tier)
+				}
 				_, err = a.Skills.Resolve(in.Schedule.Skills)
 				return in.AssignmentID, err
 			},
@@ -365,8 +386,8 @@ func (a *App) proposals() []tools.Tool {
 					Schedule ScheduleSpec `json:"schedule"`
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
-				return "New schedule on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID) + fmt.Sprintf("Every %s: %s\nInstruction (written by the agent): %s",
-					shortDuration(in.Schedule.Every.Duration), in.Schedule.Title, in.Schedule.Objective)
+				return "New schedule on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID, in.Schedule.Tier) + fmt.Sprintf("Every %s%s: %s\nInstruction (written by the agent): %s",
+					shortDuration(in.Schedule.Every.Duration), onTier(in.Schedule.Tier), quoted(in.Schedule.Title), quoted(in.Schedule.Objective))
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
 				var in struct {
@@ -377,11 +398,11 @@ func (a *App) proposals() []tools.Tool {
 					return "", err
 				}
 				return a.Scheduler.AddScheduleTx(ctx, tx, scheduler.Schedule{AssignmentID: in.AssignmentID, Every: in.Schedule.Every.Duration,
-					Skills: in.Schedule.Skills, Title: in.Schedule.Title, Objective: in.Schedule.Objective})
+					Skills: in.Schedule.Skills, Title: in.Schedule.Title, Objective: in.Schedule.Objective, Tier: in.Schedule.Tier})
 			}},
 		&proposal{app: a, name: "propose_route",
 			desc:   "Draft a route on an existing assignment: events of a source and kind (optionally matching payload fields) become tasks.",
-			schema: `{"type":"object","properties":{"assignment_id":{"type":"string"},"route":{"type":"object","properties":{"source":{"type":"string"},"kind":{"type":"string"},"match":{"type":"object"},"coalesce_field":{"type":"string"},"title":{"type":"string"},"objective":{"type":"string"}},"required":["source","kind","title","objective"]}},"required":["assignment_id","route"]}`,
+			schema: `{"type":"object","properties":{"assignment_id":{"type":"string"},"route":{"type":"object","properties":{"source":{"type":"string"},"kind":{"type":"string"},"match":{"type":"object"},"coalesce_field":{"type":"string"},"title":{"type":"string"},"objective":{"type":"string"},"tier":` + tierSchema + `},"required":["source","kind","title","objective"]}},"required":["assignment_id","route"]}`,
 			check: func(ctx context.Context, args json.RawMessage) (string, error) {
 				in, err := decode[struct {
 					target
@@ -396,6 +417,18 @@ func (a *App) proposals() []tools.Tool {
 				if in.Route.Source == "" || in.Route.Kind == "" || in.Route.Title == "" || in.Route.Objective == "" {
 					return "", errors.New("a route needs source, kind, title and objective")
 				}
+				if !bare(in.Route.Source) || !bare(in.Route.Kind) || !bare(in.Route.CoalesceField) {
+					return "", errors.New("a route source, kind or coalesce_field " + notBare)
+				}
+				if err := oneLine("a route title", in.Route.Title); err != nil {
+					return "", err
+				}
+				if !policy.ValidTier(in.Route.Tier) {
+					return "", fmt.Errorf("route tier %q is not one of fast, default, strong", in.Route.Tier)
+				}
+				if err := matchOneLine(in.Route.Match); err != nil {
+					return "", err
+				}
 				_, err = a.Skills.Resolve(in.Route.Skills)
 				return in.AssignmentID, err
 			},
@@ -406,8 +439,8 @@ func (a *App) proposals() []tools.Tool {
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
 				match, _ := json.Marshal(in.Route.Match)
-				return "New route on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID) + fmt.Sprintf("On %s/%s events matching %s: %s\nInstruction (written by the agent): %s",
-					in.Route.Source, in.Route.Kind, match, in.Route.Title, in.Route.Objective)
+				return "New route on " + a.nameOf(in.AssignmentID), a.modelOf(in.AssignmentID, in.Route.Tier) + fmt.Sprintf("On %s/%s events matching %s%s: %s\nInstruction (written by the agent): %s",
+					quoted(in.Route.Source), quoted(in.Route.Kind), match, onTier(in.Route.Tier), quoted(in.Route.Title), quoted(in.Route.Objective))
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
 				var in struct {
@@ -418,7 +451,7 @@ func (a *App) proposals() []tools.Tool {
 					return "", err
 				}
 				return a.Scheduler.AddRouteTx(ctx, tx, scheduler.Route{AssignmentID: in.AssignmentID, Source: in.Route.Source, Kind: in.Route.Kind,
-					Match: in.Route.Match, CoalesceField: in.Route.CoalesceField, Skills: in.Route.Skills, Title: in.Route.Title, Objective: in.Route.Objective})
+					Match: in.Route.Match, CoalesceField: in.Route.CoalesceField, Skills: in.Route.Skills, Title: in.Route.Title, Objective: in.Route.Objective, Tier: in.Route.Tier})
 			}},
 		&proposal{app: a, name: "propose_task",
 			desc:   "Draft one extra task in an existing assignment, such as \"also check whether they charged me twice\".",
@@ -435,6 +468,9 @@ func (a *App) proposals() []tools.Tool {
 				if in.Title == "" || in.Objective == "" {
 					return "", errors.New("a task needs a title and an objective")
 				}
+				if err := oneLine("a task title", in.Title); err != nil {
+					return "", err
+				}
 				return in.AssignmentID, a.ordinary(ctx, in.AssignmentID)
 			},
 			describe: func(args json.RawMessage) (string, string) {
@@ -444,8 +480,8 @@ func (a *App) proposals() []tools.Tool {
 					Objective string `json:"objective"`
 				}
 				_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
-				return "New task in " + a.nameOf(in.AssignmentID) + ": " + in.Title,
-					a.modelOf(in.AssignmentID) + "Instruction (written by the agent; it becomes the task's objective): " + in.Objective
+				return "New task in " + a.nameOf(in.AssignmentID) + ": " + quoted(in.Title),
+					a.modelOf(in.AssignmentID) + "Instruction (written by the agent; it becomes the task's objective): " + quoted(in.Objective)
 			},
 			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, origin string) (string, error) {
 				var in struct {
@@ -508,7 +544,9 @@ func (a *App) modelToday(p policy.Policy, tiers ...string) string {
 	line := "Model today: " + res.Model + where(res.Model)
 	models := []string{res.Model}
 	for _, tier := range tiers {
-		// A tier that resolves to no model is refused when its task starts; the card names what would run.
+		// A tier the policy forbids, or that a preference outranks, resolves to another
+		// model, and the card names the model that would run; one that resolves to none
+		// at all is refused when its task starts.
 		r, err := a.Runner.Preview(ctx, p, tier)
 		if tier == "" || err != nil || slices.Contains(models, r.Model) {
 			continue
@@ -527,17 +565,28 @@ func (a *App) modelToday(p policy.Policy, tiers ...string) string {
 	return line + "\n"
 }
 
-// modelOf is modelToday for the assignment a draft adds work to; empty when the
-// assignment cannot be read, which check has already refused. A card's text starts with
-// it: a line code wrote comes before any text the drafting model wrote, which could
-// otherwise imitate it. A drafted schedule or route is stored without a tier of its own
-// (see their apply), so none is previewed.
-func (a *App) modelOf(id string) string {
+// modelOf is modelToday for the assignment a draft adds work to, with the tier the drafted
+// schedule or route asks for; empty when the assignment cannot be read, which check has
+// already refused. A card's text starts with it: a line code wrote comes before any text
+// the drafting model wrote, which could otherwise imitate it.
+func (a *App) modelOf(id string, tiers ...string) string {
 	got, err := a.Assignments.Get(context.Background(), id)
 	if err != nil {
 		return ""
 	}
-	return a.modelToday(got.Policy)
+	return a.modelToday(got.Policy, tiers...)
+}
+
+// tierSchema is the schema of a tier a drafted schedule or route may ask for.
+const tierSchema = `{"type":"string","enum":["fast","default","strong"]}`
+
+// onTier names the tier a drafted schedule or route asks for, on its card line. It is a
+// request: the Model today line names the model it resolves to.
+func onTier(tier string) string {
+	if tier == "" {
+		return ""
+	}
+	return " (asks for the " + tier + " tier)"
 }
 
 func (a *App) nameOf(id string) string {
@@ -545,7 +594,7 @@ func (a *App) nameOf(id string) string {
 	if err != nil {
 		return id
 	}
-	return fmt.Sprintf("%q (%s)", got.Name, id)
+	return fmt.Sprintf("%s (%s)", quoted(got.Name), id)
 }
 
 // checkSpec fails a draft that would fail later, so the model can fix it before the owner
@@ -587,15 +636,24 @@ func (a *App) checkPolicy(p policy.Policy) error {
 	if err := p.Validate(); err != nil {
 		return err
 	}
-	// A card prints resources and model ids as written, so one holding a line break could
-	// write lines of its own onto the card.
+	// A card prints resources, model ids and rate-limit keys as written, so one holding a
+	// line break could write lines of its own onto the card, and one holding a bidi control
+	// or extra spaces could change how its line reads.
 	for _, name := range sortedTools(p) {
-		if slices.ContainsFunc(p.Tools[name].Resources, breaksLine) {
-			return fmt.Errorf("tool rule %q: a resource cannot contain a line break or control character", name)
+		if !all(p.Tools[name].Resources, bare) {
+			return fmt.Errorf("tool rule %q: a resource %s", name, notBare)
 		}
 	}
-	if slices.ContainsFunc(p.Models.Allowed, breaksLine) {
-		return errors.New("models.allowed: a model id cannot contain a line break or control character")
+	if !all(p.Models.Allowed, bare) {
+		return errors.New("models.allowed: a model id " + notBare)
+	}
+	if !all(p.Models.Prefer, bare) {
+		return errors.New("models.prefer: a model id " + notBare)
+	}
+	for name := range p.Limits.ToolRates {
+		if !bare(name) {
+			return errors.New("tool_rate_limits: a tool name " + notBare)
+		}
 	}
 	if p.Limits.MaxLLMSpendUSD <= 0 {
 		return errors.New("limits.max_llm_spend_usd is required")
@@ -612,10 +670,79 @@ func (a *App) checkPolicy(p policy.Policy) error {
 	return a.ownerOnly(p)
 }
 
-// breaksLine reports whether a string holds a control character or a Unicode line or
-// paragraph separator.
+const (
+	notOneLine = "cannot contain a line break, control character or bidi control"
+	notBare    = notOneLine + ", invisible format character, or any space other than one ordinary space between words"
+)
+
+// breaksLine reports whether a string holds a control character, a Unicode line or
+// paragraph separator, or a bidi embedding, override or isolate, which can reorder how the
+// rest of its line reads. Zero-width joiners stay: Arabic, Persian and emoji use them.
 func breaksLine(s string) bool {
-	return strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' })
+	return strings.ContainsFunc(s, lineBreaker)
+}
+
+func lineBreaker(r rune) bool {
+	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069')
+}
+
+// quoted is s in double quotes for a card, on one line: quotes, backslashes and every rune
+// lineBreaker matches are escaped, and every other rune, such as a zero-width non-joiner in
+// Persian or a no-break space, is written as is, so text in any script stays readable.
+func quoted(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '\\' || r == '"':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case lineBreaker(r):
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// bare reports whether a string can be printed unquoted, as an identifier, and read as what
+// it is: one line, with no invisible format character (a zero-width space, a joiner, a
+// direction mark) and single ASCII spaces between words and none at either end. It is
+// compared byte for byte, so an invisible rune would make a look-alike.
+func bare(s string) bool {
+	return !breaksLine(s) && !strings.ContainsFunc(s, func(r rune) bool { return unicode.Is(unicode.Cf, r) }) &&
+		s == strings.Join(strings.Fields(s), " ")
+}
+
+func all(items []string, ok func(string) bool) bool {
+	return !slices.ContainsFunc(items, func(s string) bool { return !ok(s) })
+}
+
+// matchOneLine refuses a route match key or value that breaksLine: the card prints the
+// match on a line code writes. Keys are checked in order, so the error is stable.
+func matchOneLine(match map[string]string) error {
+	for _, k := range slices.Sorted(maps.Keys(match)) {
+		if breaksLine(k) || breaksLine(match[k]) {
+			return fmt.Errorf("route match %s: a key or value %s", quoted(k), notOneLine)
+		}
+	}
+	return nil
+}
+
+// oneLine refuses a one-line field that breaksLine.
+func oneLine(field, s string) error {
+	if breaksLine(s) {
+		return fmt.Errorf("%s %s", field, notOneLine)
+	}
+	return nil
 }
 
 // checkPolicy refuses what the policy package cannot judge alone: an owner-confirmed tool
@@ -646,11 +773,8 @@ func (a *App) ownerOnly(p policy.Policy) error {
 	return nil
 }
 
-func (a *App) describeAssignment(args json.RawMessage) (string, string) {
-	in, _ := decodeAssignment(args)
-	s := in.Spec
-	var b strings.Builder
-	// First, before any text the drafting model wrote: that text cannot imitate this line.
+// specTiers are the tiers a job's schedules, routes and obligations ask for, in that order.
+func specTiers(s Spec) []string {
 	var tiers []string
 	for _, sc := range s.Schedules {
 		tiers = append(tiers, sc.Tier)
@@ -661,8 +785,15 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 	for _, o := range s.Obligations {
 		tiers = append(tiers, o.Tier)
 	}
-	b.WriteString(a.modelToday(s.Policy, tiers...))
-	fmt.Fprintf(&b, "Objective: %s\n", s.Objective)
+	return tiers
+}
+
+func (a *App) describeAssignment(args json.RawMessage) (string, string) {
+	in, _ := decodeAssignment(args)
+	s := in.Spec
+	var b strings.Builder
+	// Every line code writes comes first, before any text the drafting model wrote.
+	b.WriteString(a.modelToday(s.Policy, specTiers(s)...))
 	free, ask := rules(s.Policy)
 	fmt.Fprintf(&b, "May do without asking: %s\n", list(free))
 	fmt.Fprintf(&b, "Needs your approval: %s\n", list(ask))
@@ -671,14 +802,20 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 		period = "per " + shortDuration(p)
 	}
 	fmt.Fprintf(&b, "Budget: $%.2f %s\n", s.Policy.Limits.MaxLLMSpendUSD, period)
+	for _, w := range a.proposalWarnings(s, in.FirstTask != nil) {
+		fmt.Fprintf(&b, "Warning: %s\n", w)
+	}
+	// Then the lines holding text the drafting model wrote, each piece of it quoted, so a
+	// line break in it cannot start a line of its own.
+	fmt.Fprintf(&b, "Objective: %s\n", quoted(s.Objective))
 	if s.Kind == assignments.KindProject {
 		var done []string
 		for _, c := range s.Completion.Criteria {
 			how := "you confirm it"
 			if c.Event != nil {
-				how = "a " + c.Event.Source + "/" + c.Event.Kind + " event shows it"
+				how = "a " + quoted(c.Event.Source) + "/" + quoted(c.Event.Kind) + " event shows it"
 			}
-			done = append(done, c.Description+" ("+how+")")
+			done = append(done, quoted(c.Description)+" ("+how+")")
 		}
 		fmt.Fprintf(&b, "Done when: %s\n", list(done))
 	} else {
@@ -686,24 +823,25 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 	}
 	var runs []string
 	if in.FirstTask != nil {
-		runs = append(runs, "now: "+in.FirstTask.Title)
+		runs = append(runs, "now: "+quoted(in.FirstTask.Title))
 	} else if s.Kind == assignments.KindProject {
 		runs = append(runs, "now: start on the objective")
 	}
 	for _, sc := range s.Schedules {
-		runs = append(runs, "every "+shortDuration(sc.Every.Duration)+": "+sc.Title)
+		runs = append(runs, "every "+shortDuration(sc.Every.Duration)+": "+quoted(sc.Title))
 	}
 	for _, r := range s.Routes {
-		runs = append(runs, "on "+r.Source+"/"+r.Kind+": "+r.Title)
+		runs = append(runs, "on "+quoted(r.Source)+"/"+quoted(r.Kind)+": "+quoted(r.Title))
 	}
 	fmt.Fprintf(&b, "Runs: %s\n", list(runs))
+	for _, o := range s.Obligations {
+		fmt.Fprintf(&b, "Must happen every %s: %s; if missed: %s\n", shortDuration(o.Every.Duration), quoted(o.Description),
+			quoted(cmp.Or(o.OnMiss, watchdog.OnMissTask)))
+	}
 	if in.FirstTask != nil {
-		fmt.Fprintf(&b, "First task instruction (written by the agent): %s\n", in.FirstTask.Objective)
+		fmt.Fprintf(&b, "First task instruction (written by the agent): %s\n", quoted(in.FirstTask.Objective))
 	}
-	for _, w := range a.proposalWarnings(s, in.FirstTask != nil) {
-		fmt.Fprintf(&b, "Warning: %s\n", w)
-	}
-	return fmt.Sprintf("New %s %q", s.Kind, s.Name), strings.TrimSpace(b.String())
+	return fmt.Sprintf("New %s %s", s.Kind, quoted(s.Name)), strings.TrimSpace(b.String())
 }
 
 // ownerOnlyTools only ever reach the owner, so allowing them without approval widens nothing.
@@ -752,50 +890,141 @@ func (a *App) describePolicy(args json.RawMessage) (string, string) {
 		return "New policy for " + in.AssignmentID, "(assignment not found)"
 	}
 	var b strings.Builder
-	rank := map[policy.Mode]int{policy.Deny: 0, policy.RequireApproval: 1, policy.Allow: 2}
-	names := map[string]bool{}
-	for n := range current.Policy.Tools {
-		names[n] = true
-	}
-	for n := range in.Policy.Tools {
-		names[n] = true
-	}
-	sorted := make([]string, 0, len(names))
-	for n := range names {
-		sorted = append(sorted, n)
-	}
-	sort.Strings(sorted)
-	for _, n := range sorted {
-		before, had := current.Policy.Tools[n]
-		after, has := in.Policy.Tools[n]
-		switch {
-		case !had:
-			fmt.Fprintf(&b, "WIDENS  + %s: %s%s\n", n, after.Mode, resources(after))
-		case !has:
-			fmt.Fprintf(&b, "        - %s (removed)\n", n)
-		case before.Mode != after.Mode || strings.Join(before.Resources, ",") != strings.Join(after.Resources, ",") || before.Otherwise != after.Otherwise:
-			mark := "        "
-			if rank[after.Mode] > rank[before.Mode] || rank[after.Otherwise] > rank[before.Otherwise] || len(after.Resources) > len(before.Resources) ||
-				(len(before.Resources) > 0 && len(after.Resources) == 0) {
-				mark = "WIDENS  "
-			}
-			fmt.Fprintf(&b, "%s~ %s: %s%s -> %s%s\n", mark, n, before.Mode, resources(before), after.Mode, resources(after))
+	if len(modelChanges(current.Policy.Models, in.Policy.Models)) > 0 {
+		// A preference can move the job to a cloud model; code says so before any change
+		// line, with the model of each tier the job's own schedules, routes and obligations
+		// ask for.
+		stored, err := a.Export(context.Background(), in.AssignmentID)
+		if err != nil {
+			b.WriteString("Model today: unknown; the job's schedules and routes could not be read\n")
+		} else {
+			b.WriteString(a.modelToday(in.Policy, specTiers(stored)...))
 		}
 	}
-	if before, after := current.Policy.Limits.MaxLLMSpendUSD, in.Policy.Limits.MaxLLMSpendUSD; before != after {
-		mark := "        "
-		if after > before {
-			mark = "WIDENS  "
-		}
-		fmt.Fprintf(&b, "%s~ budget: $%.2f -> $%.2f\n", mark, before, after)
-	}
-	for _, line := range modelChanges(current.Policy.Models, in.Policy.Models) {
+	for _, line := range policyChanges(current.Policy, in.Policy) {
 		b.WriteString(line + "\n")
 	}
 	if b.Len() == 0 {
 		b.WriteString("No change to tools, budget or model limits.")
 	}
-	return fmt.Sprintf("New policy for %q", current.Name), strings.TrimSpace(b.String())
+	return "New policy for " + quoted(current.Name), strings.TrimSpace(b.String())
+}
+
+// PolicyChanges is what setting p on an assignment would change, as a policy card shows it.
+func (a *App) PolicyChanges(ctx context.Context, id string, p policy.Policy) ([]string, error) {
+	current, err := a.Assignments.Get(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("policy of %s: %w", id, err)
+	}
+	return policyChanges(current.Policy, p), nil
+}
+
+const (
+	widens   = "WIDENS  "
+	unmarked = "        "
+)
+
+// policyChanges is one line per field that differs, model lines first, then budget lines,
+// then tool rules. A line is marked when the change lets the job do or spend more.
+func policyChanges(before, after policy.Policy) []string {
+	lines := modelChanges(before.Models, after.Models)
+	mark := func(wider bool) string {
+		if wider {
+			return widens
+		}
+		return unmarked
+	}
+	if b, a := before.Limits.MaxLLMSpendUSD, after.Limits.MaxLLMSpendUSD; b != a {
+		// A budget of 0 is no limit at all.
+		lines = append(lines, fmt.Sprintf("%s~ budget: %s -> %s", mark(b > 0 && (a <= 0 || a > b)), usd(b), usd(a)))
+	}
+	// A budget that resets more often lets the job spend more; one that never resets less.
+	if b, a := before.Limits.BudgetPeriod.Duration, after.Limits.BudgetPeriod.Duration; b != a {
+		lines = append(lines, fmt.Sprintf("%s~ budget period: %s -> %s", mark(a > 0 && (b == 0 || a < b)), period(b), period(a)))
+	}
+	for _, n := range sortedKeys(before.Limits.ToolRates, after.Limits.ToolRates) {
+		b, had := before.Limits.ToolRates[n]
+		a, has := after.Limits.ToolRates[n]
+		switch {
+		case !had:
+			lines = append(lines, fmt.Sprintf("%s+ rate limit %s: %s", unmarked, n, rate(a)))
+		case !has:
+			lines = append(lines, fmt.Sprintf("%s- rate limit %s (removed)", widens, n))
+		case b != a:
+			lines = append(lines, fmt.Sprintf("%s~ rate limit %s: %s -> %s", mark(a.Max > b.Max || a.Per.Duration < b.Per.Duration), n, rate(b), rate(a)))
+		}
+	}
+	rank := map[policy.Mode]int{policy.Deny: 0, policy.RequireApproval: 1, policy.Allow: 2}
+	for _, n := range sortedKeys(before.Tools, after.Tools) {
+		b, had := before.Tools[n]
+		a, has := after.Tools[n]
+		switch {
+		case !had:
+			lines = append(lines, fmt.Sprintf("%s+ %s: %s%s", widens, n, a.Mode, resources(a)))
+		case !has:
+			lines = append(lines, fmt.Sprintf("%s- %s (removed)", unmarked, n))
+		case b.Mode != a.Mode || !slices.Equal(b.Resources, a.Resources) || b.Otherwise != a.Otherwise:
+			// Every resource either list names, and one stand-in for any other resource
+			// ("\x00", which a resource cannot be: bare refuses it).
+			wider := slices.ContainsFunc(append(slices.Concat(b.Resources, a.Resources), "\x00"), func(r string) bool {
+				return rank[effective(a, r)] > rank[effective(b, r)]
+			})
+			lines = append(lines, fmt.Sprintf("%s~ %s: %s%s -> %s%s", mark(wider), n, b.Mode, resources(b), a.Mode, resources(a)))
+		}
+	}
+	return lines
+}
+
+// effective is the mode a rule gives a resource, as policy.Evaluate decides it: the rule's
+// mode when it names no resources or names this one, otherwise its otherwise mode; no mode
+// is deny.
+func effective(r policy.Rule, resource string) policy.Mode {
+	mode := r.Mode
+	if len(r.Resources) > 0 && !slices.Contains(r.Resources, resource) {
+		mode = r.Otherwise
+	}
+	if mode == "" {
+		return policy.Deny
+	}
+	return mode
+}
+
+func sortedKeys[V any](maps ...map[string]V) []string {
+	var keys []string
+	for _, m := range maps {
+		for k := range m {
+			if !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func usd(v float64) string {
+	if v <= 0 {
+		return "no limit"
+	}
+	return fmt.Sprintf("$%.2f", v)
+}
+
+func period(d time.Duration) string {
+	if d == 0 {
+		return "none"
+	}
+	return shortDuration(d)
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
+}
+
+func rate(r policy.RateLimit) string {
+	return fmt.Sprintf("%d per %s", r.Max, shortDuration(r.Per.Duration))
 }
 
 // policyChangedSince reads an assignment's name and whether its policy was set after an
@@ -847,6 +1076,13 @@ func modelChanges(before, after policy.ModelPolicy) []string {
 		}
 		lines = append(lines, fmt.Sprintf("%s~ models allowed: %s -> %s", mark, modelList(before.Allowed), modelList(after.Allowed)))
 	}
+	// A preference chooses within the limits above and cannot widen them (invariant 29).
+	if !slices.Equal(before.Prefer, after.Prefer) {
+		lines = append(lines, fmt.Sprintf("%s~ models preferred: %s -> %s", unmarked, orNone(strings.Join(before.Prefer, ", ")), orNone(strings.Join(after.Prefer, ", "))))
+	}
+	if before.Tier != after.Tier {
+		lines = append(lines, fmt.Sprintf("%s~ models tier: %s -> %s", unmarked, orNone(before.Tier), orNone(after.Tier)))
+	}
 	return lines
 }
 
@@ -861,7 +1097,11 @@ func resources(r policy.Rule) string {
 	if len(r.Resources) == 0 {
 		return ""
 	}
-	out := " for " + strings.Join(r.Resources, ", ")
+	quotedResources := make([]string, len(r.Resources))
+	for i, res := range r.Resources {
+		quotedResources[i] = quoted(res)
+	}
+	out := " for " + strings.Join(quotedResources, ", ")
 	if r.Otherwise != "" {
 		out += " (otherwise " + string(r.Otherwise) + ")"
 	}
@@ -871,11 +1111,17 @@ func resources(r policy.Rule) string {
 func rules(p policy.Policy) (free, ask []string) {
 	for _, name := range sortedTools(p) {
 		r := p.Tools[name]
+		// A rule with a resource list says its own mode, or allow, approval and deny for
+		// the named resources would read the same.
+		entry := name
+		if len(r.Resources) > 0 {
+			entry += ": " + string(r.Mode) + resources(r)
+		}
 		switch {
-		case r.Mode == policy.Allow:
-			free = append(free, name+resources(r))
+		case r.Mode == policy.Allow || r.Otherwise == policy.Allow:
+			free = append(free, entry)
 		case r.Mode == policy.RequireApproval || r.Otherwise == policy.RequireApproval:
-			ask = append(ask, name+resources(r))
+			ask = append(ask, entry)
 		}
 	}
 	return free, ask
@@ -929,6 +1175,20 @@ func (a *App) EditProposal(ctx context.Context, approvalID string, args json.Raw
 	if _, err := p.check(ctx, args); err != nil {
 		return "", err
 	}
+	// What an edited policy changes is read before it applies, and said as a card says it.
+	var changes []string
+	if p.name == "propose_policy" {
+		in, err := decode[struct {
+			target
+			Policy policy.Policy `json:"policy"`
+		}](args)
+		if err != nil {
+			return "", err
+		}
+		if changes, err = a.PolicyChanges(ctx, in.AssignmentID, in.Policy); err != nil {
+			return "", err
+		}
+	}
 	if err := a.Gateway.Decide(ctx, approvalID, false, by); err != nil {
 		return "", err
 	}
@@ -951,5 +1211,5 @@ func (a *App) EditProposal(ctx context.Context, approvalID string, args json.Raw
 	if p.name == "propose_assignment" {
 		return "Created " + a.nameOf(id) + " from your edited version.", nil
 	}
-	return "Applied your edited " + strings.TrimPrefix(p.name, "propose_") + ".", nil
+	return strings.Join(append([]string{"Applied your edited " + strings.TrimPrefix(p.name, "propose_") + "."}, changes...), "\n"), nil
 }

@@ -40,7 +40,7 @@ Each time a run opens, its model comes from the most specific choice:
 | 1 | the owner's choice for this task | `agentd task model <task> <model or tier>`, `/model <task> ...`, the task page |
 | 2 | the owner's choice for this conversation (chat replies) | `/model <model or tier>`, `agentd chat -model ...`, the chat header |
 | 3 | the job's preference | `models: {prefer: [big]}` in the job file |
-| 4 | the task's tier | chat replies are `fast`; `tier: strong` on a schedule, route or obligation; `models: {tier: ...}` for the whole job |
+| 4 | the task's tier | chat replies are `fast`; `tier: strong` on a schedule, route or obligation (in the job file, or on a drafted schedule or route you approve); `models: {tier: ...}` for the whole job |
 | 5 | the default | the first configured model |
 
 The job's models policy (`allowed`, `local_only`) is always the limit: a choice it forbids is
@@ -96,6 +96,9 @@ agentd export <id> > job.md       # the assignment as it is now (-format json fo
 agentd policy <id> policy.md      # a file whose header holds only policy
 ```
 
+`agentd policy` prints the new policy version, then one line per field it changed, each that
+widens marked `WIDENS`, as a policy card in the chat shows them.
+
 Examples: [first-job.md](examples/first-job.md), [airline-refund.md](examples/airline-refund.md),
 [portfolio-intelligence.md](examples/portfolio-intelligence.md) (with its JSON twin).
 
@@ -121,6 +124,16 @@ Each run is pinned to one model for its whole conversation. A fallback model is 
 main one fails before the run's first reply. An assignment's policy can restrict which models it may
 use: `"models": {"local_only": true}` keeps its data on the Mac, and `"models": {"allowed": [...]}`
 lists model specs by name.
+
+A task that reads a lot does not send everything it ever read on every step. Once what it sends
+passes about 200 KB, agentd asks the task's own model for a summary of the older steps (the
+objective, decisions and why, facts gathered, what is still open) and from then on sends that
+summary, your notes word for word, a count of the tool calls it no longer sees and the most recent steps in full. Each summary is one extra model call
+(a task that keeps growing is summarised again),
+counted against the assignment's budget like any other and recorded in the audit log as
+`run.compacted`. Nothing is deleted: the task's page in the web app still lists every message,
+with the summary as its own row, and the chat can still search all of it. A task still stops at
+20 steps until you `agentd retry` it.
 
 ## Tests
 

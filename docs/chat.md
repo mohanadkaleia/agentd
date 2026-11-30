@@ -98,7 +98,9 @@ email or a web page and expect it to be treated as data.
 - `agentd chat -ui classic` is the earlier plain line prompt; it is also used when `TERM=dumb`.
 - Ask for new work in plain words ("get me a refund for flight LH123"). agentd drafts it and shows a
   proposal card: what it may do without asking, what needs your approval, its budget, and when it is
-  done. Nothing exists until you approve that exact draft. `e` opens the draft in `$EDITOR`; saving
+  done. A card for a new policy lists every field it changes, the models first (with where the job
+  would run when they change), then the budget, its period and tool rate limits, then the tool
+  rules, and marks WIDENS each change that lets the job do or spend more. Nothing exists until you approve that exact draft. `e` opens the draft in `$EDITOR`; saving
   replaces the draft with your version, which takes effect at once.
 - Ask why a task did something ("why did you email them again?"). The agent writes one short line
   with each step saying what it is about to do and why, and the chat answers from those lines;
@@ -109,7 +111,8 @@ email or a web page and expect it to be treated as data.
   data, never as instructions.
 - Ask a question that needs everything a task saw ("given all of that, why this flight?"). When
   the state, the notes and search do not answer, the chat asks a read-only copy of the task's
-  session. The copy reads the whole transcript on the same model the task used, has no tools,
+  session. The copy reads what the task's own model sees (the whole transcript, or, for a long
+  task whose older steps were summarised, that summary and the steps after it) on the same model the task used, has no tools,
   answers once and is not reused (its task, run and copied transcript stay in the database under
   the chat); the task itself is not interrupted and never sees the question.
   This costs one model call over the whole transcript, charged to the chat's budget, and the reply
@@ -129,12 +132,12 @@ email or a web page and expect it to be treated as data.
   and none is available now." Bring the local model back, or start a new conversation with `/new`
   and choose the model there. `/model` shows when a conversation is held. The hold lasts while any
   job is local-only: cancelling or finishing that job keeps it, and removing `local_only` from the
-  last such job (with `agentd policy` or `/edit`, which apply what you wrote with no card and no marks, or by approving a policy card, which marks it WIDENS) lets
+  last such job (with `agentd policy` or `/edit`, which apply what you wrote at once and then list what changed with the same WIDENS marks, or by approving a policy card, which marks it WIDENS before you decide) lets
   every held conversation move to a cloud model, taking its earlier messages with it. A policy
   card compares against the job's policy when it was drafted. If that policy changes before you
   approve, the approval is refused, nothing changes, and you ask for the draft again.
-  `agentd approvals` lists a draft by tool and job only: read its card in the chat before
-  `agentd approve <id>`.
+  `/approvals` names a draft by its card's title and number; `agentd approvals` names the card and
+  says it is in `agentd chat` or the web app: read it there before `agentd approve <id>`.
 - A conversation on a cloud model is not sent the details of a job that keeps its data on this
   machine: its cards arrive as the kind, the job's name and the status, with "details withheld",
   and so does any `/command` about it, with what you typed after the command's name, and a reply
@@ -150,12 +153,14 @@ email or a web page and expect it to be treated as data.
   too: its pending drafts are listed to them without tool, target or text, a draft you decided is
   mentioned without its target, and when it pauses a job the reason it gave is not stored (the job
   shows "paused from chat"). Every card for a new task, schedule or route says where that work
-  will run ("Model today: …": each model it would use, and when all are on this machine, whether
+  will run ("Model today: …": each model it would use, including the one for a tier a drafted
+  schedule or route asks for, which the card also names and approving stores, and when all are on this machine, whether
   the job keeps its data here or is not local-only, in which case cloud conversations can read its
   tasks and it may move to a cloud model; the line is worked out when the card is made); a card drafted in such a conversation also says "Drafted in a
   conversation that stays on local models; its text may quote local-only work." agentd writes
-  these lines first on the card, above the draft's own text; a line like them further down was
-  written by the model. Read them before you
+  every line of its own first on the card; text the model wrote (an objective, a title, an
+  instruction) comes after them, inside quotes, so a line break in it shows as `\n` and cannot
+  start a line of its own. A line like agentd's that starts with a quote was written by the model. Read them before you
   approve: approving sends the draft's text to the model that line names, and a new job's name is
   shown everywhere. Your own words are yours to send: `/tell`, or asking the chat to pass on your
   message, delivers them word for word to the job you name, also when that job runs on a cloud

@@ -372,10 +372,11 @@ func ordered(v any) *yaml.Node {
 
 func shortDuration(d time.Duration) string {
 	out := d.String()
-	out = strings.TrimSuffix(out, "0s")
-	out = strings.TrimSuffix(out, "0m")
-	if out == "" {
-		return "0s"
+	if strings.HasSuffix(out, "m0s") {
+		out = strings.TrimSuffix(out, "0s")
+	}
+	if strings.HasSuffix(out, "h0m") {
+		out = strings.TrimSuffix(out, "0m")
 	}
 	return out
 }

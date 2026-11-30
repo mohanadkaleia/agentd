@@ -690,7 +690,7 @@ func (s *Service) recentProposals(ctx context.Context, local bool) (string, erro
 				continue
 			}
 		}
-		fmt.Fprintf(&b, "- your %s %s was %s by the owner\n", d.tool, d.resource, d.status)
+		fmt.Fprintf(&b, "- your %s %q was %s by the owner\n", d.tool, d.resource, d.status)
 	}
 	return "Recent drafts:\n" + b.String(), nil
 }
