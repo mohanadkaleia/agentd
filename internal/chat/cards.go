@@ -200,7 +200,8 @@ func (s *Service) cardFor(ctx context.Context, e logs.Entry) (string, Card, stri
 			return "", Card{}, "", false, nil
 		}
 		conv, err := s.conversationFor(ctx, a, task)
-		return KindNotification, Card{Title: title, Text: text, Source: "agent", Severity: severity, AssignmentID: a.ID,
+		// A notification stored before agentd scrubbed them may still hold a secret.
+		return KindNotification, Card{Title: tools.Scrub(title), Text: tools.Scrub(text), Source: "agent", Severity: severity, AssignmentID: a.ID,
 			Assignment: a.Name, TaskID: task, Actions: []string{"open"}}, conv, err == nil, err
 	case e.Operation == "task.blocked":
 		var title, cause string

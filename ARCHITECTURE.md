@@ -377,9 +377,12 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   when it is stored, so the phone and the chat card get the same text. This is best effort:
   `pass` or `auth` as a plain word before a colon is taken for a key (`Boarding pass: AB12CD`,
   `--- PASS:`); a capitalised word after "the password is" is redacted; a pair such as
-  `{"name":"Max tokens","value":...}` loses its value; pretty-printed JSON inside plain prose, a
-  lowercase-only password in a sentence and tokens of other shapes still pass (issue #81 tracks
-  more formats). An action's arguments and
+  `{"name":"Max tokens","value":...}` loses its value; so do `SORT_KEY=date` and `PRIMARY_KEY=id`
+  after an upper-case `*_KEY=`; a URL password of digits followed by `?` or `#` (`u:123?x@h`) is
+  taken for a port and kept; pretty-printed JSON inside plain prose, a lowercase-only password in
+  a sentence, a private key body that has only its END line, and tokens of other shapes still pass
+  (issue #81 tracks more formats). Notifications already pending when agentd is upgraded to this
+  scrubbing may go to the phone unscrubbed once; their chat cards are scrubbed. An action's arguments and
   result, a task's result, a blocked task's cause and a pending approval's arguments are redacted
   the same way as a search passage: by key, in every string and in key names; text that looks like
   JSON but does not decode is withheld behind a marker, there and in the search. Results are paged at about

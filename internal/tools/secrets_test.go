@@ -65,6 +65,52 @@ func TestScrub(t *testing.T) {
 	}
 }
 
+// Each of these rows is also scrubbed twice, to show a second pass changes nothing.
+func TestScrubIsStable(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{`the password is 'correct horse battery staple' ok`, "the password is [redacted] ok"},
+		{`the password is "hunter 2X9q" ok`, "the password is [redacted] ok"},
+		{"the password is hunter2.", "the password is [redacted]."},
+		{"curl \\\n  -u admin:EXAMPLEpw1 \\\n  https://x", "curl \\\n  -u admin:[redacted] \\\n  https://x"},
+		{"curl -X POST https://x \\\n  -u admin:EXAMPLEpw1", "curl -X POST https://x \\\n  -u admin:[redacted]"},
+		{"curl x \\\r\n -u a:EXAMPLEpw1", "curl x \\\r\n -u a:[redacted]"},
+		{"curl -u admin:EXAMPLEpw1 x", "curl -u admin:[redacted] x"},
+		{"curl -uadmin:EXAMPLEpw1 x", "curl -uadmin:[redacted] x"},
+		{"curl -s --user=admin:EXAMPLEpw1 x", "curl -s --user=admin:[redacted] x"},
+		{"postgres://u:p#EXAMPLEpw1@db/x", "postgres://u:[redacted]@db/x"},
+		{"https://u:pa?EXAMPLEpw1@host/x", "https://u:[redacted]@host/x"},
+		{"https://admin:EXAMPLEpw1@host", "https://admin:[redacted]@host"},
+		{"xoxb-1234567890-abcdef", "[redacted]"},
+		{"xoxp-1234567890-abc", "[redacted]"},
+		{"xoxe-1-abcdefghijkl", "[redacted]"},
+		{"xoxs-1234567890ab", "[redacted]"},
+		{"a -----BEGIN PGP PRIVATE KEY BLOCK-----\nEXAMPLE\n-----END PGP PRIVATE KEY BLOCK----- b", "a [redacted] b"},
+		{"-----begin private key-----\nEXAMPLE\n-----end private key----- b", "[redacted] b"},
+		{"-----BEGIN RSA PRIVATE KEY-----\nEXAMPLE cut", "[redacted]"},
+		// Readable.
+		{"the password is incorrect.", "the password is incorrect."},
+		{"docker run -u 1000:1000 img", "docker run -u 1000:1000 img"},
+		{"curl https://x\nssh -u a:b", "curl https://x\nssh -u a:b"},
+		{"http://localhost:3000?email=jane@example.com", "http://localhost:3000?email=jane@example.com"},
+		{"http://localhost:3000#a@b", "http://localhost:3000#a@b"},
+		{"https://h:8080/p#a@b", "https://h:8080/p#a@b"},
+		{"http://localhost:3000/x?email=a@b", "http://localhost:3000/x?email=a@b"},
+		{"mailto:a@b.c", "mailto:a@b.c"},
+		{"https://example.com/@user", "https://example.com/@user"},
+		{"xoxo-hugs-and-kisses-to-all", "xoxo-hugs-and-kisses-to-all"},
+		{"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"},
+		{"-----BEGIN PGP PUBLIC KEY BLOCK-----\nX", "-----BEGIN PGP PUBLIC KEY BLOCK-----\nX"},
+	} {
+		got := Scrub(tc.in)
+		if got != tc.want {
+			t.Errorf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if again := Scrub(got); again != got {
+			t.Errorf("Scrub(Scrub(%q)) = %q, want %q", tc.in, again, got)
+		}
+	}
+}
+
 func TestSecretKey(t *testing.T) {
 	for key, want := range map[string]bool{
 		"auth": true, "pwd": true, "pass": true, "aws_access_key_id": true, "x-auth": true, "passphrase": true, "api_key": true,

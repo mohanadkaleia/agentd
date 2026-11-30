@@ -33,26 +33,29 @@ var secretText = regexp.MustCompile(`(?i)((?:[\w-]*(?:` + keyWords + `)[\w-]*|(?
 // secretShape finds a bare token by the shape its issuer gives it: GitHub, OpenAI,
 // Anthropic, Stripe, Slack, GitLab and npm keys, AWS access key ids, Google API keys and JWTs.
 var secretShape = regexp.MustCompile(`\b(?:gh[opusr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,}|sk-[A-Za-z0-9_-]{20,}|` +
-	`[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|xox[abposr]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}\b|` +
+	`[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|xox[abprse]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}\b|` +
 	`(?:AKIA|ASIA)[0-9A-Z]{16}\b|AIza[0-9A-Za-z_-]{35}|eyJ[\w-]{8,}\.eyJ[\w-]{8,}\.[\w-]{8,})`)
 
-// secretPEM finds a private key block, to its end line or, cut off, to the end of the text.
-var secretPEM = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)
+// secretPEM finds a private key block (PEM or PGP, any case), to its end line or, cut off,
+// to the end of the text.
+var secretPEM = regexp.MustCompile(`(?is)-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)`)
 
 // secretEnv finds the value of an environment variable named like a key or a token:
 // STRIPE_KEY=..., GH_PAT=.... Only upper case and "=", so "sort_key: date" stays.
 var secretEnv = regexp.MustCompile(`\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:KEY|PAT)=)\S+`)
 
-// secretURL finds the password in a URL's user:password@ part (not a port followed by an
-// address in the query or fragment); secretUser the one in curl's -u user:password.
+// secretURL finds the password in a URL's user:password@ part; portQuery tells a port
+// followed by an address in the query or fragment (host:3000?email=a@b) from a password.
+// secretUser finds the one in curl's -u user:password, also on a continued line.
 var (
-	secretURL  = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://[^\s/@:]*:)[^\s/@?#]+@`)
-	secretUser = regexp.MustCompile(`(\bcurl\s(?:[^\r\n]*?\s)?(?:-u|--user)[ =]?[^\s:]*:)\S+`)
+	secretURL  = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://[^\s/@:]*:)([^\s/@]+)@`)
+	portQuery  = regexp.MustCompile(`^[0-9]+[?#]`)
+	secretUser = regexp.MustCompile(`(\bcurl\s(?:(?:[^\r\n]|\\\r?\n)*?\s)?(?:-u|--user)[ =]?[^\s:]*:)\S+`)
 )
 
-// secretProse finds a password told in a sentence. A value of only lowercase letters is kept:
-// "the password is incorrect" says nothing secret.
-var secretProse = regexp.MustCompile(`(?i)\bpass(?:word|phrase|code)\s+(?:is|was)\s*:?\s+(\S+)`)
+// secretProse finds a password told in a sentence, quoted or as one word. A word of only
+// lowercase letters is kept: "the password is incorrect" says nothing secret.
+var secretProse = regexp.MustCompile(`(?i)\bpass(?:word|phrase|code)\s+(?:is|was)\s*:?\s+("[^"\r\n]*"|'[^'\r\n]*'|\S+)`)
 
 // Scrub hides secrets in running text: values of secret-looking keys and headers, Bearer
 // tokens, passwords in URLs and sentences, private key blocks, and tokens by their shape.
@@ -61,12 +64,21 @@ func Scrub(s string) string {
 	s = secretPEM.ReplaceAllString(s, "[redacted]")
 	s = secretShape.ReplaceAllString(s, "[redacted]")
 	s = secretEnv.ReplaceAllString(s, "${1}[redacted]")
-	s = secretURL.ReplaceAllString(s, "${1}[redacted]@")
+	s = secretURL.ReplaceAllStringFunc(s, func(m string) string {
+		at := secretURL.FindStringSubmatchIndex(m)
+		if portQuery.MatchString(m[at[4]:at[5]]) {
+			return m
+		}
+		return m[:at[3]] + "[redacted]@" + m[at[5]+1:]
+	})
 	s = secretUser.ReplaceAllString(s, "${1}[redacted]")
 	s = secretHeader.ReplaceAllString(s, "${1}[redacted]")
 	s = secretText.ReplaceAllString(s, "${1}[redacted]")
 	return secretProse.ReplaceAllStringFunc(s, func(m string) string {
 		at := secretProse.FindStringSubmatchIndex(m)
+		if c := m[at[2]]; c == '"' || c == '\'' {
+			return m[:at[2]] + "[redacted]"
+		}
 		value := strings.TrimRight(m[at[2]:], ".,;:!?)\"'")
 		if strings.Trim(value, "abcdefghijklmnopqrstuvwxyz") == "" {
 			return m

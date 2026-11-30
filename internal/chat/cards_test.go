@@ -425,3 +425,35 @@ func TestMCPAndStopCardsAreScrubbed(t *testing.T) {
 		t.Errorf("/retry during the stop = %q, want the stop reason with its secrets redacted", text)
 	}
 }
+
+// A notification stored before agentd scrubbed them may still hold a secret; its card does not.
+func TestAStoredNotificationsCardIsScrubbed(t *testing.T) {
+	w := newCardWorld(t)
+	project := w.project("refund", policy.Policy{})
+	w.exec(`INSERT INTO notifications (id, assignment_id, dedup_key, severity, title, body, status, created_at)
+		VALUES ('ntf-old', ?, 'k', 'action', 'Task blocked: token=SECRET1', 'see https://u:SECRET2@h.example', 'pending', ?)`,
+		project, w.clock.Now().UnixMilli())
+	if err := logs.Record(w.ctx, w.app.DB, w.clock.Now(), project, "test", "notification.pending", "ntf-old", nil); err != nil {
+		t.Fatal(err)
+	}
+	w.project_()
+	cards := w.by(chat.System, chat.KindNotification)
+	if len(cards) != 1 {
+		t.Fatalf("%d notification cards, want one", len(cards))
+	}
+	if c := cards[0].Card(); strings.Contains(c.Title+c.Text, "SECRET") || c.Title != "Task blocked: token=[redacted]" {
+		t.Fatalf("card = %q / %q, want its secrets redacted", c.Title, c.Text)
+	}
+	w.say("what happened?")
+	w.drainAll()
+	var seen bool
+	for _, m := range w.model.last().Messages {
+		if strings.Contains(m.Content, "SECRET") {
+			t.Fatalf("the turn's model saw a secret:\n%s", m.Content)
+		}
+		seen = seen || strings.Contains(m.Content, "token=[redacted]")
+	}
+	if !seen {
+		t.Fatal("the turn's model was not shown the notification")
+	}
+}
