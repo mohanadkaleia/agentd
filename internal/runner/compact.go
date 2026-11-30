@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"agentd/internal/llm"
 	"agentd/internal/logs"
@@ -80,18 +81,20 @@ func View(msgs []llm.Message) []llm.Message {
 		return msgs
 	}
 	view := append([]llm.Message{}, msgs[:start]...)
-	calls := map[string]llm.ToolCall{}
-	for _, m := range msgs[start:keepFrom] {
-		for _, c := range m.ToolCalls {
-			calls[c.ID] = c
-		}
-	}
+	// A call id names a call only within its step: a provider may number each reply's calls
+	// from 1, so a result is paired only with the calls of the model reply before it.
+	var step map[string]llm.ToolCall
 	for _, m := range msgs[start:keepFrom] {
 		switch {
+		case m.Role == llm.RoleAssistant:
+			step = map[string]llm.ToolCall{}
+			for _, c := range m.ToolCalls {
+				step[c.ID] = c
+			}
 		case ownersWords(m):
 			view = append(view, m)
 		case m.Role == llm.RoleTool && m.Owner:
-			call, ok := calls[m.ToolCallID]
+			call, ok := step[m.ToolCallID]
 			if !ok {
 				call = llm.ToolCall{Name: "(unknown)", Arguments: json.RawMessage("(unknown)")}
 			}
@@ -119,28 +122,28 @@ func ownerAnswer(call llm.ToolCall, result string) llm.Message {
 
 // toolCalls counts the tool calls in msgs by tool name, sorted by name, with how many of
 // them succeeded: "send_email 2 (1 succeeded), web_read 5 (5 succeeded)". A call succeeded
-// when its result is in msgs and is not an error. A name is written by a model, so one that
-// is not a plain tool name is counted as "(unnamed)" and never written out.
+// when a result for it that is not an error follows in its own step. A name is written by
+// a model, so one that is not a plain tool name is counted as "(unnamed)" and never
+// written out.
 func toolCalls(msgs []llm.Message) string {
-	results := map[string]string{}
-	for _, m := range msgs {
-		if m.Role == llm.RoleTool {
-			results[m.ToolCallID] = m.Content
-		}
-	}
 	counts, succeeded := map[string]int{}, map[string]int{}
+	var step map[string]string // the names of the step's calls not yet counted as succeeded, by id
 	for _, m := range msgs {
-		if m.Role != llm.RoleAssistant {
-			continue
-		}
-		for _, c := range m.ToolCalls {
-			name := c.Name
-			if !plainName(name) {
-				name = "(unnamed)"
+		switch m.Role {
+		case llm.RoleAssistant:
+			step = map[string]string{}
+			for _, c := range m.ToolCalls {
+				name := c.Name
+				if !plainName(name) {
+					name = "(unnamed)"
+				}
+				counts[name]++
+				step[c.ID] = name
 			}
-			counts[name]++
-			if result, ok := results[c.ID]; ok && !isError(result) {
+		case llm.RoleTool:
+			if name, ok := step[m.ToolCallID]; ok && !isError(m.Content) {
 				succeeded[name]++
+				delete(step, m.ToolCallID)
 			}
 		}
 	}
@@ -155,8 +158,9 @@ func toolCalls(msgs []llm.Message) string {
 	return strings.Join(names, ", ")
 }
 
-// isError reports whether a tool result is a JSON object with an "error" key, the shape of
-// every failed or denied result.
+// isError reports whether a tool result is a JSON object with an "error" key: a failure
+// recorded by the gateway (failed or denied). A tool that reports its own error inside a
+// successful result counts as succeeded.
 func isError(result string) bool {
 	var out map[string]json.RawMessage
 	if json.Unmarshal([]byte(result), &out) != nil {
@@ -167,20 +171,46 @@ func isError(result string) bool {
 }
 
 // withoutAgentdLines drops every line of a summary that starts like a line agentd writes
-// into a run's view, so a summary cannot pass for a count, a note, an answer or a label.
+// into a run's view, whatever its case, markup, punctuation or invisible characters, so a
+// summary cannot pass for a count, a note, an answer or a label. Look-alike letters and
+// copies in mid-line are not caught; the label the summary is shown under is the defence
+// against those.
 func withoutAgentdLines(text string) string {
+	starts := []string{normal(NotePrefix), "a person reviewed this task", "tool calls made in the steps no longer shown",
+		"summary of the earlier steps of this task", "an answer from the owner", "the owner s answer"}
 	lines := strings.Split(text, "\n")
 	kept := lines[:0]
 	for _, line := range lines {
-		agentds := false
-		for _, label := range []string{foldedCallsLabel, NotePrefix, retryPrefix, summaryHead, ownerAnswerLabel} {
-			agentds = agentds || strings.HasPrefix(strings.TrimSpace(line), strings.TrimSpace(label))
+		agentds, n := false, normal(line)
+		for _, start := range starts {
+			agentds = agentds || strings.HasPrefix(n, start)
 		}
 		if !agentds {
 			kept = append(kept, line)
 		}
 	}
 	return strings.TrimSpace(strings.Join(kept, "\n"))
+}
+
+// normal is s in lower case without zero-width characters, with every run of characters
+// that are not letters turned into one space, and trimmed.
+func normal(s string) string {
+	var b strings.Builder
+	gap := false
+	for _, c := range strings.ToLower(s) {
+		switch {
+		case c >= '\u200b' && c <= '\u200d', c == '\u2060', c == '\ufeff':
+		case unicode.IsLetter(c):
+			if gap && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			gap = false
+			b.WriteRune(c)
+		default:
+			gap = true
+		}
+	}
+	return b.String()
 }
 
 func plainName(s string) bool {

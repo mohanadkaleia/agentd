@@ -578,13 +578,16 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   data. An owner's note is kept word for word, and so is an `ask_owner` answer: it is shown as a
   message of its own, written by code, with the call it answers. A summary line that starts like
   one of agentd's own lines (the count, a note, a retry note, an answer or the summary label) is
-  dropped before the summary is stored. A single step larger than the threshold is still sent whole, and
+  dropped before the summary is stored, whatever its case, markup or invisible characters;
+  look-alike letters and copies in mid-line are not caught, and the label the summary is shown
+  under is the real defence. A single step larger than the threshold is still sent whole, and
   agentd still does not know a local model's context size. A summary that is refused, empty or cut at its length limit is not stored; the attempt is
   retried, and on its last attempt the step runs without a summary (audited as
   `run.compact_skipped`, and no further summary is tried in that attempt). A provider error on the summarising
   call fails the attempt like a failed step (retried, then blocked); there is no fallback model
   for it. The model is shown a count of the tool calls it no longer sees, by tool name, with how
-  many of them succeeded (a result that is not an error), but not their arguments, so which
+  many of them succeeded (a failure recorded by the gateway, failed or denied, does not; a tool
+  that reports its own error inside a successful result counts as succeeded), but not their arguments, so which
   particular message was sent depends on the summary; a repeated
   send is a new action to the gateway. The summarising call is given every stored text as a
   quoted string under labels written by code, and its summary is shown under a label saying the
