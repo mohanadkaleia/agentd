@@ -358,7 +358,19 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   it is not found, and a match cut by the end of the previous passage is not counted again.
   Values under secret-looking keys and keychain references are redacted, and so are values that
   follow a secret-looking word or `Bearer` in a note, a passage or the last agent message; after an
-  `Authorization` or `Cookie` header the rest of the line is redacted. An action's arguments and
+  `Authorization` or `Cookie` header the rest of the line is redacted. `auth`, `pwd` and `pass`
+  count as secret-looking only as a whole part of a key (`x-auth`, not `author` or `passenger`), and
+  so does `key` as a query parameter (`?key=`); a `:` or `=` may be URL-encoded, and a value that
+  opens an object hides the rest of its line. The password in a URL's `user:password@` and in
+  curl's `-u user:password`, a password told in a sentence ("the password is ...", unless it is
+  only lowercase letters, like "incorrect"), and bare GitHub, OpenAI, Anthropic, AWS and Google
+  tokens and JWTs, found by their shape, are redacted too. In JSON, the `value` next to a
+  secret-looking `name` or `key` (a header list) is redacted, a string that is itself JSON is
+  redacted as JSON, and a leading byte order mark or `)]}'` line does not stop text from being read
+  as JSON. A task's waiting reason, an MCP server's error on its card and the emergency stop's
+  reason are scrubbed the same way wherever the chat shows them. This is best effort: pretty-printed
+  JSON inside plain prose, a lowercase-only password in a sentence and tokens of other shapes still
+  pass. An action's arguments and
   result, a task's result, a blocked task's cause and a pending approval's arguments are redacted
   the same way as a search passage: by key, in every string and in key names; text that looks like
   JSON but does not decode is withheld behind a marker, there and in the search. Results are paged at about
@@ -635,7 +647,7 @@ The folders under `internal/` follow the boxes of the design diagram.
 | Projects, Responsibilities | `internal/assignments` | Project and Responsibility: creation, lifecycle, policy, state; the `update_state` tool. |
 | | `internal/assignments/outcomes` | Completion criteria evidence and automatic project completion. |
 | | `internal/assignments/watchdog` | Obligations: health from evidence, catch-up tasks and escalation. |
-| Tools | `internal/tools` | Tool interface and registry. |
+| Tools | `internal/tools` | Tool interface and registry, and text helpers (Flat, Scrub). |
 | | `internal/tools/gmail` | Gmail tools (search, read, draft, send), inbox watcher, OAuth. |
 | | `internal/tools/web` | `web_read`: one public page as text, with an address guard against local and private networks. |
 | | `internal/tools/portfolio` | `portfolio_positions`: read-only holdings from an owner-kept snapshot. |

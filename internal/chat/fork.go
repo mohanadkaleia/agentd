@@ -250,7 +250,7 @@ func (r *Reads) ask(ctx context.Context, v view, source tasks.Task, question str
 	case fork.Status == tasks.Cancelled:
 		return nil, errors.New("the read-only copy was stopped before it answered")
 	case fork.Status != tasks.Completed:
-		return nil, fmt.Errorf("the read-only copy could not answer: %s", excerpt(scrubText(firstNonEmpty(res.Error, "it stopped without an answer")), excerptBytes))
+		return nil, fmt.Errorf("the read-only copy could not answer: %s", excerpt(tools.Scrub(firstNonEmpty(res.Error, "it stopped without an answer")), excerptBytes))
 	}
 	var started forkRecord
 	var payload string
@@ -264,7 +264,7 @@ func (r *Reads) ask(ctx context.Context, v view, source tasks.Task, question str
 	return map[string]any{"id": source.ID, "ask": map[string]any{
 		"note": "The answer below was written by a model reading a read-only copy of this task's transcript; " +
 			"it may repeat what the task read. It is " + untrustedNote,
-		"question": question, "answer": excerpt(scrubText(res.Summary), pageBytes),
+		"question": question, "answer": excerpt(tools.Scrub(res.Summary), pageBytes),
 		"model": started.Model, "transcript_through": started.Through,
 	}}, nil
 }

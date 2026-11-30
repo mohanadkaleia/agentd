@@ -133,7 +133,7 @@ func Get(ctx context.Context, rt *runner.Runner, id string) (Overview, error) {
 
 func next(a assignments.Assignment, halted system.Status, unresolved string, blocked int, open []Task, asks int, askTool, askResource string, fire time.Time, schedule string, obligations []watchdog.Health, now time.Time) Expected {
 	if halted.Halted && a.Status != assignments.Completed && a.Status != assignments.Cancelled && a.Status != assignments.Revoked {
-		return Expected{What: "halted (emergency stop): " + halted.Reason}
+		return Expected{What: "halted (emergency stop): " + tools.Scrub(halted.Reason)}
 	}
 	switch a.Status {
 	case assignments.Paused:
@@ -206,6 +206,8 @@ func openTasks(ctx context.Context, db *sql.DB, id string) ([]Task, error) {
 		if err := rows.Scan(&t.ID, &t.Title, &t.Status, &next, &t.Waiting); err != nil {
 			return nil, err
 		}
+		// A waiting reason may be a tool's connect error, which may echo a header or a URL.
+		t.Waiting = tools.Scrub(t.Waiting)
 		if next > 0 {
 			t.NextRunAt = time.UnixMilli(next)
 		}

@@ -3,6 +3,8 @@ package chat_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -290,7 +292,7 @@ func TestReadsNeverShowSecrets(t *testing.T) {
 	task, _ := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: refund, Title: "t", Objective: "o"})
 	now := w.clock.Now().UnixMilli()
 	args := `{"to":"refunds@airline.example","api_key":"sk-live-SECRET1","auth":{"keychain":"agentd/SECRET2"},"headers":{"Authorization":"Bearer SECRET3"},"order_id":12345678901234567890,"weight":1e400,` +
-		`"note":"use token=SECRET41","https://x.test/cb?access_token=SECRET43":1}`
+		`"note":"use token=SECRET41","https://x.test/cb?access_token=SECRET43":1,"list":[{"name":"Authorization","value":"SECRET73"}]}`
 	w.exec(`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run-s', ?, 'cloud', 'running', ?)`, task, now)
 	w.exec(`UPDATE tasks SET result_json = '{"error":"the password: SECRET42"}' WHERE id = ?`, task)
 	stuck, _ := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: refund, Title: "stuck", Objective: "o"})
@@ -305,13 +307,21 @@ func TestReadsNeverShowSecrets(t *testing.T) {
 		status, idempotency_key, created_at, updated_at) VALUES ('act-c', 'run-s', ?, ?, 'send', '{"to":"desk","api_key":"SECRET44"', 'h2', 1,
 		'pending_approval', 'k2', ?, ?)`, task, refund, now, now)
 	w.exec(`INSERT INTO approvals (id, action_id, arguments_hash, status, requested_at, expires_at) VALUES ('apr-c', 'act-c', 'h2', 'pending', ?, ?)`, now, now+1e7)
-	w.steps("run-s", "send", "Sending with api_key=SECRET5 and the header Authorization: Bearer SECRET6 because the desk needs it.",
+	// An action's result is stored only as valid JSON, so the prefixed results are left out.
+	stored := maps.Clone(leakyResults())
+	maps.DeleteFunc(stored, func(_, result string) bool { return !json.Valid([]byte(result)) })
+	for id, result := range stored {
+		w.exec(`INSERT INTO actions (id, run_id, task_id, assignment_id, tool_name, arguments_json, arguments_hash, policy_version,
+			status, idempotency_key, result_json, created_at, updated_at) VALUES (?, 'run-s', ?, ?, 'fetch', '{}', ?, 1,
+			'succeeded', ?, ?, ?, ?)`, id, task, refund, "h-"+id, "k-"+id, result, now, now)
+	}
+	w.steps("run-s", "send", append([]string{"Sending with api_key=SECRET5 and the header Authorization: Bearer SECRET6 because the desk needs it.",
 		`Retrying with "password": "SECRET7 SECRET8" and Bearer SECRET9 as before.`,
 		"Calling with Authorization: Basic SECRET10 because the API needs it.",
 		"The API key: SECRET11 and the private key: SECRET12 were in the email.",
 		`Stored token = "a\"b SECRET13" for later.`,
 		// Longer than a step note keeps, so the cut falls inside the quoted value.
-		strings.Repeat("Reading the page. ", 14)+`Then "password": "SECRET14 SECRET15 SECRET16 SECRET17 SECRET18 SECRET19"`,
+		strings.Repeat("Reading the page. ", 14) + `Then "password": "SECRET14 SECRET15 SECRET16 SECRET17 SECRET18 SECRET19"`,
 		"The basic idea is to use a token to digest the page.",
 		"The API keys are stored in the keychain.",
 		"Requesting with Authorization: ApiKey SECRET20 SECRET21 next.",
@@ -322,12 +332,15 @@ func TestReadsNeverShowSecrets(t *testing.T) {
 		`Cut {\"password\": \"SECRET30 SECRET31`,
 		`It said \"token\": \"a\\\"SECRET32 SECRET33\" ok`,
 		"I asked for authorization from the owner.",
-		"The cookie banner blocked the page.")
+		"The cookie banner blocked the page.", readableText}, leakyTexts()...)...)
 	got := w.ask("everything",
 		call("list_assignments", map[string]string{}), call("get_assignment", map[string]string{"id": refund}),
 		call("get_task", map[string]string{"id": task}), call("get_task", map[string]string{"id": task, "action_id": "act-s"}),
 		call("list_waiting_on_owner", map[string]string{}), call("recent_activity", map[string]string{}),
 		call("get_usage", map[string]string{}), call("list_tools", map[string]string{}))
+	for id := range stored {
+		got = append(got, w.ask("action", call("get_task", map[string]string{"id": task, "action_id": id}))...)
+	}
 	all := strings.Join(got, "\n")
 	if strings.Contains(all, "SECRET") || !strings.Contains(all, "[redacted]") || !strings.Contains(all, "refunds@airline.example") {
 		t.Fatalf("results leak a secret or hide everything:\n%s", all)
@@ -353,10 +366,48 @@ func TestReadsNeverShowSecrets(t *testing.T) {
 		"The cookie banner blocked the page.",
 		"The basic idea is to use a token to digest the page.",
 		"The API keys are stored in the keychain.",
+		readableText,
+		"Cloned https://admin:[redacted]@git.example/x and postgres://u:[redacted]@db.example:5432/x today.",
+		"The session was [redacted] today.",
+		`Result: {\"token\": [redacted]`,
+		`"value":"[redacted]"`,
+		`\"value\":\"[redacted]\"`,
 	} {
 		if !strings.Contains(all, want) {
 			t.Errorf("the step notes lack %q:\n%s", want, all)
 		}
+	}
+}
+
+// leakyTexts hold secrets that only a password-in-URL, short-key, token-shape or prose rule
+// finds. Each value has SECRET in it; the tokens are fake and only shaped like real ones.
+func leakyTexts() []string {
+	return []string{
+		"Cloned https://admin:SECRET60@git.example/x and postgres://u:SECRET61@db.example:5432/x today.",
+		"Ran curl -u admin:SECRET62 https://api.example/v1 for the list.",
+		"Fetched https://maps.example/api?key=SECRET63&q=1 for the map.",
+		"Set auth: SECRET64 and pwd=SECRET65 and pass=SECRET66 for the login.",
+		"The passphrase: SECRET67 opens it, aws_access_key_id=SECRET68 too, and x-auth-header: SECRET69 as well.",
+		"Found ghp_SECRETEXAMPLE0123456789abcdefghijklmn and github_pat_SECRETEXAMPLE0123456789abcd in the repo.",
+		"Keys sk-ant-api03-SECRETEXAMPLEabcdefghij and sk-proj-SECRETEXAMPLEabcdefghij were pasted.",
+		"Saw AKIASECRETEXAMPLE123 and AIzaSECRETEXAMPLE0123456789abcdefghijkl in the config.",
+		"The session was eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJFWEFNUExFIn0.SECRETsignatureEXAMPLE0 today.",
+		"The owner said the password is SECRET70 for now.",
+		"Posted api_key%3DSECRET71%26x%3D1 in the form.",
+		`Result: {"token": {"value": "SECRET72"}}`,
+	}
+}
+
+// readableText has words that hold a secret-looking word but are not secrets.
+const readableText = "The passenger: Jane, author: Jane and passport: X1 said the password is incorrect; compass=north."
+
+// leakyResults are tool results whose secret only a decoded JSON value shows: behind a byte
+// order mark, behind the )]}' guard some APIs put first, and as pretty-printed JSON in a string.
+func leakyResults() map[string]string {
+	return map[string]string{
+		"act-bom":    "\ufeff" + `{"headers":[{"name":"Authorization","value":"SECRET74"}]}`,
+		"act-guard":  ")]}'\n" + `{"headers":[{"name":"Cookie","value":"SECRET75"}]}`,
+		"act-pretty": `{"body":"{\n  \"headers\": [{\"name\": \"Authorization\", \"value\": \"SECRET76\"}]\n}"}`,
 	}
 }
 
@@ -652,36 +703,44 @@ func TestSearchNeverShowsSecretsOrProviderData(t *testing.T) {
 	task, _ := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: w.project("refund", policy.Policy{}), Title: "t", Objective: "o"})
 	result, _ := json.Marshal(map[string]any{
 		"api_key": "SECRET1",
-		"auth":    map[string]string{"keychain": "agentd/SECRET2"},
+		"login":   map[string]string{"keychain": "agentd/SECRET2"},
 		"request": "POST /claims HTTP/1.1\nAuthorization: Bearer SECRET3 SECRET4\nAccept: text/plain for the claim desk",
 		"nested":  []any{map[string]string{"note": "the portal password: SECRET5 opens the claim desk"}},
 		// The key is more than a passage's lead before the match, the value just before it.
 		"page": "password: " + strings.Repeat("SECRET6", 30) + " waypoint reached",
 	})
-	w.stored("run-s", task,
-		llm.Message{Role: llm.RoleSystem, Content: "s"},
-		llm.Message{Role: llm.RoleUser, Content: "Use the token: SECRET7 at the claim desk."},
-		llm.Message{Role: llm.RoleAssistant, Content: "Calling the claim desk with Cookie: sid=SECRET8", ToolCalls: reads("fetch_url"),
+	// Each of these has the word headers, so one search pages through all of them.
+	var leaky []llm.Message
+	for _, text := range append(leakyTexts(), readableText) {
+		leaky = append(leaky, llm.Message{Role: llm.RoleUser, Content: "On headers: " + text})
+	}
+	for _, result := range append(slices.Collect(maps.Values(leakyResults())), `{"headers":[{"name":"Authorization","value":"SECRET73"}]}`) {
+		leaky = append(leaky, llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: result})
+	}
+	w.stored("run-s", task, append([]llm.Message{
+		{Role: llm.RoleSystem, Content: "s"},
+		{Role: llm.RoleUser, Content: "Use the token: SECRET7 at the claim desk."},
+		{Role: llm.RoleAssistant, Content: "Calling the claim desk with Cookie: sid=SECRET8", ToolCalls: reads("fetch_url"),
 			Native: &llm.Native{Provider: "anthropic", Payload: json.RawMessage(`[{"type":"thinking","thinking":"PRIVATE musing about the claim desk"}]`)}},
-		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: string(result)},
-		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: "claim desk said: Set-Cookie: sid=SECRET9\nand a second line"},
+		{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: string(result)},
+		{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: "claim desk said: Set-Cookie: sid=SECRET9\nand a second line"},
 		// A number no float64 holds, and JSON that does not decode: neither may be read as plain text.
-		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: `{"auth":{"keychain":"agentd/SECRET10"},"n":1e400,"note":"ledger closed"}`},
-		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: `{"auth":{"keychain":"agentd/SECRET11"},"note":"broken ledger"} {"more":1}`},
-		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: `{"https://x.test/cb?access_token=SECRET45":"callback ok"}`},
-	)
+		{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: `{"login":{"keychain":"agentd/SECRET10"},"n":1e400,"note":"ledger closed"}`},
+		{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: `{"login":{"keychain":"agentd/SECRET11"},"note":"broken ledger"} {"more":1}`},
+		{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: `{"https://x.test/cb?access_token=SECRET45":"callback ok"}`},
+	}, leaky...)...)
 	search := func(query string) (searchResult, string) {
 		raw := w.ask("find", call("get_task", map[string]string{"id": task, "search": query}))[0]
 		return decodeSearch(t, raw), raw
 	}
 	for query, want := range map[string][]string{
 		"claim desk": {"Use the token: [redacted] at the claim desk.", "Calling the claim desk with Cookie: [redacted]",
-			`"api_key":"[redacted]"`, `"auth":"[secret reference]"`, `Authorization: [redacted]\nAccept: text/plain for the claim desk`,
+			`"api_key":"[redacted]"`, `"login":"[secret reference]"`, `Authorization: [redacted]\nAccept: text/plain for the claim desk`,
 			"the portal password: [redacted] opens the claim desk", "claim desk said: Set-Cookie: [redacted]\nand a second line"},
 		"waypoint":       {"password: [redacted] waypoint reached"},
 		"second line":    {"and a second line"},
 		"[redacted]":     {"[redacted]"},
-		"ledger":         {`{"auth":"[secret reference]","n":1e400,"note":"ledger closed"}`},
+		"ledger":         {`{"login":"[secret reference]","n":1e400,"note":"ledger closed"}`},
 		"not valid JSON": {"[withheld: not valid JSON]"},
 		// The key names a token, so its value is hidden too; the key itself keeps its URL.
 		"x.test/cb": {"https://x.test/cb?access_token=[redacted]"},
@@ -699,6 +758,24 @@ func TestSearchNeverShowsSecretsOrProviderData(t *testing.T) {
 				t.Errorf("search for %q lacks %q:\n%s", query, text, raw)
 			}
 		}
+	}
+	var passages []string
+	for offset, pages := 0, 0; pages < 10; pages++ {
+		raw := w.ask("find", call("get_task", map[string]any{"id": task, "search": "headers", "search_offset": offset}))[0]
+		got := decodeSearch(t, raw)
+		if strings.Contains(raw, "SECRET") {
+			t.Fatalf("search for headers leaks a secret:\n%s", raw)
+		}
+		for _, p := range got.Passages {
+			passages = append(passages, p.Text)
+		}
+		if !got.Truncated {
+			break
+		}
+		offset = got.Next
+	}
+	if want := len(leaky); len(passages) != want || !strings.Contains(strings.Join(passages, "\n"), readableText) {
+		t.Errorf("search for headers found %d passages, want %d with %q:\n%s", len(passages), want, readableText, strings.Join(passages, "\n"))
 	}
 	for _, query := range []string{"SECRET1", "agentd/SECRET2", "SECRET3", "SECRET4", "SECRET5", "SECRET6", "SECRET7", "SECRET8", "SECRET9",
 		"agentd/SECRET10", "agentd/SECRET11", "SECRET45", "callback ok", "broken ledger", "sid=", "PRIVATE", "musing", "thinking", "ARGSECRET", "anthropic"} {

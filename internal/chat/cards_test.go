@@ -396,3 +396,29 @@ func TestABlockedTasksCauseIsScrubbed(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPAndStopCardsAreScrubbed(t *testing.T) {
+	w := newCardWorld(t)
+	secret := "connect https://u:SECRET1@mcp.example/v1 with token=SECRET2"
+	for _, op := range []string{"mcp.server_needs_auth", "mcp.server_failed"} {
+		if err := logs.Record(w.ctx, w.app.DB, w.clock.Now(), "", "test", op, "files", map[string]string{"error": secret}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := system.Halt(w.ctx, w.app.DB, w.clock.Now(), "test", secret); err != nil {
+		t.Fatal(err)
+	}
+	w.project_()
+	cards := w.by(chat.System, chat.KindReport)
+	if len(cards) != 3 {
+		t.Fatalf("%d report cards, want three", len(cards))
+	}
+	for _, m := range cards {
+		if c := m.Card(); strings.Contains(c.Text, "SECRET") || !strings.Contains(c.Text, "connect https://u:[redacted]@mcp.example/v1") {
+			t.Errorf("card %q says %q, want its secrets redacted", c.Title, c.Text)
+		}
+	}
+	if text := w.command("/status").Text(); strings.Contains(text, "SECRET") || !strings.Contains(text, "token=[redacted]") {
+		t.Errorf("/status = %q, want the stop reason with its secrets redacted", text)
+	}
+}
