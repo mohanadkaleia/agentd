@@ -439,7 +439,7 @@ func (r *Reads) action(ctx context.Context, taskID, actionID string) (any, error
 		"action_id": actionID, "tool": tool, "status": status, "arguments": redact(json.RawMessage(args), actionBytes),
 		"result": map[string]string{
 			"note":    "Tool output below is " + untrustedNote,
-			"content": excerpt(string(redact(json.RawMessage(result.String), actionBytes)), actionBytes)},
+			"content": excerpt(redactText(result.String), actionBytes)},
 	}, nil
 }
 
@@ -501,27 +501,35 @@ func (r *Reads) search(ctx context.Context, taskID, query string, offset int) (a
 }
 
 // searchable is the redacted text of a message's content. Nothing else of a message is
-// read: not tool-call arguments and not what the provider keeps for itself. A tool result
-// that looks like JSON but does not decode is not searched: without its structure the
-// rules that go by key cannot be applied.
+// read: not tool-call arguments and not what the provider keeps for itself.
 func searchable(m llm.Message) string {
 	if m.Role != llm.RoleTool {
 		return scrubText(m.Content)
 	}
-	v, ok := decodeJSON([]byte(m.Content))
+	return redactText(m.Content)
+}
+
+// undecodable stands in for text that looks like JSON but does not decode: without its
+// structure the rules that go by key cannot be applied.
+const undecodable = "[withheld: not valid JSON]"
+
+// redactText hides secrets in text that may be JSON: by key, in every string and in key
+// names when it decodes, and in running text when it does not look like JSON at all.
+func redactText(s string) string {
+	v, ok := decodeJSON([]byte(s))
 	if !ok {
-		if c := strings.TrimSpace(m.Content); strings.HasPrefix(c, "{") || strings.HasPrefix(c, "[") {
-			return ""
+		if c := strings.TrimSpace(s); strings.HasPrefix(c, "{") || strings.HasPrefix(c, "[") {
+			return undecodable
 		}
-		return scrubText(m.Content)
+		return scrubText(s)
 	}
 	// Strings are scrubbed before encoding, so a header's value ends at a real line end
 	// and not at the end of the whole result.
 	var b strings.Builder
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(scrubLeaves(scrub(v))); err != nil {
-		return ""
+	if err := enc.Encode(scrub(v)); err != nil {
+		return undecodable
 	}
 	return strings.TrimSuffix(b.String(), "\n")
 }
@@ -539,23 +547,6 @@ func decodeJSON(raw []byte) (any, bool) {
 		return nil, false
 	}
 	return v, true
-}
-
-// scrubLeaves applies scrubText to every string value of decoded JSON.
-func scrubLeaves(v any) any {
-	switch v := v.(type) {
-	case string:
-		return scrubText(v)
-	case map[string]any:
-		for k, val := range v {
-			v[k] = scrubLeaves(val)
-		}
-	case []any:
-		for i := range v {
-			v[i] = scrubLeaves(v[i])
-		}
-	}
-	return v
 }
 
 // cutAround returns up to passageBytes of s around each match, with "…" where text was
@@ -643,7 +634,7 @@ func (r *Reads) waitingOnOwner(ctx context.Context, v view, raw json.RawMessage)
 			item["withheld"] = note
 		} else {
 			item["tool"], item["resource"] = p.ToolName, p.Resource
-			item["arguments"] = excerpt(string(redact(json.RawMessage(p.Arguments), excerptBytes)), 300)
+			item["arguments"] = excerpt(redactText(p.Arguments), 300)
 		}
 		items = append(items, item)
 	}
@@ -713,7 +704,7 @@ func (r *Reads) waitingOnOwner(ctx context.Context, v view, raw json.RawMessage)
 		if withheld(a, v) {
 			item["withheld"] = withheldNote
 		} else {
-			item["title"], item["cause"] = b.title, excerpt(b.cause, 300)
+			item["title"], item["cause"] = b.title, excerpt(scrubText(b.cause), 300)
 		}
 		items = append(items, item)
 	}
@@ -885,22 +876,23 @@ func scrubText(s string) string {
 	return secretText.ReplaceAllString(secretHeader.ReplaceAllString(s, "${1}[redacted]"), "${1}[redacted]")
 }
 
-// redact replaces values under secret-looking keys and secret references with a marker,
-// and caps the result.
+// redact is redactText for a reply that embeds JSON: the redacted JSON when it fits in
+// limit, otherwise a JSON string holding its excerpt or the marker.
 func redact(raw json.RawMessage, limit int) json.RawMessage {
-	v, ok := decodeJSON(raw)
-	if !ok {
-		return raw
+	s := redactText(string(raw))
+	if len(s) <= limit && json.Valid([]byte(s)) {
+		return json.RawMessage(s)
 	}
-	b, _ := json.Marshal(scrub(v))
-	if len(b) > limit {
-		b, _ = json.Marshal(excerpt(string(b), limit))
-	}
+	b, _ := json.Marshal(excerpt(s, limit)) // a string always marshals
 	return b
 }
 
+// scrub replaces values under secret-looking keys and secret references with a marker,
+// and scrubs every string and key name. Keys that scrub to the same text become one entry.
 func scrub(v any) any {
 	switch v := v.(type) {
+	case string:
+		return scrubText(v)
 	case map[string]any:
 		if len(v) == 1 && (v["keychain"] != nil || v["file"] != nil) {
 			return "[secret reference]"
@@ -908,10 +900,10 @@ func scrub(v any) any {
 		out := map[string]any{}
 		for k, val := range v {
 			if secretKey.MatchString(k) {
-				out[k] = "[redacted]"
+				out[scrubText(k)] = "[redacted]"
 				continue
 			}
-			out[k] = scrub(val)
+			out[scrubText(k)] = scrub(val)
 		}
 		return out
 	case []any:

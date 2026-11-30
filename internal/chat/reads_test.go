@@ -289,12 +289,22 @@ func TestReadsNeverShowSecrets(t *testing.T) {
 	refund := w.project("refund", policy.Policy{})
 	task, _ := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: refund, Title: "t", Objective: "o"})
 	now := w.clock.Now().UnixMilli()
-	args := `{"to":"refunds@airline.example","api_key":"sk-live-SECRET1","auth":{"keychain":"agentd/SECRET2"},"headers":{"Authorization":"Bearer SECRET3"},"order_id":12345678901234567890,"weight":1e400}`
+	args := `{"to":"refunds@airline.example","api_key":"sk-live-SECRET1","auth":{"keychain":"agentd/SECRET2"},"headers":{"Authorization":"Bearer SECRET3"},"order_id":12345678901234567890,"weight":1e400,` +
+		`"note":"use token=SECRET41","https://x.test/cb?access_token=SECRET43":1}`
 	w.exec(`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run-s', ?, 'cloud', 'running', ?)`, task, now)
+	w.exec(`UPDATE tasks SET result_json = '{"error":"the password: SECRET42"}' WHERE id = ?`, task)
+	stuck, _ := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: refund, Title: "stuck", Objective: "o"})
+	w.exec(`UPDATE tasks SET status = 'blocked', result_json = ? WHERE id = ?`,
+		`{"error":"send: 401 for Authorization: Bearer SECRET50 password=SECRET51"}`, stuck)
 	w.exec(`INSERT INTO actions (id, run_id, task_id, assignment_id, tool_name, arguments_json, arguments_hash, policy_version,
 		status, idempotency_key, result_json, created_at, updated_at) VALUES ('act-s', 'run-s', ?, ?, 'send', ?, 'h', 1,
-		'pending_approval', 'k', json_object('token', 'SECRET4'), ?, ?)`, task, refund, args, now, now)
+		'pending_approval', 'k', json_object('token', 'SECRET4', 'body', 'your password: SECRET40'), ?, ?)`, task, refund, args, now, now)
 	w.exec(`INSERT INTO approvals (id, action_id, arguments_hash, status, requested_at, expires_at) VALUES ('apr-s', 'act-s', 'h', 'pending', ?, ?)`, now, now+1e7)
+	// Arguments cut off in the middle: text that only looks like JSON.
+	w.exec(`INSERT INTO actions (id, run_id, task_id, assignment_id, tool_name, arguments_json, arguments_hash, policy_version,
+		status, idempotency_key, created_at, updated_at) VALUES ('act-c', 'run-s', ?, ?, 'send', '{"to":"desk","api_key":"SECRET44"', 'h2', 1,
+		'pending_approval', 'k2', ?, ?)`, task, refund, now, now)
+	w.exec(`INSERT INTO approvals (id, action_id, arguments_hash, status, requested_at, expires_at) VALUES ('apr-c', 'act-c', 'h2', 'pending', ?, ?)`, now, now+1e7)
 	w.steps("run-s", "send", "Sending with api_key=SECRET5 and the header Authorization: Bearer SECRET6 because the desk needs it.",
 		`Retrying with "password": "SECRET7 SECRET8" and Bearer SECRET9 as before.`,
 		"Calling with Authorization: Basic SECRET10 because the API needs it.",
@@ -324,6 +334,12 @@ func TestReadsNeverShowSecrets(t *testing.T) {
 	}
 	if !strings.Contains(all, `"order_id":12345678901234567890,`) || !strings.Contains(all, `"weight":1e400`) {
 		t.Fatalf("numbers in an action's arguments should read as they were written:\n%s", all)
+	}
+	if !strings.Contains(all, "access_token=[redacted]") || !strings.Contains(all, "[withheld: not valid JSON]") {
+		t.Fatalf("a key with a credential should be scrubbed, and arguments that do not decode withheld:\n%s", all)
+	}
+	if !strings.Contains(all, "send: 401 for Authorization: [redacted]") {
+		t.Fatalf("a blocked task's cause should be scrubbed, not hidden:\n%s", all)
 	}
 	// The closing quote of the JSON string shows that nothing follows the marker.
 	if !strings.Contains(all, `Sending with api_key=[redacted] and the header Authorization: [redacted]"`) {
@@ -652,6 +668,7 @@ func TestSearchNeverShowsSecretsOrProviderData(t *testing.T) {
 		// A number no float64 holds, and JSON that does not decode: neither may be read as plain text.
 		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: `{"auth":{"keychain":"agentd/SECRET10"},"n":1e400,"note":"ledger closed"}`},
 		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: `{"auth":{"keychain":"agentd/SECRET11"},"note":"broken ledger"} {"more":1}`},
+		llm.Message{Role: llm.RoleTool, ToolCallID: "c-fetch_url", Content: `{"https://x.test/cb?access_token=SECRET45":"callback ok"}`},
 	)
 	search := func(query string) (searchResult, string) {
 		raw := w.ask("find", call("get_task", map[string]string{"id": task, "search": query}))[0]
@@ -661,10 +678,13 @@ func TestSearchNeverShowsSecretsOrProviderData(t *testing.T) {
 		"claim desk": {"Use the token: [redacted] at the claim desk.", "Calling the claim desk with Cookie: [redacted]",
 			`"api_key":"[redacted]"`, `"auth":"[secret reference]"`, `Authorization: [redacted]\nAccept: text/plain for the claim desk`,
 			"the portal password: [redacted] opens the claim desk", "claim desk said: Set-Cookie: [redacted]\nand a second line"},
-		"waypoint":    {"password: [redacted] waypoint reached"},
-		"second line": {"and a second line"},
-		"[redacted]":  {"[redacted]"},
-		"ledger":      {`{"auth":"[secret reference]","n":1e400,"note":"ledger closed"}`},
+		"waypoint":       {"password: [redacted] waypoint reached"},
+		"second line":    {"and a second line"},
+		"[redacted]":     {"[redacted]"},
+		"ledger":         {`{"auth":"[secret reference]","n":1e400,"note":"ledger closed"}`},
+		"not valid JSON": {"[withheld: not valid JSON]"},
+		// The key names a token, so its value is hidden too; the key itself keeps its URL.
+		"x.test/cb": {"https://x.test/cb?access_token=[redacted]"},
 	} {
 		got, raw := search(query)
 		if strings.Contains(raw, "SECRET") || strings.Contains(raw, "PRIVATE") || strings.Contains(raw, "musing") || got.Total == 0 {
@@ -681,7 +701,7 @@ func TestSearchNeverShowsSecretsOrProviderData(t *testing.T) {
 		}
 	}
 	for _, query := range []string{"SECRET1", "agentd/SECRET2", "SECRET3", "SECRET4", "SECRET5", "SECRET6", "SECRET7", "SECRET8", "SECRET9",
-		"agentd/SECRET10", "agentd/SECRET11", "broken ledger", "sid=", "PRIVATE", "musing", "thinking", "ARGSECRET", "anthropic"} {
+		"agentd/SECRET10", "agentd/SECRET11", "SECRET45", "callback ok", "broken ledger", "sid=", "PRIVATE", "musing", "thinking", "ARGSECRET", "anthropic"} {
 		if got, raw := search(query); got.Total != 0 || len(got.Passages) != 0 {
 			t.Errorf("search for %q = %s, want no passage: a query must not confirm what is hidden", query, raw)
 		}

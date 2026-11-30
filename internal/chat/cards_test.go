@@ -11,6 +11,7 @@ import (
 	"agentd/internal/assignments"
 	"agentd/internal/chat"
 	"agentd/internal/llm"
+	"agentd/internal/logs"
 	"agentd/internal/notify"
 	"agentd/internal/policy"
 	"agentd/internal/scheduler"
@@ -370,4 +371,28 @@ func TestAwayListsDecisionsFirst(t *testing.T) {
 
 func schedule(assignment string) scheduler.Schedule {
 	return scheduler.Schedule{AssignmentID: assignment, Every: 24 * time.Hour, Title: "Daily check", Objective: "Check."}
+}
+
+func TestABlockedTasksCauseIsScrubbed(t *testing.T) {
+	w := newCardWorld(t)
+	project := w.project("refund", policy.Policy{})
+	task, err := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: project, Title: "t", Objective: "o"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.exec(`UPDATE tasks SET status = 'blocked', result_json = ? WHERE id = ?`,
+		`{"error":"send: 401 for Authorization: Bearer SECRET1 password=SECRET2"}`, task)
+	if err := logs.Record(w.ctx, w.app.DB, w.clock.Now(), project, "test", "task.blocked", task, nil); err != nil {
+		t.Fatal(err)
+	}
+	w.project_()
+	cards := w.by(chat.System, chat.KindReport)
+	if len(cards) != 1 {
+		t.Fatalf("%d report cards, want one", len(cards))
+	}
+	for name, text := range map[string]string{"card": cards[0].Card().Text, "/waiting": w.command("/waiting").Text()} {
+		if strings.Contains(text, "SECRET") || !strings.Contains(text, "send: 401 for Authorization: [redacted]") {
+			t.Errorf("%s = %q, want the cause with its secret redacted", name, text)
+		}
+	}
 }
