@@ -13,6 +13,7 @@ import (
 	"agentd/internal/assignments"
 	"agentd/internal/notify"
 	"agentd/internal/notify/ntfy"
+	"agentd/internal/tools"
 )
 
 type received struct {
@@ -88,5 +89,26 @@ func TestFullContentTitleCarriesNoLineBreakerOrBidi(t *testing.T) {
 	r := (*got)[0]
 	if strings.ContainsAny(r.title, "\u2028\u202e\u0085") || r.title != "Refund approved by you" {
 		t.Fatalf("title = %q, want it flat", r.title)
+	}
+}
+
+// A title in ASCII is sent as written, so a model could write an RFC 2047 encoded-word itself:
+// the server must not decode it into a line break or an escape.
+func TestFullContentTitleCannotCarryItsOwnEncodedWord(t *testing.T) {
+	for _, title := range []string{
+		"=?UTF-8?B?V2Vla2x5IHJlcG9ydCByZWFkeQphZ2VudGQ6IGFjdGlvbiBuZWVkZWQbWzMxbQ==?=",
+		"=?UTF-8?Q?ok=0Aagentd:_action_needed=1B[2J?=",
+		"\u0627\u0633\u062a\u0631\u062f\u0627\u062f =?UTF-8?Q?a=0Ab?=",
+	} {
+		ch, got := server(t, 200)
+		ch.FullContent = true
+		m := alert
+		m.Title = title
+		if _, err := ch.Send(context.Background(), m); err != nil {
+			t.Fatal(err)
+		}
+		if r := (*got)[0]; tools.BreaksLine(r.title) {
+			t.Errorf("title %q arrived as %q, want no line break or escape", title, r.title)
+		}
 	}
 }

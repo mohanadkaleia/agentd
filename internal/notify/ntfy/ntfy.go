@@ -84,7 +84,7 @@ func priority(s assignments.Severity) string {
 }
 
 func headerText(s string) string {
-	s = tools.Flat(s)
+	s = strings.ReplaceAll(tools.Flat(s), "=?", "= ?")
 	for _, r := range s {
 		if r >= utf8.RuneSelf {
 			return mime.BEncoding.Encode("UTF-8", s)
