@@ -178,11 +178,11 @@ func mcpList(ctx context.Context, db *sql.DB, w io.Writer) error {
 				counts = append(counts, fmt.Sprintf("%d %s", n, status))
 			}
 		}
-		detail := s.LastError
+		detail := cell(s.LastError)
 		if s.NextRetryAt != nil {
 			detail += " (retry " + s.NextRetryAt.Local().Format("15:04:05") + ")"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Server, s.State, s.Transport, strings.Join(counts, ", "), s.Scopes, detail)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", s.Server, s.State, s.Transport, strings.Join(counts, ", "), cell(s.Scopes), detail)
 	}
 	if err := tw.Flush(); err != nil {
 		return err
@@ -199,7 +199,7 @@ func mcpList(ctx context.Context, db *sql.DB, w io.Writer) error {
 		if p.LastSuccessAt != nil {
 			last = p.LastSuccessAt.Local().Format("2006-01-02 15:04:05")
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", p.Server, p.Poll, last, p.Failures, p.LastError)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", p.Server, p.Poll, last, p.Failures, cell(p.LastError))
 	}
 	return tw.Flush()
 }
@@ -244,7 +244,7 @@ func mcpTools(ctx context.Context, db *sql.DB, w io.Writer, server string, meta 
 			WHERE l.operation LIKE 'action.resolved_%' AND a.tool_name = ? AND l.created_at > ?`, name, since).Scan(&resolved); err != nil {
 			return fmt.Errorf("count resolved calls of %s: %w", name, err)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\n", name, p.Status, effect, resource, hints, calls, resolved)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%d\t%d\n", name, p.Status, effect, resource, cell(hints), calls, resolved)
 	}
 	return tw.Flush()
 }
@@ -265,7 +265,7 @@ func mcpReview(ctx context.Context, db *sql.DB, w io.Writer, server string) erro
 	}
 	for name := range servers {
 		if text, err := mcp.Instructions(ctx, db, name); err == nil && strings.TrimSpace(text) != "" {
-			fmt.Fprintf(w, "server %q instructions (shown to you only, never sent to the model):\n%s\n\n", name, indent(text))
+			fmt.Fprintf(w, "server %q instructions (shown to you only, never sent to the model):\n%s\n\n", name, indent(mcp.Visible(text)))
 		}
 	}
 	if pending == 0 {
@@ -333,9 +333,9 @@ func printDefinition(w io.Writer, raw json.RawMessage) {
 		description = "(none)"
 	}
 	fmt.Fprintf(w, "    description:\n%s\n", indent(description))
-	fmt.Fprintf(w, "    input schema:\n%s\n", indent(pretty(d.InputSchema)))
+	fmt.Fprintf(w, "    input schema:\n%s\n", indent(mcp.Visible(pretty(d.InputSchema))))
 	if len(d.Annotations) > 0 {
-		fmt.Fprintf(w, "    server's own hints (not trusted): %s\n", d.Annotations)
+		fmt.Fprintf(w, "    server's own hints (not trusted): %s\n", mcp.Visible(string(d.Annotations)))
 	}
 }
 

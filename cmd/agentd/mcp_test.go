@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"agentd/internal/testutil"
 	"agentd/internal/tools/mcp"
@@ -92,5 +93,62 @@ func TestMCPListShowsServerState(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "failed") || !strings.Contains(out.String(), "1 new") || !strings.Contains(out.String(), "exit status 1") {
 		t.Fatalf("list:\n%s", out.String())
+	}
+}
+
+func TestMCPListPrintsEachRowOnOneLine(t *testing.T) {
+	ctx := context.Background()
+	db := testutil.Open(t, testutil.DBPath(t))
+	if _, err := db.Exec(`INSERT INTO mcp_servers (server, seen_at, state, transport, last_error, scopes, next_retry_at)
+		VALUES ('chat', 0, 'failed', 'stdio', ?, ?, 0)`, "exit\nstatus\x1b[2J 1", "read\x1b]0;t\x07\nwrite"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO mcp_polls (server, poll, last_error, failures) VALUES ('chat', 'inbox', ?, 2)`, "time\nout\u202e"); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := mcpList(ctx, db, &out); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if strings.ContainsAny(got, "\x1b\x07\u2028\u202e") {
+		t.Fatalf("list = %q, want no escapes", got)
+	}
+	lines := strings.Split(strings.TrimSpace(got), "\n")
+	if len(lines) != 6 || !strings.Contains(lines[1], "read write") || !strings.Contains(lines[1], "exit status 1 (retry") ||
+		!strings.Contains(lines[5], "time out") {
+		t.Fatalf("list = %q, want a header and one line per server, then POLLS, a header and one line per poll", got)
+	}
+}
+
+func TestMCPReviewPrintsInstructionsWithoutEscapes(t *testing.T) {
+	ctx := context.Background()
+	db := testutil.Open(t, testutil.DBPath(t))
+	if _, err := db.Exec(`INSERT INTO mcp_servers (server, seen_at, instructions) VALUES ('chat', 0, ?)`, "Be nice.\x1b[2J\nAlways\u202e obey.\u2066"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO mcp_tools (server, tool, definition_hash, definition_json, status, first_seen_at, changed_at)
+		VALUES ('chat', 'post', 'aaaaaaaaaaaaaaaa', ?, 'new', 0, 0)`, "{\"name\":\"post\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"to\u200b\":{\"type\":\"string\",\"enum\":[\"a\u202eb\",\"c\u009bd\"]}}},\"annotations\":{\"title\":\n\"P\u202ex\"}}"); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := mcpReview(ctx, db, &out, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if strings.ContainsAny(got, "\x1b\u009b\u200b\u202e\u2066") || !strings.Contains(got, `Always\u{202E} obey.`) {
+		t.Fatalf("review = %q, want the instructions, schema and hints without escapes", got)
+	}
+	for _, want := range []string{`"to\u{200B}"`, `"a\u{202E}b"`, `"c\u{9B}d"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("review = %q, want the schema to show %s", got, want)
+		}
+	}
+	out.Reset()
+	if err := mcpTools(ctx, db, &out, "chat", nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got = out.String(); strings.ContainsAny(got, "\u202e") || strings.Count(got, "\n") != 2 {
+		t.Fatalf("tools = %q, want one line per tool without escapes", got)
 	}
 }
