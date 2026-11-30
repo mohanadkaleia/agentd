@@ -358,7 +358,10 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   it is not found, and a match cut by the end of the previous passage is not counted again.
   Values under secret-looking keys and keychain references are redacted, and so are values that
   follow a secret-looking word or `Bearer` in a note, a passage or the last agent message; after an
-  `Authorization` or `Cookie` header the rest of the line is redacted. Results are paged at about
+  `Authorization` or `Cookie` header the rest of the line is redacted. An action's arguments and
+  result, a task's result and a pending approval's arguments are redacted the same way as a search
+  passage: by key, in every string and in key names; text that looks like JSON but does not decode
+  is withheld behind a marker, there and in the search. Results are paged at about
   12 KB, every result carries the time it was read, and a turn may make at most 20 read calls.
   When a question needs the task's whole context at once ("given everything you saw, why this
   flight?"), `get_task` with `ask` starts a **fork**: a read-only copy of the task's session that
