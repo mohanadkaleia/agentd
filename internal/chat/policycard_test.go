@@ -52,7 +52,7 @@ func TestEditOfALocalOnlyJobsPolicyIsWithheld(t *testing.T) {
 	edited := policy.Policy{Models: policy.ModelPolicy{LocalOnly: true}, Limits: policy.Limits{MaxLLMSpendUSD: 0.3}}
 	h.draftPolicy(clinic, policy.Policy{Models: policy.ModelPolicy{LocalOnly: true}, Limits: policy.Limits{MaxLLMSpendUSD: 0.5}})
 	b, _ := json.Marshal(map[string]any{"assignment_id": clinic, "policy": edited})
-	if r := h.command("/edit 1 " + string(b)); h.failed(r) || !strings.Contains(r.Text(), "~ budget: $0.00 -> $0.30") {
+	if r := h.command("/edit 1 " + string(b)); h.failed(r) || !strings.Contains(r.Text(), "~ budget: no limit -> $0.30") {
 		t.Fatalf("/edit = %q, want the budget line", r.Text())
 	}
 	_, turn := h.cloudTurn("what is new?")
