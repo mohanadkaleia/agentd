@@ -754,11 +754,8 @@ func (a *App) ownerOnly(p policy.Policy) error {
 	return nil
 }
 
-func (a *App) describeAssignment(args json.RawMessage) (string, string) {
-	in, _ := decodeAssignment(args)
-	s := in.Spec
-	var b strings.Builder
-	// Every line code writes comes first, before any text the drafting model wrote.
+// specTiers are the tiers a job's schedules, routes and obligations ask for, in that order.
+func specTiers(s Spec) []string {
 	var tiers []string
 	for _, sc := range s.Schedules {
 		tiers = append(tiers, sc.Tier)
@@ -769,7 +766,15 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 	for _, o := range s.Obligations {
 		tiers = append(tiers, o.Tier)
 	}
-	b.WriteString(a.modelToday(s.Policy, tiers...))
+	return tiers
+}
+
+func (a *App) describeAssignment(args json.RawMessage) (string, string) {
+	in, _ := decodeAssignment(args)
+	s := in.Spec
+	var b strings.Builder
+	// Every line code writes comes first, before any text the drafting model wrote.
+	b.WriteString(a.modelToday(s.Policy, specTiers(s)...))
 	free, ask := rules(s.Policy)
 	fmt.Fprintf(&b, "May do without asking: %s\n", list(free))
 	fmt.Fprintf(&b, "Needs your approval: %s\n", list(ask))
@@ -867,8 +872,15 @@ func (a *App) describePolicy(args json.RawMessage) (string, string) {
 	}
 	var b strings.Builder
 	if len(modelChanges(current.Policy.Models, in.Policy.Models)) > 0 {
-		// A preference can move the job to a cloud model; code says so before any change line.
-		b.WriteString(a.modelToday(in.Policy))
+		// A preference can move the job to a cloud model; code says so before any change
+		// line, with the model of each tier the job's own schedules, routes and obligations
+		// ask for.
+		stored, err := a.Export(context.Background(), in.AssignmentID)
+		if err != nil {
+			b.WriteString("Model today: unknown; the job's schedules and routes could not be read\n")
+		} else {
+			b.WriteString(a.modelToday(in.Policy, specTiers(stored)...))
+		}
 	}
 	for _, line := range policyChanges(current.Policy, in.Policy) {
 		b.WriteString(line + "\n")
@@ -904,7 +916,8 @@ func policyChanges(before, after policy.Policy) []string {
 		return unmarked
 	}
 	if b, a := before.Limits.MaxLLMSpendUSD, after.Limits.MaxLLMSpendUSD; b != a {
-		lines = append(lines, fmt.Sprintf("%s~ budget: $%.2f -> $%.2f", mark(a > b), b, a))
+		// A budget of 0 is no limit at all.
+		lines = append(lines, fmt.Sprintf("%s~ budget: %s -> %s", mark(b > 0 && (a <= 0 || a > b)), usd(b), usd(a)))
 	}
 	// A budget that resets more often lets the job spend more; one that never resets less.
 	if b, a := before.Limits.BudgetPeriod.Duration, after.Limits.BudgetPeriod.Duration; b != a {
@@ -968,6 +981,13 @@ func sortedKeys[V any](maps ...map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+func usd(v float64) string {
+	if v <= 0 {
+		return "no limit"
+	}
+	return fmt.Sprintf("$%.2f", v)
 }
 
 func period(d time.Duration) string {
