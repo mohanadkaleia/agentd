@@ -487,7 +487,7 @@ func (s *Service) checkDrafts(ctx context.Context, tx *sql.Tx, conv, turn, reply
 			return err
 		}
 		if status == "failed" || status == "denied" {
-			failures = append(failures, tool+": "+excerpt(scrubText(cause), 300))
+			failures = append(failures, tool+": "+excerpt(tools.Scrub(cause), 300))
 		} else {
 			drafted = true
 		}

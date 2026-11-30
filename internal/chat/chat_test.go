@@ -602,6 +602,20 @@ func TestMCPCommandListsServersAndNeverAddsFromChat(t *testing.T) {
 	}
 }
 
+// A server's last error may echo its URL or a token; /mcp shows it scrubbed.
+func TestMCPCommandScrubsAServersError(t *testing.T) {
+	w := newWorld(t)
+	if _, err := w.app.DB.Exec(`INSERT INTO mcp_servers (server, seen_at, state, last_error) VALUES ('files', 0, 'failed', ?)`,
+		"connect https://u:SECRET1@mcp.example: 401 token=SECRET2"); err != nil {
+		t.Fatal(err)
+	}
+	w.say("/mcp")
+	results := w.by(chat.System, chat.KindCommandResult)
+	if out := results[len(results)-1].Text(); strings.Contains(out, "SECRET") || !strings.Contains(out, "connect https://u:[redacted]@mcp.example") {
+		t.Fatalf("/mcp = %q, want the server's error with its secrets redacted", out)
+	}
+}
+
 // A database from before the rename keeps its chat assignment: the migration renames it
 // instead of a second one being created.
 func TestChatRenameMigrationKeepsTheAssignment(t *testing.T) {

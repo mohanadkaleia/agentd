@@ -200,7 +200,8 @@ func (s *Service) cardFor(ctx context.Context, e logs.Entry) (string, Card, stri
 			return "", Card{}, "", false, nil
 		}
 		conv, err := s.conversationFor(ctx, a, task)
-		return KindNotification, Card{Title: title, Text: text, Source: "agent", Severity: severity, AssignmentID: a.ID,
+		// A notification stored before agentd scrubbed them may still hold a secret.
+		return KindNotification, Card{Title: tools.Scrub(title), Text: tools.Scrub(text), Source: "agent", Severity: severity, AssignmentID: a.ID,
 			Assignment: a.Name, TaskID: task, Actions: []string{"open"}}, conv, err == nil, err
 	case e.Operation == "task.blocked":
 		var title, cause string
@@ -208,7 +209,7 @@ func (s *Service) cardFor(ctx context.Context, e logs.Entry) (string, Card, stri
 			e.ObjectID).Scan(&title, &cause); err != nil {
 			return "", Card{}, "", false, err
 		}
-		kind, c, conv, ok, err := report("Task blocked: "+title, scrubText(cause), "retry")
+		kind, c, conv, ok, err := report("Task blocked: "+title, tools.Scrub(cause), "retry")
 		c.TaskID = e.ObjectID
 		return kind, c, conv, ok, err
 	case e.Operation == "action.needs_reconciliation":
@@ -230,7 +231,7 @@ func (s *Service) cardFor(ctx context.Context, e logs.Entry) (string, Card, stri
 			Reason string `json:"reason"`
 		}
 		_ = json.Unmarshal(e.Payload, &p) // the reason is only shown; without it the card still reports the stop
-		return report("Emergency stop set", p.Reason+". Nothing runs until /unhalt.")
+		return report("Emergency stop set", tools.Scrub(p.Reason)+". Nothing runs until /unhalt.")
 	case e.Operation == "system.resumed":
 		return report("Emergency stop lifted", "Work continues.")
 	case e.Operation == "mcp.server_needs_auth" || e.Operation == "mcp.server_failed":
@@ -239,7 +240,7 @@ func (s *Service) cardFor(ctx context.Context, e logs.Entry) (string, Card, stri
 		}
 		_ = json.Unmarshal(e.Payload, &p) // the error text is only shown; without it the card still reports the state
 		state := strings.TrimPrefix(e.Operation, "mcp.server_")
-		return report(fmt.Sprintf("MCP server %s: %s", e.ObjectID, strings.ReplaceAll(state, "_", " ")), p.Error)
+		return report(fmt.Sprintf("MCP server %s: %s", e.ObjectID, strings.ReplaceAll(state, "_", " ")), tools.Scrub(p.Error))
 	}
 	return "", Card{}, "", false, nil
 }

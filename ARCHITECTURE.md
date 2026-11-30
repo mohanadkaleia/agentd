@@ -358,7 +358,31 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   it is not found, and a match cut by the end of the previous passage is not counted again.
   Values under secret-looking keys and keychain references are redacted, and so are values that
   follow a secret-looking word or `Bearer` in a note, a passage or the last agent message; after an
-  `Authorization` or `Cookie` header the rest of the line is redacted. An action's arguments and
+  `Authorization` or `Cookie` header the rest of the line is redacted. `auth`, `pwd` and `pass`
+  count as secret-looking only as a whole part of a key (`x-auth`, not `author` or `passenger`);
+  Azure's `AccountKey`, a presigned URL's `X-Amz-Signature` or `X-Goog-Signature`, and `key` or
+  `sig` as a query parameter (`?key=`, `&sig=`) count too, and so does an upper-case environment
+  variable ending in `_KEY=` or `_PAT=`; a `:` or `=` may be URL-encoded, and a value that opens
+  an object hides the rest of its line. The password in a URL's `user:password@` and in a curl
+  command's `-u user:password`, a password told in a sentence ("the password is ...", unless it is
+  only lowercase letters, like "incorrect"), a private key block, and bare GitHub, OpenAI,
+  Anthropic, Stripe, Slack, GitLab, npm, AWS and Google tokens and JWTs, found by their shape, are
+  redacted too. In JSON, the `value` or `values` next to a secret-looking `name` or `key`, in any
+  case (a header list, a parameter store entry), is redacted, a string that is itself JSON is
+  redacted as JSON, and a leading byte order mark or `)]}'` line does not stop text from being read
+  as JSON. A task's waiting reason, an MCP server's error on its card and in `/mcp`, and the
+  emergency stop's reason are scrubbed the same way wherever the chat shows them; the waiting and
+  stop reasons are scrubbed where the overview reads them, so `agentd status`, `/status`, `/show`
+  and the API dashboard show them scrubbed too. Every notification's title and body is scrubbed
+  when it is stored, so the phone and the chat card get the same text. This is best effort:
+  `pass` or `auth` as a plain word before a colon is taken for a key (`Boarding pass: AB12CD`,
+  `--- PASS:`); a capitalised word after "the password is" is redacted; a pair such as
+  `{"name":"Max tokens","value":...}` loses its value; so do `SORT_KEY=date` and `PRIMARY_KEY=id`
+  after an upper-case `*_KEY=`; a URL password of digits followed by `?` or `#` (`u:123?x@h`) is
+  taken for a port and kept; pretty-printed JSON inside plain prose, a lowercase-only password in
+  a sentence, a private key body that has only its END line, and tokens of other shapes still pass
+  (issue #81 tracks more formats). Notifications already pending when agentd is upgraded to this
+  scrubbing may go to the phone unscrubbed once; their chat cards are scrubbed. An action's arguments and
   result, a task's result, a blocked task's cause and a pending approval's arguments are redacted
   the same way as a search passage: by key, in every string and in key names; text that looks like
   JSON but does not decode is withheld behind a marker, there and in the search. Results are paged at about
@@ -635,7 +659,7 @@ The folders under `internal/` follow the boxes of the design diagram.
 | Projects, Responsibilities | `internal/assignments` | Project and Responsibility: creation, lifecycle, policy, state; the `update_state` tool. |
 | | `internal/assignments/outcomes` | Completion criteria evidence and automatic project completion. |
 | | `internal/assignments/watchdog` | Obligations: health from evidence, catch-up tasks and escalation. |
-| Tools | `internal/tools` | Tool interface and registry. |
+| Tools | `internal/tools` | Tool interface and registry, and text helpers (Flat, Scrub). |
 | | `internal/tools/gmail` | Gmail tools (search, read, draft, send), inbox watcher, OAuth. |
 | | `internal/tools/web` | `web_read`: one public page as text, with an address guard against local and private networks. |
 | | `internal/tools/portfolio` | `portfolio_positions`: read-only holdings from an owner-kept snapshot. |

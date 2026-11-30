@@ -105,6 +105,31 @@ func TestMissingToolBlocksTaskAfterBoundedWait(t *testing.T) {
 	}
 }
 
+// downMailbox is the mailbox while its server cannot connect, with an error that echoes a header.
+type downMailbox struct{ *tools.Mailbox }
+
+func (downMailbox) Pin() (string, string) { return "", "connect: Authorization: Bearer SECRET1" }
+
+func TestToolUnavailableNotificationIsScrubbed(t *testing.T) {
+	h := newHarness(t, airline.Script)
+	h.drain()
+	h.expectStatus(tasks.WaitingApproval)
+	h.tools = func(mb *tools.Mailbox) tools.Registry { return tools.NewRegistry(tools.WebSearch{}, downMailbox{mb}) }
+	h.restart()
+	h.decideOnly(true)
+	h.drain()
+	h.clock.Advance(h.app.Runner.ToolWait + time.Minute)
+	h.drain()
+	h.expectStatus(tasks.Blocked)
+	var title string
+	if err := h.db.QueryRow(`SELECT title FROM notifications WHERE dedup_key = ?`, "tool-unavailable:"+h.taskID).Scan(&title); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(title, "SECRET") || !strings.Contains(title, "connect: Authorization: [redacted]") {
+		t.Fatalf("notification title = %q, want the reason with its secret redacted", title)
+	}
+}
+
 func TestCrashedSendWithMissingToolBlocksUntilProviderConfirms(t *testing.T) {
 	h := newHarness(t, airline.Script)
 	h.app.Gateway.AfterExecute = func(a gateway.Action) {

@@ -61,7 +61,8 @@ func (o *Outbox) Notify(ctx context.Context, n Notification) (Result, error) {
 	if a.Notifications != nil {
 		rules = *a.Notifications
 	}
-	n.Title = tools.Flat(n.Title)
+	// A title or body may quote a tool's error, which may echo a token or a URL with a password.
+	n.Title, n.Body = tools.Flat(tools.Scrub(n.Title)), tools.Scrub(n.Body)
 	now := o.Now()
 	tx, err := o.DB.BeginTx(ctx, nil)
 	if err != nil {

@@ -396,3 +396,64 @@ func TestABlockedTasksCauseIsScrubbed(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPAndStopCardsAreScrubbed(t *testing.T) {
+	w := newCardWorld(t)
+	secret := "connect https://u:SECRET1@mcp.example/v1 with token=SECRET2"
+	for _, op := range []string{"mcp.server_needs_auth", "mcp.server_failed"} {
+		if err := logs.Record(w.ctx, w.app.DB, w.clock.Now(), "", "test", op, "files", map[string]string{"error": secret}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := system.Halt(w.ctx, w.app.DB, w.clock.Now(), "test", secret); err != nil {
+		t.Fatal(err)
+	}
+	w.project_()
+	cards := w.by(chat.System, chat.KindReport)
+	if len(cards) != 3 {
+		t.Fatalf("%d report cards, want three", len(cards))
+	}
+	for _, m := range cards {
+		if c := m.Card(); strings.Contains(c.Text, "SECRET") || !strings.Contains(c.Text, "connect https://u:[redacted]@mcp.example/v1") {
+			t.Errorf("card %q says %q, want its secrets redacted", c.Title, c.Text)
+		}
+	}
+	if text := w.command("/status").Text(); strings.Contains(text, "SECRET") || !strings.Contains(text, "token=[redacted]") {
+		t.Errorf("/status = %q, want the stop reason with its secrets redacted", text)
+	}
+	if text := w.command("/retry tsk_x").Text(); strings.Contains(text, "SECRET") || !strings.Contains(text, "token=[redacted]") {
+		t.Errorf("/retry during the stop = %q, want the stop reason with its secrets redacted", text)
+	}
+}
+
+// A notification stored before agentd scrubbed them may still hold a secret; its card does not.
+func TestAStoredNotificationsCardIsScrubbed(t *testing.T) {
+	w := newCardWorld(t)
+	project := w.project("refund", policy.Policy{})
+	w.exec(`INSERT INTO notifications (id, assignment_id, dedup_key, severity, title, body, status, created_at)
+		VALUES ('ntf-old', ?, 'k', 'action', 'Task blocked: token=SECRET1', 'see https://u:SECRET2@h.example', 'pending', ?)`,
+		project, w.clock.Now().UnixMilli())
+	if err := logs.Record(w.ctx, w.app.DB, w.clock.Now(), project, "test", "notification.pending", "ntf-old", nil); err != nil {
+		t.Fatal(err)
+	}
+	w.project_()
+	cards := w.by(chat.System, chat.KindNotification)
+	if len(cards) != 1 {
+		t.Fatalf("%d notification cards, want one", len(cards))
+	}
+	if c := cards[0].Card(); strings.Contains(c.Title+c.Text, "SECRET") || c.Title != "Task blocked: token=[redacted]" {
+		t.Fatalf("card = %q / %q, want its secrets redacted", c.Title, c.Text)
+	}
+	w.say("what happened?")
+	w.drainAll()
+	var seen bool
+	for _, m := range w.model.last().Messages {
+		if strings.Contains(m.Content, "SECRET") {
+			t.Fatalf("the turn's model saw a secret:\n%s", m.Content)
+		}
+		seen = seen || strings.Contains(m.Content, "token=[redacted]")
+	}
+	if !seen {
+		t.Fatal("the turn's model was not shown the notification")
+	}
+}

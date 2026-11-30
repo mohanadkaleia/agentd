@@ -1,0 +1,134 @@
+package tools
+
+import (
+	"strings"
+	"testing"
+)
+
+// The secrets below are fake: EXAMPLE values, only shaped like real ones where a rule needs it.
+func TestScrub(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"https://admin:EXAMPLEpw1@host.example/x", "https://admin:[redacted]@host.example/x"},
+		{"postgres://u:EXAMPLEpw1@db.example:5432/x", "postgres://u:[redacted]@db.example:5432/x"},
+		{"curl -u admin:EXAMPLEpw1 https://api.example", "curl -u admin:[redacted] https://api.example"},
+		{"GET https://maps.example/api?key=EXAMPLEkey1&q=1", "GET https://maps.example/api?key=[redacted]"},
+		{"auth: EXAMPLE1", "auth: [redacted]"},
+		{`{"auth":"EXAMPLE1"}`, `{"auth":[redacted]}`},
+		{"pwd=EXAMPLE1 and pass=EXAMPLE2", "pwd=[redacted] and pass=[redacted]"},
+		{"passphrase: EXAMPLE1", "passphrase: [redacted]"},
+		{"aws_access_key_id=EXAMPLE1", "aws_access_key_id=[redacted]"},
+		{"x-auth-header: EXAMPLE1", "x-auth-header: [redacted]"},
+		{"use ghp_EXAMPLE0123456789abcdefghijklmnopqrstu now", "use [redacted] now"},
+		{"github_pat_EXAMPLE0123456789abcdefghij", "[redacted]"},
+		{"sk-ant-api03-EXAMPLEabcdefghijklmnop", "[redacted]"},
+		{"key sk-proj-EXAMPLEabcdefghijklmnop.", "key [redacted]."},
+		{"id AKIAIOSFODNN7EXAMPLE", "id [redacted]"},
+		{"AIzaEXAMPLE0123456789abcdefghijklmnopqr", "[redacted]"},
+		{"jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJFWEFNUExFIn0.EXAMPLEsignatureEXAMPLE ok", "jwt [redacted] ok"},
+		{"the password is hunter2.", "the password is [redacted]."},
+		{"curl -uadmin:EXAMPLEpw1 x", "curl -uadmin:[redacted] x"},
+		{"curl -s --user=admin:EXAMPLEpw1 x", "curl -s --user=admin:[redacted] x"},
+		{"id AKIAIOSFODNN7EXAMPLE.", "id [redacted]."},
+		{"key -----BEGIN RSA PRIVATE KEY-----\nMIIEXAMPLE\n-----END RSA PRIVATE KEY----- done", "key [redacted] done"},
+		{"cut -----BEGIN PRIVATE KEY-----\nMIIEXAMPLE", "cut [redacted]"},
+		{"stripe sk_test_EXAMPLEEXAMPLE0000 and rk_test_EXAMPLEEXAMPLE0000", "stripe [redacted] and [redacted]"},
+		{"slack xoxb-EXAMPLE-0000", "slack [redacted]"},
+		{"gitlab glpat-EXAMPLEEXAMPLEEXAMPLE", "gitlab [redacted]"},
+		{"npm npm_EXAMPLE00000000000000000000000000000 ok", "npm [redacted] ok"},
+		{"AccountKey=EXAMPLE1;EndpointSuffix=core.windows.net", "AccountKey=[redacted]"},
+		{"https://b.example/o?X-Amz-Signature=EXAMPLE1", "https://b.example/o?X-Amz-Signature=[redacted]"},
+		{"https://b.example/o?x-goog-signature=EXAMPLE1", "https://b.example/o?x-goog-signature=[redacted]"},
+		{"https://a.example/c?sv=2020&sig=EXAMPLE1", "https://a.example/c?sv=2020&sig=[redacted]"},
+		{"STRIPE_KEY=EXAMPLE1 and GH_PAT=EXAMPLE2", "STRIPE_KEY=[redacted] and GH_PAT=[redacted]"},
+		{"The passcode was: EXAMPLE", "The passcode was: [redacted]"},
+		{"api_key%3DEXAMPLE1%26x%3D1", "api_key%3D[redacted]"},
+		{`Result: {"token": {"value": "EXAMPLE1"}}`, `Result: {"token": [redacted]`},
+		{"Authorization: Bearer EXAMPLE1\nnext line", "Authorization: [redacted]\nnext line"},
+	} {
+		if got := Scrub(tc.in); got != tc.want {
+			t.Errorf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	for _, in := range []string{
+		"I asked for authorization from the owner.", "passenger: Jane", "passport: X1", "authored: Jane", "author: Jane",
+		"https://example.com:8080/a@b", "https://example.com/@user", "mailto:a@b.c",
+		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFQ==", "desk-abcdefghijklmnopqrstuvwxyz", "compass=north", "bypass: true",
+		"http://localhost:3000?email=jane@example.com", "https://h:8080/p#a@b", "docker run -u 1000:1000 img", "curl https://x-ua.example/a:b",
+		"ASIAPACIFICHEADQUARTERS", "-----BEGIN CERTIFICATE-----\nMIIEXAMPLE\n-----END CERTIFICATE-----",
+		"account keys are rotated monthly", "signature: Best regards, Jane", "design=1", "https://a.example/?signup=1",
+		"PRIMARY KEY (id)", "sort_key: date", "idempotency_key=abc", "SORT_KEY: date",
+		"passages: 5", "the password is incorrect.", "the password is required", "The basic idea is to use a token to digest the page.",
+	} {
+		if got := Scrub(in); got != in {
+			t.Errorf("Scrub(%q) = %q, want it unchanged", in, got)
+		}
+	}
+}
+
+// Each of these rows is also scrubbed twice, to show a second pass changes nothing.
+func TestScrubIsStable(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{`the password is 'correct horse battery staple' ok`, "the password is [redacted] ok"},
+		{`the password is "hunter 2X9q" ok`, "the password is [redacted] ok"},
+		{"the password is hunter2.", "the password is [redacted]."},
+		{"curl \\\n  -u admin:EXAMPLEpw1 \\\n  https://x", "curl \\\n  -u admin:[redacted] \\\n  https://x"},
+		{"curl -X POST https://x \\\n  -u admin:EXAMPLEpw1", "curl -X POST https://x \\\n  -u admin:[redacted]"},
+		{"curl x \\\r\n -u a:EXAMPLEpw1", "curl x \\\r\n -u a:[redacted]"},
+		{"curl -u admin:EXAMPLEpw1 x", "curl -u admin:[redacted] x"},
+		{"curl -uadmin:EXAMPLEpw1 x", "curl -uadmin:[redacted] x"},
+		{"curl -s --user=admin:EXAMPLEpw1 x", "curl -s --user=admin:[redacted] x"},
+		{"postgres://u:p#EXAMPLEpw1@db/x", "postgres://u:[redacted]@db/x"},
+		{"https://u:pa?EXAMPLEpw1@host/x", "https://u:[redacted]@host/x"},
+		{"https://admin:EXAMPLEpw1@host", "https://admin:[redacted]@host"},
+		{"xoxb-1234567890-abcdef", "[redacted]"},
+		{"xoxp-1234567890-abc", "[redacted]"},
+		{"xoxe-1-abcdefghijkl", "[redacted]"},
+		{"xoxs-1234567890ab", "[redacted]"},
+		{"a -----BEGIN PGP PRIVATE KEY BLOCK-----\nEXAMPLE\n-----END PGP PRIVATE KEY BLOCK----- b", "a [redacted] b"},
+		{"-----begin private key-----\nEXAMPLE\n-----end private key----- b", "[redacted] b"},
+		{"-----BEGIN RSA PRIVATE KEY-----\nEXAMPLE cut", "[redacted]"},
+		// Readable.
+		{"the password is incorrect.", "the password is incorrect."},
+		{"docker run -u 1000:1000 img", "docker run -u 1000:1000 img"},
+		{"curl https://x\nssh -u a:b", "curl https://x\nssh -u a:b"},
+		{"http://localhost:3000?email=jane@example.com", "http://localhost:3000?email=jane@example.com"},
+		{"http://localhost:3000#a@b", "http://localhost:3000#a@b"},
+		{"https://h:8080/p#a@b", "https://h:8080/p#a@b"},
+		{"http://localhost:3000/x?email=a@b", "http://localhost:3000/x?email=a@b"},
+		{"mailto:a@b.c", "mailto:a@b.c"},
+		{"https://example.com/@user", "https://example.com/@user"},
+		{"xoxo-hugs-and-kisses-to-all", "xoxo-hugs-and-kisses-to-all"},
+		{"-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----", "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"},
+		{"-----BEGIN PGP PUBLIC KEY BLOCK-----\nX", "-----BEGIN PGP PUBLIC KEY BLOCK-----\nX"},
+	} {
+		got := Scrub(tc.in)
+		if got != tc.want {
+			t.Errorf("Scrub(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if again := Scrub(got); again != got {
+			t.Errorf("Scrub(Scrub(%q)) = %q, want %q", tc.in, again, got)
+		}
+	}
+}
+
+func TestSecretKey(t *testing.T) {
+	for key, want := range map[string]bool{
+		"auth": true, "pwd": true, "pass": true, "aws_access_key_id": true, "x-auth": true, "passphrase": true, "api_key": true,
+		"Authorization": true, "author": false, "passenger": false, "passport": false, "passages": false, "authored": false,
+		"oauth": false, "bypass": false, "key": false, "name": false, "AccountKey": true, "X-Amz-Signature": true, "signature": false,
+	} {
+		if got := SecretKey(key); got != want {
+			t.Errorf("SecretKey(%q) = %v, want %v", key, got, want)
+		}
+	}
+}
+
+func BenchmarkScrub(b *testing.B) {
+	line := "Reading the page about flights and refunds; token count 5, https://example.com/a?b=c passenger info, " +
+		"author: Jane, the password is required. {\"note\": \"ok\"} eyJ.short sk-short AKIA "
+	s := strings.Repeat(line, (1<<20)/len(line)+1)[:1<<20]
+	b.SetBytes(int64(len(s)))
+	for b.Loop() {
+		Scrub(s)
+	}
+}

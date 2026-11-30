@@ -138,7 +138,7 @@ func (s *Service) command(ctx context.Context, conv, channel, line string) (stri
 		if st, err := system.Get(ctx, s.DB); err != nil {
 			return "", nil, err
 		} else if st.Halted {
-			return "", nil, fmt.Errorf("the emergency stop is on (%s); /unhalt first", st.Reason)
+			return "", nil, fmt.Errorf("the emergency stop is on (%s); /unhalt first", tools.Scrub(st.Reason))
 		}
 	}
 	c.args = fields[1:]
@@ -203,7 +203,7 @@ func (s *Service) cmdStatus(ctx context.Context, c call) (string, error) {
 	if st, err := system.Get(ctx, s.DB); err != nil {
 		return "", err
 	} else if st.Halted {
-		fmt.Fprintf(&b, "EMERGENCY STOP is on (%s). /unhalt to lift it.\n", st.Reason)
+		fmt.Fprintf(&b, "EMERGENCY STOP is on (%s). /unhalt to lift it.\n", tools.Scrub(st.Reason))
 	}
 	ids, err := s.liveAssignments(ctx)
 	if err != nil {
@@ -337,7 +337,7 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 			return "", err
 		}
 		c.from(assignment)
-		fmt.Fprintf(&b, "%s blocked: %s (%s) /retry %s\n", id, tools.Flat(title), excerpt(tools.Flat(scrubText(cause)), 200), id)
+		fmt.Fprintf(&b, "%s blocked: %s (%s) /retry %s\n", id, tools.Flat(title), excerpt(tools.Flat(tools.Scrub(cause)), 200), id)
 	}
 	if b.Len() == 0 {
 		return "Nothing is waiting on you.", rows.Err()
@@ -465,7 +465,7 @@ func (s *Service) cmdMCP(ctx context.Context, c call) (string, error) {
 			fmt.Fprintf(&b, ", %d to review (agentd mcp review %s)", waiting, name)
 		}
 		if detail != "" && state != "needs_review" {
-			fmt.Fprintf(&b, "  %s", detail)
+			fmt.Fprintf(&b, "  %s", tools.Scrub(detail))
 		}
 		b.WriteString("\n")
 	}

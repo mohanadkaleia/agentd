@@ -152,3 +152,27 @@ func TestCodeBuiltTitleIsStoredOnOneLine(t *testing.T) {
 		t.Fatalf("stored title = %q, want it on one line", title)
 	}
 }
+
+// A notification's text may quote a tool's error; it is stored, and so sent, without its secrets.
+func TestNotificationIsStoredAndSentScrubbed(t *testing.T) {
+	o, clock, id := setup(t)
+	r, err := o.Notify(context.Background(), notify.Notification{AssignmentID: id, DedupKey: "k", Severity: assignments.SeverityAction,
+		Title: "Feed failing: Authorization: Bearer SECRET1", Body: "it said ghp_SECRETEXAMPLE0123456789abcdefghijklmn and token=SECRET2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var title, body string
+	if err := o.DB.QueryRow(`SELECT title, body FROM notifications WHERE id = ?`, r.ID).Scan(&title, &body); err != nil {
+		t.Fatal(err)
+	}
+	p := &phone{}
+	deliver(t, deliverer(o, clock, p))
+	if len(p.got) != 1 {
+		t.Fatalf("delivered %d, want 1", len(p.got))
+	}
+	for name, text := range map[string]string{"stored title": title, "stored body": body, "sent title": p.got[0].Title, "sent body": p.got[0].Body} {
+		if strings.Contains(text, "SECRET") || !strings.Contains(text, "[redacted]") {
+			t.Errorf("%s = %q, want its secrets redacted", name, text)
+		}
+	}
+}
