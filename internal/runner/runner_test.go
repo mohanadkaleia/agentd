@@ -6,15 +6,21 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"reflect"
 	goruntime "runtime"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"agentd/internal/app"
+	"agentd/internal/ask"
 	"agentd/internal/gateway"
 	"agentd/internal/llm"
 	"agentd/internal/llm/scripted"
+	"agentd/internal/policy"
+	"agentd/internal/runner"
 	"agentd/internal/tasks"
 	"agentd/internal/testutil"
 	"agentd/internal/testutil/airline"
@@ -405,5 +411,168 @@ func TestRefusalIsRetriedNotTreatedAsCompletion(t *testing.T) {
 	}
 	if msgs != 2 {
 		t.Fatalf("checkpointed messages = %d, want only system+user (refusal not persisted)", msgs)
+	}
+}
+
+// sharedIDScript makes one reply with a call of name for each of args, all with id "1",
+// then finishes.
+func sharedIDScript(name string, args ...string) scripted.Provider {
+	return func(req llm.Request) llm.Message {
+		for _, m := range req.Messages {
+			if len(m.ToolCalls) > 0 {
+				return llm.Message{Content: "done"}
+			}
+		}
+		var calls []llm.ToolCall
+		for _, a := range args {
+			calls = append(calls, llm.ToolCall{ID: "1", Name: name, Arguments: json.RawMessage(a)})
+		}
+		return llm.Message{ToolCalls: calls}
+	}
+}
+
+// countingSearch is web_search that counts its runs by query. When stop reports true for
+// a query, the attempt ends before that query's action is prepared.
+type countingSearch struct {
+	tools.WebSearch
+	ran  map[string]int
+	stop func(query string) bool
+}
+
+func searched(args json.RawMessage) string {
+	var in struct {
+		Query string `json:"query"`
+	}
+	_ = json.Unmarshal(args, &in) // a query that does not parse is counted as ""
+	return in.Query
+}
+
+func (s countingSearch) Resource(args json.RawMessage) (string, error) {
+	if s.stop != nil && s.stop(searched(args)) {
+		goruntime.Goexit()
+	}
+	return s.WebSearch.Resource(args)
+}
+
+func (s countingSearch) Execute(ctx context.Context, call tools.Invocation) (tools.Result, error) {
+	s.ran[searched(call.Arguments)]++
+	return s.WebSearch.Execute(ctx, call)
+}
+
+func TestCallsSharingAnIDInOneReplyEachRun(t *testing.T) {
+	h := newHarness(t, sharedIDScript("web_search", `{"query":"a"}`, `{"query":"b"}`))
+	ran := map[string]int{}
+	h.tools = func(m *tools.Mailbox) tools.Registry { return tools.NewRegistry(countingSearch{ran: ran}, m) }
+	h.restart()
+	h.drain()
+	if ran["a"] != 1 || ran["b"] != 1 {
+		t.Fatalf("searches run = %v, want each query once", ran)
+	}
+	if got := h.actionStatuses("web_search"); len(got) != 2 {
+		t.Fatalf("web_search actions = %v, want two", got)
+	}
+}
+
+func TestCallSharingAnIDRunsAfterARestart(t *testing.T) {
+	h := newHarness(t, sharedIDScript("web_search", `{"query":"a"}`, `{"query":"b"}`))
+	ran, stopped := map[string]int{}, false
+	stop := func(q string) bool {
+		if q == "b" && !stopped {
+			stopped = true
+			return true
+		}
+		return false
+	}
+	h.tools = func(m *tools.Mailbox) tools.Registry {
+		return tools.NewRegistry(countingSearch{ran: ran, stop: stop}, m)
+	}
+	h.restart()
+	crashed := make(chan struct{})
+	go func() {
+		defer close(crashed)
+		_, _ = h.app.Runner.RunOnce(context.Background(), "doomed") // never returns when stop ends the goroutine, as a crash would
+	}()
+	<-crashed
+	if ran["a"] != 1 || ran["b"] != 0 {
+		t.Fatalf("before the restart searches run = %v, want a once and b not yet", ran)
+	}
+
+	h.restart()
+	h.clock.Advance(h.app.Runner.LeaseTTL + time.Second)
+	h.drain()
+	if !stopped || ran["a"] != 1 || ran["b"] != 1 {
+		t.Fatalf("stopped before b: %v, searches run = %v; want each query once", stopped, ran)
+	}
+}
+
+func TestQuestionsSharingAnIDInOneReplyAreAskedApart(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t, sharedIDScript(ask.Name, `{"question":"Which card?"}`, `{"question":"Which day?"}`))
+	asking := airline.Policy
+	asking.Tools = map[string]policy.Rule{ask.Name: {Mode: policy.Allow}}
+	for name, rule := range airline.Policy.Tools {
+		asking.Tools[name] = rule
+	}
+	if _, err := h.app.Assignments.SetPolicy(ctx, h.assignmentID, asking, "test"); err != nil {
+		t.Fatal(err)
+	}
+	answers := map[string]string{"Which card?": "The Visa.", "Which day?": "On Monday."}
+	for range answers {
+		h.drain()
+		h.expectStatus(tasks.WaitingEvent)
+		open, err := ask.OpenFor(ctx, h.db, h.assignmentID)
+		if err != nil || len(open) != 1 {
+			t.Fatalf("open questions = %v, %v; want one", open, err)
+		}
+		if _, err := ask.Answer(ctx, h.db, h.clock.Now(), open[0].ID, answers[open[0].Question], "owner"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.drain()
+
+	msgs, err := h.app.Runner.Transcript(ctx, h.taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folded := append(msgs[:len(msgs):len(msgs)],
+		llm.Message{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{{ID: "c9", Name: "read", Arguments: json.RawMessage(`{}`)}}},
+		llm.Message{Role: llm.RoleTool, ToolCallID: "c9", Content: "r9"},
+		llm.Message{Role: llm.RoleSummary, Content: "S", KeepFrom: len(msgs)})
+	view := runner.View(folded)
+	for question, answer := range answers {
+		call := strconv.Quote(ask.Name) + " with " + strconv.Quote(`{"question":"`+question+`"}`)
+		kept := 0
+		for _, m := range view {
+			if strings.HasPrefix(m.Content, "An answer from the owner") && strings.Contains(m.Content, call) && strings.Contains(m.Content, answer) {
+				kept++
+			}
+		}
+		if kept != 1 {
+			t.Fatalf("view holds the answer %q beside its question %q %d times, want once:\n%+v", answer, question, kept, view)
+		}
+	}
+}
+
+func TestUniqueCallIDs(t *testing.T) {
+	for _, tc := range []struct {
+		ids, want []string
+	}{
+		{[]string{"1", "1"}, []string{"1", "1_2"}},
+		{[]string{"1", "1", "1_2"}, []string{"1", "1_2", "1_2_2"}},
+		{[]string{"a", "b"}, []string{"a", "b"}},
+		{[]string{"", ""}, []string{"", "_2"}},
+	} {
+		calls := make([]llm.ToolCall, len(tc.ids))
+		for i, id := range tc.ids {
+			calls[i] = llm.ToolCall{ID: id, Name: "web_search"}
+		}
+		runner.UniqueCallIDs(calls)
+		got := make([]string, len(calls))
+		for i, c := range calls {
+			got[i] = c.ID
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("ids %q became %q, want %q", tc.ids, got, tc.want)
+		}
 	}
 }

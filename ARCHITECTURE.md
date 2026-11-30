@@ -154,7 +154,7 @@ Each layer removes work before the next, more expensive one:
 | Routes | Deterministic payload match | Model calls on irrelevant events. |
 | Grouping | `coalesce_field` + one open task per key | Ten updates about one thing becoming ten investigations. Events grouped before a run starts are in its opening messages; events grouped mid-run must be read (`task_events`) before the task may finish. |
 | Tasks | `origin_key` on every system-created task | Duplicate tasks from retries, restarts or repeated schedule fires. |
-| Runner | Checkpointed runs; restarts resume, never replay. Once a run's request passes 200 KB, its older steps are shown to the model as one stored summary (a `summary` row of the run with the index its full steps resume from), with the opening, the owner's notes word for word, a count by code of the tool calls no longer shown and the newest steps in full; the stored transcript is never trimmed, and a restart reuses the stored summary | Re-asking the model for steps already taken; a long task failing because its transcript no longer fits the model, or paying for the whole transcript on every step; a second summary after a restart. |
+| Runner | Checkpointed runs; restarts resume, never replay. A call id repeated within one model reply is renamed before the reply is stored, so each call gets its own action. Once a run's request passes 200 KB, its older steps are shown to the model as one stored summary (a `summary` row of the run with the index its full steps resume from), with the opening, the owner's notes word for word, a count by code of the tool calls no longer shown and the newest steps in full; the stored transcript is never trimmed, and a restart reuses the stored summary | Re-asking the model for steps already taken; a call never running, or taking another call's result, because a model reused an id; a long task failing because its transcript no longer fits the model, or paying for the whole transcript on every step; a second summary after a restart. |
 | Gateway | Action ledger + reconcile before retry | Repeating a side effect whose outcome is unknown. |
 | Outbox | Dedup key within a window, severity floor, daily cap | Alerting the user twice about the same issue, or too often. |
 | Budget | Worst-case cost reserved atomically before each call, settled with the real cost after | Runaway spend, including several workers each passing the check at once; the responsibility pauses and resumes itself next period. |
@@ -580,7 +580,7 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   data. An owner's note is kept word for word, and so is an `ask_owner` answer: it is shown as a
   message of its own, written by code, with the call it answers. A summary line that starts like
   one of agentd's own lines (the count, a note, a retry note, an answer or the summary label) is
-  dropped before the summary is stored, whatever its case, markup or invisible characters;
+  dropped before the summary is stored, whatever its case, markup, invisible characters or non-spacing and enclosing marks;
   look-alike letters and copies in mid-line are not caught, and the label the summary is shown
   under is the real defence. A single step larger than the threshold is still sent whole, and
   agentd still does not know a local model's context size. A summary that is refused, empty or cut at its length limit is not stored; the attempt is

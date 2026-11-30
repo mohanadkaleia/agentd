@@ -13,5 +13,7 @@ func (r *Runner) DeliverNotes(ctx context.Context, lease tasks.Lease, runID stri
 var (
 	CutPoint           = cutPoint
 	SummaryRequest     = summaryRequest
+	ToolCalls          = toolCalls
+	UniqueCallIDs      = uniqueCallIDs
 	WithoutAgentdLines = withoutAgentdLines
 )

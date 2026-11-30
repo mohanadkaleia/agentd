@@ -83,18 +83,21 @@ func View(msgs []llm.Message) []llm.Message {
 	view := append([]llm.Message{}, msgs[:start]...)
 	// A call id names a call only within its step: a provider may number each reply's calls
 	// from 1, so a result is paired only with the calls of the model reply before it.
-	var step map[string]llm.ToolCall
+	var step map[string][]llm.ToolCall
 	for _, m := range msgs[start:keepFrom] {
 		switch {
 		case m.Role == llm.RoleAssistant:
-			step = map[string]llm.ToolCall{}
+			step = map[string][]llm.ToolCall{}
 			for _, c := range m.ToolCalls {
-				step[c.ID] = c
+				step[c.ID] = append(step[c.ID], c)
 			}
 		case ownersWords(m):
 			view = append(view, m)
-		case m.Role == llm.RoleTool && m.Owner:
-			call, ok := step[m.ToolCallID]
+		case m.Role == llm.RoleTool:
+			call, ok := first(step, m.ToolCallID)
+			if !m.Owner {
+				continue
+			}
 			if !ok {
 				call = llm.ToolCall{Name: "(unknown)", Arguments: json.RawMessage("(unknown)")}
 			}
@@ -113,6 +116,17 @@ func View(msgs []llm.Message) []llm.Message {
 	return view
 }
 
+// first removes and returns the earliest unanswered call with id.
+func first[T any](step map[string][]T, id string) (T, bool) {
+	q := step[id]
+	if len(q) == 0 {
+		var zero T
+		return zero, false
+	}
+	step[id] = q[1:]
+	return q[0], true
+}
+
 // ownerAnswer is the message that shows an owner's answer from a folded step: the call it
 // answers, quoted, and the tool's result word for word.
 func ownerAnswer(call llm.ToolCall, result string) llm.Message {
@@ -127,23 +141,22 @@ func ownerAnswer(call llm.ToolCall, result string) llm.Message {
 // written out.
 func toolCalls(msgs []llm.Message) string {
 	counts, succeeded := map[string]int{}, map[string]int{}
-	var step map[string]string // the names of the step's calls not yet counted as succeeded, by id
+	var step map[string][]string // the names of the step's calls not yet answered, by id
 	for _, m := range msgs {
 		switch m.Role {
 		case llm.RoleAssistant:
-			step = map[string]string{}
+			step = map[string][]string{}
 			for _, c := range m.ToolCalls {
 				name := c.Name
 				if !plainName(name) {
 					name = "(unnamed)"
 				}
 				counts[name]++
-				step[c.ID] = name
+				step[c.ID] = append(step[c.ID], name)
 			}
 		case llm.RoleTool:
-			if name, ok := step[m.ToolCallID]; ok && !isError(m.Content) {
+			if name, ok := first(step, m.ToolCallID); ok && !isError(m.Content) {
 				succeeded[name]++
-				delete(step, m.ToolCallID)
 			}
 		}
 	}
@@ -171,10 +184,10 @@ func isError(result string) bool {
 }
 
 // withoutAgentdLines drops every line of a summary that starts like a line agentd writes
-// into a run's view, whatever its case, markup, punctuation or invisible characters, so a
-// summary cannot pass for a count, a note, an answer or a label. Look-alike letters and
-// copies in mid-line are not caught; the label the summary is shown under is the defence
-// against those.
+// into a run's view, whatever its case, markup, punctuation, invisible characters or
+// non-spacing and enclosing marks, so a summary cannot pass for a count, a note, an answer
+// or a label. Look-alike letters and copies in mid-line are not caught; the label the
+// summary is shown under is the defence against those.
 func withoutAgentdLines(text string) string {
 	starts := []string{normal(NotePrefix), "a person reviewed this task", "tool calls made in the steps no longer shown",
 		"summary of the earlier steps of this task", "an answer from the owner", "the owner s answer"}
@@ -192,14 +205,15 @@ func withoutAgentdLines(text string) string {
 	return strings.TrimSpace(strings.Join(kept, "\n"))
 }
 
-// normal is s in lower case without zero-width characters, with every run of characters
-// that are not letters turned into one space, and trimmed.
+// normal is s in lower case without invisible characters or non-spacing and enclosing
+// marks, with every run of characters that are not letters turned into one space, and
+// trimmed.
 func normal(s string) string {
 	var b strings.Builder
 	gap := false
 	for _, c := range strings.ToLower(s) {
 		switch {
-		case c >= '\u200b' && c <= '\u200d', c == '\u2060', c == '\ufeff':
+		case unicode.In(c, unicode.Cf, unicode.Mn, unicode.Me, unicode.Other_Default_Ignorable_Code_Point):
 		case unicode.IsLetter(c):
 			if gap && b.Len() > 0 {
 				b.WriteByte(' ')
