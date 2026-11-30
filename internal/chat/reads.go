@@ -885,8 +885,8 @@ func redact(raw json.RawMessage, limit int) json.RawMessage {
 
 // scrub replaces values under secret-looking keys and secret references with a marker,
 // and scrubs every string and key name. Keys that scrub to the same text become one entry.
-// A header list's {"name": "Authorization", "value": ...} hides its value; a string that is
-// itself JSON is scrubbed as JSON and re-encoded.
+// A header list's {"name": "Authorization", "value": ...} hides its value or values, in any
+// case of the field names; a string that is itself JSON is scrubbed as JSON and re-encoded.
 func scrub(v any) any {
 	switch v := v.(type) {
 	case string:
@@ -910,8 +910,12 @@ func scrub(v any) any {
 			}
 			out[tools.Scrub(k)] = scrub(val)
 		}
-		if _, ok := v["value"]; ok && (secretName(v["name"]) || secretName(v["key"])) {
-			out["value"] = "[redacted]"
+		if secretName(v) {
+			for k := range v {
+				if strings.EqualFold(k, "value") || strings.EqualFold(k, "values") {
+					out[tools.Scrub(k)] = "[redacted]"
+				}
+			}
 		}
 		return out
 	case []any:
@@ -922,9 +926,14 @@ func scrub(v any) any {
 	return v
 }
 
-func secretName(v any) bool {
-	s, ok := v.(string)
-	return ok && tools.SecretKey(s)
+// secretName reports whether a map's name or key field, in any case, names a secret.
+func secretName(m map[string]any) bool {
+	for k, v := range m {
+		if s, ok := v.(string); ok && (strings.EqualFold(k, "name") || strings.EqualFold(k, "key")) && tools.SecretKey(s) {
+			return true
+		}
+	}
+	return false
 }
 
 func strings1(rows *sql.Rows) ([]string, error) {

@@ -421,4 +421,7 @@ func TestMCPAndStopCardsAreScrubbed(t *testing.T) {
 	if text := w.command("/status").Text(); strings.Contains(text, "SECRET") || !strings.Contains(text, "token=[redacted]") {
 		t.Errorf("/status = %q, want the stop reason with its secrets redacted", text)
 	}
+	if text := w.command("/retry tsk_x").Text(); strings.Contains(text, "SECRET") || !strings.Contains(text, "token=[redacted]") {
+		t.Errorf("/retry during the stop = %q, want the stop reason with its secrets redacted", text)
+	}
 }

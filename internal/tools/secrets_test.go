@@ -25,7 +25,21 @@ func TestScrub(t *testing.T) {
 		{"id AKIAIOSFODNN7EXAMPLE", "id [redacted]"},
 		{"AIzaEXAMPLE0123456789abcdefghijklmnopqr", "[redacted]"},
 		{"jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJFWEFNUExFIn0.EXAMPLEsignatureEXAMPLE ok", "jwt [redacted] ok"},
-		{"the password is hunter2.", "the password is [redacted]"},
+		{"the password is hunter2.", "the password is [redacted]."},
+		{"curl -uadmin:EXAMPLEpw1 x", "curl -uadmin:[redacted] x"},
+		{"curl -s --user=admin:EXAMPLEpw1 x", "curl -s --user=admin:[redacted] x"},
+		{"id AKIAIOSFODNN7EXAMPLE.", "id [redacted]."},
+		{"key -----BEGIN RSA PRIVATE KEY-----\nMIIEXAMPLE\n-----END RSA PRIVATE KEY----- done", "key [redacted] done"},
+		{"cut -----BEGIN PRIVATE KEY-----\nMIIEXAMPLE", "cut [redacted]"},
+		{"stripe sk_test_EXAMPLEEXAMPLE0000 and rk_test_EXAMPLEEXAMPLE0000", "stripe [redacted] and [redacted]"},
+		{"slack xoxb-EXAMPLE-0000", "slack [redacted]"},
+		{"gitlab glpat-EXAMPLEEXAMPLEEXAMPLE", "gitlab [redacted]"},
+		{"npm npm_EXAMPLE00000000000000000000000000000 ok", "npm [redacted] ok"},
+		{"AccountKey=EXAMPLE1;EndpointSuffix=core.windows.net", "AccountKey=[redacted]"},
+		{"https://b.example/o?X-Amz-Signature=EXAMPLE1", "https://b.example/o?X-Amz-Signature=[redacted]"},
+		{"https://b.example/o?x-goog-signature=EXAMPLE1", "https://b.example/o?x-goog-signature=[redacted]"},
+		{"https://a.example/c?sv=2020&sig=EXAMPLE1", "https://a.example/c?sv=2020&sig=[redacted]"},
+		{"STRIPE_KEY=EXAMPLE1 and GH_PAT=EXAMPLE2", "STRIPE_KEY=[redacted] and GH_PAT=[redacted]"},
 		{"The passcode was: EXAMPLE", "The passcode was: [redacted]"},
 		{"api_key%3DEXAMPLE1%26x%3D1", "api_key%3D[redacted]"},
 		{`Result: {"token": {"value": "EXAMPLE1"}}`, `Result: {"token": [redacted]`},
@@ -39,6 +53,10 @@ func TestScrub(t *testing.T) {
 		"I asked for authorization from the owner.", "passenger: Jane", "passport: X1", "authored: Jane", "author: Jane",
 		"https://example.com:8080/a@b", "https://example.com/@user", "mailto:a@b.c",
 		"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFQ==", "desk-abcdefghijklmnopqrstuvwxyz", "compass=north", "bypass: true",
+		"http://localhost:3000?email=jane@example.com", "https://h:8080/p#a@b", "docker run -u 1000:1000 img", "curl https://x-ua.example/a:b",
+		"ASIAPACIFICHEADQUARTERS", "-----BEGIN CERTIFICATE-----\nMIIEXAMPLE\n-----END CERTIFICATE-----",
+		"account keys are rotated monthly", "signature: Best regards, Jane", "design=1", "https://a.example/?signup=1",
+		"PRIMARY KEY (id)", "sort_key: date", "idempotency_key=abc", "SORT_KEY: date",
 		"passages: 5", "the password is incorrect.", "the password is required", "The basic idea is to use a token to digest the page.",
 	} {
 		if got := Scrub(in); got != in {
@@ -51,7 +69,7 @@ func TestSecretKey(t *testing.T) {
 	for key, want := range map[string]bool{
 		"auth": true, "pwd": true, "pass": true, "aws_access_key_id": true, "x-auth": true, "passphrase": true, "api_key": true,
 		"Authorization": true, "author": false, "passenger": false, "passport": false, "passages": false, "authored": false,
-		"oauth": false, "bypass": false, "key": false, "name": false,
+		"oauth": false, "bypass": false, "key": false, "name": false, "AccountKey": true, "X-Amz-Signature": true, "signature": false,
 	} {
 		if got := SecretKey(key); got != want {
 			t.Errorf("SecretKey(%q) = %v, want %v", key, got, want)

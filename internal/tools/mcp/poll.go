@@ -15,6 +15,7 @@ import (
 	"agentd/internal/logs"
 	"agentd/internal/scheduler"
 	"agentd/internal/state/system"
+	"agentd/internal/tools"
 )
 
 const (
@@ -170,7 +171,7 @@ func (s *Server) pollFailed(ctx context.Context, p Poll, cause error) int {
 		if err := s.store.notifyRouted(ctx, p.Event.Source, "mcp-poll-failing:"+s.Name+":"+p.key(),
 			fmt.Sprintf("Feed %s/%s is failing", s.Name, p.key()),
 			fmt.Sprintf("Polling %s has failed %d times in a row (%s), so new %s events are not arriving. That is a broken feed, not a quiet one.",
-				p.Tool, failures, truncate(cause.Error(), 200), p.Event.Source)); err != nil {
+				p.Tool, failures, truncate(tools.Scrub(cause.Error()), 200), p.Event.Source)); err != nil {
 			s.log.Error("mcp poll notification", "err", err)
 		}
 	}

@@ -465,7 +465,7 @@ func (s *Service) cmdMCP(ctx context.Context, c call) (string, error) {
 			fmt.Fprintf(&b, ", %d to review (agentd mcp review %s)", waiting, name)
 		}
 		if detail != "" && state != "needs_review" {
-			fmt.Fprintf(&b, "  %s", detail)
+			fmt.Fprintf(&b, "  %s", tools.Scrub(detail))
 		}
 		b.WriteString("\n")
 	}

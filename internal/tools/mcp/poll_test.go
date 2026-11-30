@@ -194,6 +194,25 @@ func TestFailingFeedNotifiesThatItIsFailing(t *testing.T) {
 	}
 }
 
+// A poll's error may echo a token; the failing-feed notification does not, even when the
+// error is cut to fit in the middle of the token.
+func TestFailingFeedNotificationIsScrubbed(t *testing.T) {
+	f, _ := newChannel()
+	w := newWorldWith(t, f, channelFilter(), policy.Policy{}, true)
+	if _, err := w.app.Scheduler.AddRoute(context.Background(), scheduler.Route{AssignmentID: w.asg, Source: "chat", Kind: "message.posted", Title: "t", Objective: "o"}); err != nil {
+		t.Fatal(err)
+	}
+	cause := errors.New(strings.Repeat("x", 170) + " ghp_SECRETEXAMPLE0123456789abcdefghijklmn")
+	for range 3 {
+		w.server.pollFailed(context.Background(), channelPoll, cause)
+	}
+	var title, body string
+	scan(t, w.app.DB.QueryRow(`SELECT title, body FROM notifications WHERE dedup_key LIKE 'mcp-poll-failing:%'`), &title, &body)
+	if strings.Contains(body, "SECRET") || !strings.Contains(body, "[redacted]") {
+		t.Fatalf("body = %q, want the error with its token redacted", body)
+	}
+}
+
 func TestPollWithAWrongItemsPathFails(t *testing.T) {
 	f, _ := newChannel()
 	w := newWorldWith(t, f, channelFilter(), policy.Policy{}, true)

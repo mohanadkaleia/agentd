@@ -408,7 +408,7 @@ func (r *Runner) waitForTool(ctx context.Context, lease tasks.Lease, task tasks.
 	if r.Outbox != nil {
 		if _, err := r.Outbox.Notify(ctx, notify.Notification{AssignmentID: task.AssignmentID, TaskID: task.ID,
 			DedupKey: "tool-unavailable:" + task.ID, Severity: assignments.SeverityAction,
-			Title: "Task blocked: " + tools.Scrub(out.Content),
+			Title: "Task blocked: " + out.Content,
 			Body:  fmt.Sprintf("%q waited %s for the tool to come back. Reconnect it, then run: agentd retry %s", task.Title, r.ToolWait, task.ID),
 		}); err != nil {
 			return r.fail(ctx, lease, task, err)

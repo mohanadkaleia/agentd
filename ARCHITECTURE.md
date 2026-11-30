@@ -359,18 +359,27 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   Values under secret-looking keys and keychain references are redacted, and so are values that
   follow a secret-looking word or `Bearer` in a note, a passage or the last agent message; after an
   `Authorization` or `Cookie` header the rest of the line is redacted. `auth`, `pwd` and `pass`
-  count as secret-looking only as a whole part of a key (`x-auth`, not `author` or `passenger`), and
-  so does `key` as a query parameter (`?key=`); a `:` or `=` may be URL-encoded, and a value that
-  opens an object hides the rest of its line. The password in a URL's `user:password@` and in
-  curl's `-u user:password`, a password told in a sentence ("the password is ...", unless it is
-  only lowercase letters, like "incorrect"), and bare GitHub, OpenAI, Anthropic, AWS and Google
-  tokens and JWTs, found by their shape, are redacted too. In JSON, the `value` next to a
-  secret-looking `name` or `key` (a header list) is redacted, a string that is itself JSON is
+  count as secret-looking only as a whole part of a key (`x-auth`, not `author` or `passenger`);
+  Azure's `AccountKey`, a presigned URL's `X-Amz-Signature` or `X-Goog-Signature`, and `key` or
+  `sig` as a query parameter (`?key=`, `&sig=`) count too, and so does an upper-case environment
+  variable ending in `_KEY=` or `_PAT=`; a `:` or `=` may be URL-encoded, and a value that opens
+  an object hides the rest of its line. The password in a URL's `user:password@` and in a curl
+  command's `-u user:password`, a password told in a sentence ("the password is ...", unless it is
+  only lowercase letters, like "incorrect"), a private key block, and bare GitHub, OpenAI,
+  Anthropic, Stripe, Slack, GitLab, npm, AWS and Google tokens and JWTs, found by their shape, are
+  redacted too. In JSON, the `value` or `values` next to a secret-looking `name` or `key`, in any
+  case (a header list, a parameter store entry), is redacted, a string that is itself JSON is
   redacted as JSON, and a leading byte order mark or `)]}'` line does not stop text from being read
-  as JSON. A task's waiting reason, an MCP server's error on its card and the emergency stop's
-  reason are scrubbed the same way wherever the chat shows them. This is best effort: pretty-printed
-  JSON inside plain prose, a lowercase-only password in a sentence and tokens of other shapes still
-  pass. An action's arguments and
+  as JSON. A task's waiting reason, an MCP server's error on its card and in `/mcp`, and the
+  emergency stop's reason are scrubbed the same way wherever the chat shows them; the waiting and
+  stop reasons are scrubbed where the overview reads them, so `agentd status`, `/status`, `/show`
+  and the API dashboard show them scrubbed too. Every notification's title and body is scrubbed
+  when it is stored, so the phone and the chat card get the same text. This is best effort:
+  `pass` or `auth` as a plain word before a colon is taken for a key (`Boarding pass: AB12CD`,
+  `--- PASS:`); a capitalised word after "the password is" is redacted; a pair such as
+  `{"name":"Max tokens","value":...}` loses its value; pretty-printed JSON inside plain prose, a
+  lowercase-only password in a sentence and tokens of other shapes still pass (issue #81 tracks
+  more formats). An action's arguments and
   result, a task's result, a blocked task's cause and a pending approval's arguments are redacted
   the same way as a search passage: by key, in every string and in key names; text that looks like
   JSON but does not decode is withheld behind a marker, there and in the search. Results are paged at about
