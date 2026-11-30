@@ -94,7 +94,7 @@ func showTask(ctx context.Context, out io.Writer, a *app.App, id string) error {
 	if err != nil {
 		return fmt.Errorf("show task %s: %w", id, err)
 	}
-	fmt.Fprintf(out, "%s  %s  (%s)\n", t.ID, tools.Flat(sanitize(t.Title)), t.Status)
+	fmt.Fprintf(out, "%s  %s  (%s)\n", t.ID, cell(t.Title), t.Status)
 	if len(notes) == 0 {
 		fmt.Fprintln(out, "no step notes")
 		return nil
@@ -102,12 +102,12 @@ func showTask(ctx context.Context, out io.Writer, a *app.App, id string) error {
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	for _, n := range notes {
 		fmt.Fprintf(w, "%s\tstep %d\t%s\t%s\n", n.At.Local().Format("01-02 15:04"), n.Step,
-			sanitize(strings.Join(n.Tools, ",")), sanitize(n.Text))
+			cell(strings.Join(n.Tools, ",")), cell(n.Text))
 	}
 	return w.Flush()
 }
 
-func notifications(ctx context.Context, a *app.App) error {
+func notifications(ctx context.Context, out io.Writer, a *app.App) error {
 	rows, err := a.DB.QueryContext(ctx, `SELECT n.id, n.severity, a.name, n.title, n.body,
 		CASE WHEN n.failed_at IS NOT NULL THEN 'delivery failed: ' || COALESCE(n.last_error, '')
 		     WHEN n.attempts > 0 THEN 'retrying: ' || COALESCE(n.last_error, '')
@@ -118,14 +118,19 @@ func notifications(ctx context.Context, a *app.App) error {
 		return err
 	}
 	defer rows.Close()
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	defer w.Flush()
 	for rows.Next() {
 		var id, severity, name, title, body, delivery string
 		if err := rows.Scan(&id, &severity, &name, &title, &body, &delivery); err != nil {
 			return err
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", id, severity, name, title, body, delivery)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", id, severity, cell(name), cell(title), cell(body), cell(delivery))
 	}
 	return rows.Err()
+}
+
+// cell is stored text as printed in one cell of a line: no terminal escapes, no line breaks.
+func cell(s string) string {
+	return tools.Flat(sanitize(s))
 }

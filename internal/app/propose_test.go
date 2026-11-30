@@ -595,6 +595,7 @@ func TestNewJobCardIgnoresOtherwiseWithoutResources(t *testing.T) {
 	}{
 		{"deny, otherwise allow", map[string]any{"mode": "deny", "otherwise": "allow"}, "nothing", "nothing", false},
 		{"approval, otherwise allow", map[string]any{"mode": "approval", "otherwise": "allow"}, "nothing", "schedule_followup", false},
+		{"deny, otherwise approval", map[string]any{"mode": "deny", "otherwise": "approval"}, "nothing", "nothing", false},
 		{"allow", map[string]any{"mode": "allow"}, "schedule_followup", "nothing", true},
 		{"deny for a resource, otherwise approval", map[string]any{"mode": "deny", "resources": []string{"a"}, "otherwise": "approval"},
 			"nothing", `schedule_followup: deny for "a" (otherwise approval)`, false},

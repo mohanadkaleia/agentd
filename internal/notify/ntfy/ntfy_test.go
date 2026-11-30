@@ -57,7 +57,7 @@ func TestFullContentIsHeaderSafe(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := (*got)[0]
-	if r.title != "استرداد: Refund approved  X-Injected: 1" || r.body != alert.Body {
+	if r.title != "استرداد: Refund approved X-Injected: 1" || r.body != alert.Body {
 		t.Fatalf("push = %+v", r)
 	}
 }
@@ -74,5 +74,19 @@ func TestErrorsAreClassifiedAndNeverShowTheTopic(t *testing.T) {
 	_, err := ch.Send(context.Background(), alert)
 	if err == nil || strings.Contains(err.Error(), "secret-topic") || errors.Is(err, notify.ErrPermanent) {
 		t.Fatalf("unreachable server err = %v, want a transient error without the topic", err)
+	}
+}
+
+func TestFullContentTitleCarriesNoLineBreakerOrBidi(t *testing.T) {
+	ch, got := server(t, 200)
+	ch.FullContent = true
+	m := alert
+	m.Title = "Refund\u2028approved \u202eby\u0085you"
+	if _, err := ch.Send(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
+	r := (*got)[0]
+	if strings.ContainsAny(r.title, "\u2028\u202e\u0085") || r.title != "Refund approved by you" {
+		t.Fatalf("title = %q, want it flat", r.title)
 	}
 }

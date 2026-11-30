@@ -161,7 +161,8 @@ email or a web page and expect it to be treated as data.
   every line of its own first on the card; text the model wrote (an objective, a title, an
   instruction) comes after them, inside quotes, so a line break in it shows as `\n` and cannot
   start a line of its own. Titles and questions a task writes (a helper's, a follow-up's or a
-  notification's title, a question) show on one line in `/waiting`, `/show`, cards and `agentd show`.
+  notification's title, a question) show on one line in `/waiting`, `/show`, cards, phone alerts,
+  `agentd show` and `agentd notifications`.
   A line like agentd's that starts with a quote was written by the model. Read them before you
   approve: approving sends the draft's text to the model that line names, and a new job's name is
   shown everywhere. Your own words are yours to send: `/tell`, or asking the chat to pass on your

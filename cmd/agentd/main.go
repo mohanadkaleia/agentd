@@ -512,7 +512,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 		}
 		return show(ctx, a, cmd.Arg(0))
 	case "notifications":
-		return notifications(ctx, a)
+		return notifications(ctx, os.Stdout, a)
 	case "policy":
 		if cmd.NArg() != 2 {
 			return fmt.Errorf("policy needs an assignment id and a JSON file")
