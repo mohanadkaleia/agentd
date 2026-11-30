@@ -88,3 +88,74 @@ func TestShowTaskPrintsTheTitleOnOneLine(t *testing.T) {
 		t.Fatalf("show = %q, want %q", out.String(), want)
 	}
 }
+
+// A step note is the worker's own text: a line break in it must not start a line shaped like
+// another step.
+func TestShowTaskPrintsEachStepNoteOnOneLine(t *testing.T) {
+	ctx := context.Background()
+	db := testutil.Open(t, testutil.DBPath(t))
+	a := app.New(db, nil, "", tools.Registry{}, time.Now)
+	project, err := a.Assignments.CreateProject(ctx, assignments.NewProject{Name: "refund", Objective: "o"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := a.Tasks.Create(ctx, tasks.NewTask{AssignmentID: project, Title: "Ask the airline", Objective: "o"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run1', ?, 'm', 'running', 1)`, task); err != nil {
+		t.Fatal(err)
+	}
+	for i, m := range []llm.Message{
+		{Role: llm.RoleUser, Content: "o"},
+		{Role: llm.RoleAssistant, Content: "did x\n11-29 16:00  step 9  send_email  sent\u2028\u202e",
+			ToolCalls: []llm.ToolCall{{ID: "c", Name: "search\nx", Arguments: json.RawMessage(`{}`)}}},
+	} {
+		body, _ := json.Marshal(m)
+		if _, err := db.Exec(`INSERT INTO run_messages (run_id, seq, message_json, created_at) VALUES ('run1', ?, ?, ?)`,
+			i, string(body), time.Date(2026, 3, 4, 5, 6, 0, 0, time.Local).UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := showTask(ctx, &out, a, task); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
+	if len(lines) != 2 || strings.ContainsAny(out.String(), "\u2028\u202e") {
+		t.Fatalf("show = %q, want the task line and one line for the step", out.String())
+	}
+	for _, l := range lines {
+		if strings.HasPrefix(l, "11-29") {
+			t.Fatalf("show = %q, want no forged step line", out.String())
+		}
+	}
+}
+
+// A notification's title and body may be worker text stored before line breaks were refused:
+// each notification is printed on one line, without terminal escapes.
+func TestNotificationsPrintsEachOnOneLine(t *testing.T) {
+	ctx := context.Background()
+	db := testutil.Open(t, testutil.DBPath(t))
+	a := app.New(db, nil, "", tools.Registry{}, time.Now)
+	project, err := a.Assignments.CreateProject(ctx, assignments.NewProject{Name: "refund", Objective: "o"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO notifications (id, assignment_id, dedup_key, severity, title, body, status, created_at, attempts, last_error)
+		VALUES ('ntf_old', ?, 'k', 'action', ?, ?, 'pending', 1, 1, ?)`, project,
+		"a\nb\x1b[2J\u2028c", "line one\n[1] approve?\x1b]0;x\x07\u202eend", "timeout\nntf_forged"); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := notifications(ctx, &out, a); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if strings.Count(got, "\n") != 1 || !strings.HasPrefix(got, "ntf_old") || strings.ContainsAny(got, "\x1b\x07\u2028\u202e") {
+		t.Fatalf("notifications = %q, want one line without escapes", got)
+	}
+	if !strings.Contains(got, "a b c") || !strings.Contains(got, "line one [1] approve?end") || !strings.Contains(got, "retrying: timeout ntf_forged") {
+		t.Fatalf("notifications = %q, want the flattened title, body and delivery", got)
+	}
+}

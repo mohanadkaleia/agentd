@@ -13,6 +13,7 @@ import (
 
 	"agentd/internal/assignments"
 	"agentd/internal/notify"
+	"agentd/internal/tools"
 )
 
 const maxBodyChars = 1000
@@ -83,12 +84,7 @@ func priority(s assignments.Severity) string {
 }
 
 func headerText(s string) string {
-	s = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return ' '
-		}
-		return r
-	}, s)
+	s = strings.ReplaceAll(tools.Flat(s), "=?", "= ?")
 	for _, r := range s {
 		if r >= utf8.RuneSelf {
 			return mime.BEncoding.Encode("UTF-8", s)

@@ -61,6 +61,7 @@ func (o *Outbox) Notify(ctx context.Context, n Notification) (Result, error) {
 	if a.Notifications != nil {
 		rules = *a.Notifications
 	}
+	n.Title = tools.Flat(n.Title)
 	now := o.Now()
 	tx, err := o.DB.BeginTx(ctx, nil)
 	if err != nil {

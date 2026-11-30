@@ -136,3 +136,19 @@ func TestToolRefusesAMultiLineTitleBeforeSending(t *testing.T) {
 		t.Fatalf("found = %v, err = %v; want no notification", found, err)
 	}
 }
+
+func TestCodeBuiltTitleIsStoredOnOneLine(t *testing.T) {
+	o, _, id := setup(t)
+	r, err := o.Notify(context.Background(), notify.Notification{AssignmentID: id, DedupKey: "k",
+		Severity: assignments.SeverityAction, Title: "Task blocked: a\nb c\u202ed", Body: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var title string
+	if err := o.DB.QueryRowContext(context.Background(), `SELECT title FROM notifications WHERE id = ?`, r.ID).Scan(&title); err != nil {
+		t.Fatal(err)
+	}
+	if title != "Task blocked: a b c d" {
+		t.Fatalf("stored title = %q, want it on one line", title)
+	}
+}
