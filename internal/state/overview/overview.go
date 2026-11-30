@@ -314,7 +314,7 @@ func Write(out io.Writer, o Overview) error {
 	for _, t := range o.OpenTasks {
 		status := t.Status
 		if t.Waiting != "" {
-			status += " (" + t.Waiting + ")"
+			status += " (" + tools.Flat(t.Waiting) + ")"
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\n", t.ID, status, tools.Flat(t.Title))
 	}
