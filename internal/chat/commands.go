@@ -15,6 +15,7 @@ import (
 	"agentd/internal/runner"
 	"agentd/internal/state/overview"
 	"agentd/internal/state/system"
+	"agentd/internal/tools"
 )
 
 type command struct {
@@ -218,7 +219,7 @@ func (s *Service) cmdStatus(ctx context.Context, c call) (string, error) {
 			return "", err
 		}
 		a := o.Assignment
-		fmt.Fprintf(&b, "%s  %s (%s, %s)\n    next: %s\n", a.ID, overview.Flat(a.Name), a.Kind, a.Status, o.Next)
+		fmt.Fprintf(&b, "%s  %s (%s, %s)\n    next: %s\n", a.ID, tools.Flat(a.Name), a.Kind, a.Status, o.Next)
 	}
 	waiting, err := s.waitingCounts(ctx)
 	if err != nil {
@@ -301,7 +302,7 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 				how = fmt.Sprintf("; its card is in agentd chat or the web app; agentd approve %s", p.ID)
 			}
 		}
-		fmt.Fprintf(&b, "%s approve? %s (expires %s%s)\n", label, what, whenWords(p.ExpiresAt, s.Runner.Now()), how)
+		fmt.Fprintf(&b, "%s approve? %s (expires %s%s)\n", label, tools.Flat(what), whenWords(p.ExpiresAt, s.Runner.Now()), how)
 	}
 	questions, err := ask.OpenFor(ctx, s.DB, "")
 	if err != nil {
@@ -313,7 +314,7 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 		if card, err := s.findCard(ctx, c.conv, q.ID); err == nil && card.ConversationID == c.conv {
 			label = fmt.Sprintf("[%d]", card.Card().N)
 		}
-		fmt.Fprintf(&b, "%s question: %s (/answer %s <text>)\n", label, excerpt(q.Question, 200), strings.Trim(label, "[]"))
+		fmt.Fprintf(&b, "%s question: %s (/answer %s <text>)\n", label, excerpt(tools.Flat(q.Question), 200), strings.Trim(label, "[]"))
 	}
 	unknown, err := s.Runner.Gateway.UnresolvedActions(ctx, "")
 	if err != nil {
@@ -321,7 +322,7 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 	}
 	for _, u := range unknown {
 		c.src.add(u.AssignmentID, u.TaskID)
-		fmt.Fprintf(&b, "%s did it happen? %s %s (agentd resolve %s happened|not-happened)\n", u.ID, u.ToolName, u.Resource, u.ID)
+		fmt.Fprintf(&b, "%s did it happen? %s %s (agentd resolve %s happened|not-happened)\n", u.ID, u.ToolName, tools.Flat(u.Resource), u.ID)
 	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT t.id, t.title, COALESCE(json_extract(t.result_json, '$.error'), ''), a.id
 		FROM tasks t JOIN assignments a ON a.id = t.assignment_id
@@ -336,7 +337,7 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 			return "", err
 		}
 		c.from(assignment)
-		fmt.Fprintf(&b, "%s blocked: %s (%s) /retry %s\n", id, title, excerpt(cause, 200), id)
+		fmt.Fprintf(&b, "%s blocked: %s (%s) /retry %s\n", id, tools.Flat(title), excerpt(tools.Flat(cause), 200), id)
 	}
 	if b.Len() == 0 {
 		return "Nothing is waiting on you.", rows.Err()

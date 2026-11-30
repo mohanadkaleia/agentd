@@ -160,7 +160,9 @@ email or a web page and expect it to be treated as data.
   conversation that stays on local models; its text may quote local-only work." agentd writes
   every line of its own first on the card; text the model wrote (an objective, a title, an
   instruction) comes after them, inside quotes, so a line break in it shows as `\n` and cannot
-  start a line of its own. A line like agentd's that starts with a quote was written by the model. Read them before you
+  start a line of its own. Titles and questions a task writes (a helper's, a follow-up's or a
+  notification's title, a question) show on one line in `/waiting`, `/show`, cards and `agentd show`.
+  A line like agentd's that starts with a quote was written by the model. Read them before you
   approve: approving sends the draft's text to the model that line names, and a new job's name is
   shown everywhere. Your own words are yours to send: `/tell`, or asking the chat to pass on your
   message, delivers them word for word to the job you name, also when that job runs on a cloud

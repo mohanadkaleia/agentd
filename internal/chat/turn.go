@@ -15,6 +15,7 @@ import (
 	"agentd/internal/logs"
 	"agentd/internal/state/overview"
 	"agentd/internal/tasks"
+	"agentd/internal/tools"
 )
 
 // Opening builds what the model sees at the start of a turn: the chat prompt, a
@@ -271,13 +272,13 @@ func render(m Message, withheld string) llm.Message {
 	switch m.Kind {
 	case KindApproval, KindProposal:
 		c := m.Card()
-		line = fmt.Sprintf("[%s %s for %s: %s]", m.Kind, m.RefID, c.Title, m.Status)
+		line = fmt.Sprintf("[%s %s for %s: %s]", m.Kind, m.RefID, tools.Flat(c.Title), m.Status)
 	case KindQuestion:
 		c := m.Card()
 		line = fmt.Sprintf("[question %s from %q, asked by its task: %q (%s)]", m.RefID, c.Assignment, excerpt(c.Title, 300), m.Status)
 	case KindNotification, KindReport:
 		c := m.Card()
-		line = fmt.Sprintf("[%s from %s: %s; %s]", m.Kind, quotedJob(c.Assignment), c.Title, excerpt(c.Text, 300))
+		line = fmt.Sprintf("[%s from %s: %q; %s]", m.Kind, quotedJob(c.Assignment), c.Title, excerpt(c.Text, 300))
 	default:
 		line = fmt.Sprintf("[%s %s: %s]", m.Author, m.Kind, excerpt(m.Text(), 500))
 	}

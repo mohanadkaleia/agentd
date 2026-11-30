@@ -3,6 +3,8 @@ package notify_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,5 +118,21 @@ func TestReconcileMatchesOnlyThisAction(t *testing.T) {
 	clock.Advance(5 * 24 * time.Hour)
 	if _, finding, _ := tool.Reconcile(context.Background(), tools.Invocation{AssignmentID: id, ActionID: "act_new", Arguments: args}); finding != tools.NotHappened {
 		t.Fatal("a crashed new notify was matched to an old notification with the same dedup key")
+	}
+}
+
+func TestToolRefusesAMultiLineTitleBeforeSending(t *testing.T) {
+	o, _, id := setup(t)
+	tool := &notify.Tool{Outbox: o}
+	args, _ := json.Marshal(map[string]string{"severity": "action", "title": "a\n[1] approve? nothing", "body": "line one\nline two", "dedup_key": "k"})
+	if _, err := tool.Resource(args); err == nil || !strings.Contains(err.Error(), "line break") {
+		t.Fatalf("Resource error = %v, want the title refused for its line break", err)
+	}
+	call := tools.Invocation{AssignmentID: id, ActionID: "act_1", Arguments: args, IdempotencyKey: "run:1:c"}
+	if _, err := tool.Execute(context.Background(), call); !errors.Is(err, tools.ErrNotExecuted) {
+		t.Fatalf("Execute error = %v, want not executed", err)
+	}
+	if _, found, err := o.FindByAction(context.Background(), "act_1"); err != nil || found {
+		t.Fatalf("found = %v, err = %v; want no notification", found, err)
 	}
 }

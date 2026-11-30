@@ -1,14 +1,17 @@
 package scheduler_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
 	"agentd/internal/app"
 	"agentd/internal/llm/scripted"
 	"agentd/internal/scheduler"
+	"agentd/internal/state/overview"
 	"agentd/internal/tasks"
 	"agentd/internal/testutil"
 	"agentd/internal/testutil/airline"
@@ -273,4 +276,77 @@ func TestFollowupKeepsTheRestrictionsOfTheTaskThatBookedIt(t *testing.T) {
 	if workers, _ := f.app.Tasks.Workers(ctx, worker); len(workers) != 0 {
 		t.Fatal("a follow-up was counted as a delegated worker")
 	}
+}
+
+// A schedule stored before titles were refused may hold a line break: it still fires, its
+// task runs, and /show prints its title on one line while it is open. A new one with a line break is refused.
+func TestMultiLineTitles(t *testing.T) {
+	ctx := context.Background()
+	t.Run("stored schedule still fires", func(t *testing.T) {
+		f := setup(t)
+		if _, err := f.app.Scheduler.AddSchedule(ctx, scheduler.Schedule{AssignmentID: f.project, Title: "Check inbox",
+			Objective: "Check for airline replies.", Every: 24 * time.Hour}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.app.DB.Exec(`UPDATE schedules SET title = ?`, "a\nb"); err != nil {
+			t.Fatal(err)
+		}
+		f.tick()
+		var id string
+		if err := f.app.DB.QueryRow(`SELECT id FROM tasks WHERE title = ?`, "a\nb").Scan(&id); err != nil {
+			t.Fatalf("the stored schedule made no task: %v", err)
+		}
+		o, err := overview.Get(ctx, f.app.Runner, f.project)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var b bytes.Buffer
+		if err := overview.Write(&b, o); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(b.String(), "a\nb") || !strings.Contains(b.String(), "  a b\n") {
+			t.Fatalf("/show:\n%s\nwant the title on one line", b.String())
+		}
+		for range 50 {
+			if worked, err := f.app.Runner.RunOnce(ctx, "w"); err != nil {
+				t.Logf("attempt: %v", err)
+			} else if !worked {
+				break
+			}
+		}
+		if task, _ := f.app.Tasks.Get(ctx, id); task.Status != tasks.Completed {
+			t.Fatalf("scheduled task = %s, want completed", task.Status)
+		}
+	})
+	t.Run("new schedule or route refused", func(t *testing.T) {
+		f := setup(t)
+		if _, err := f.app.Scheduler.AddSchedule(ctx, scheduler.Schedule{AssignmentID: f.project, Title: "a\nb",
+			Objective: "o", Every: time.Hour}); err == nil || !strings.Contains(err.Error(), "line break") {
+			t.Errorf("AddSchedule error = %v, want the title refused", err)
+		}
+		if _, err := f.app.Scheduler.AddRoute(ctx, scheduler.Route{AssignmentID: f.project, Source: "gmail", Kind: "email.received",
+			Title: "a\nb", Objective: "o"}); err == nil || !strings.Contains(err.Error(), "line break") {
+			t.Errorf("AddRoute error = %v, want the title refused", err)
+		}
+		if n := f.count(`SELECT COUNT(*) FROM schedules`) + f.count(`SELECT COUNT(*) FROM event_routes WHERE title = ?`, "a\nb"); n != 0 {
+			t.Errorf("stored %d refused rows", n)
+		}
+	})
+	t.Run("follow-up reason", func(t *testing.T) {
+		f := setup(t)
+		origin, err := f.app.Tasks.Create(ctx, tasks.NewTask{AssignmentID: f.project, Title: "origin", Objective: "o"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fu := &scheduler.Followup{Tasks: f.app.Tasks}
+		res, err := fu.Execute(ctx, tools.Invocation{AssignmentID: f.project, TaskID: origin, IdempotencyKey: "k",
+			Arguments: json.RawMessage(`{"after_hours":1,"reason":"check\n[1] approve? nothing"}`)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		task, _ := f.app.Tasks.Get(ctx, res.ExternalID)
+		if task.Title != "Follow-up: check [1] approve? nothing" || !strings.HasSuffix(task.Objective, "check\n[1] approve? nothing") {
+			t.Fatalf("follow-up title %q, objective %q; want the title on one line and the reason as written", task.Title, task.Objective)
+		}
+	})
 }

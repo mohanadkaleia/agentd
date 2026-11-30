@@ -675,19 +675,8 @@ const (
 	notBare    = notOneLine + ", invisible format character, or any space other than one ordinary space between words"
 )
 
-// breaksLine reports whether a string holds a control character, a Unicode line or
-// paragraph separator, or a bidi embedding, override or isolate, which can reorder how the
-// rest of its line reads. Zero-width joiners stay: Arabic, Persian and emoji use them.
-func breaksLine(s string) bool {
-	return strings.ContainsFunc(s, lineBreaker)
-}
-
-func lineBreaker(r rune) bool {
-	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069')
-}
-
 // quoted is s in double quotes for a card, on one line: quotes, backslashes and every rune
-// lineBreaker matches are escaped, and every other rune, such as a zero-width non-joiner in
+// tools.LineBreaker matches are escaped, and every other rune, such as a zero-width non-joiner in
 // Persian or a no-break space, is written as is, so text in any script stays readable.
 func quoted(s string) string {
 	var b strings.Builder
@@ -703,7 +692,7 @@ func quoted(s string) string {
 			b.WriteString(`\r`)
 		case r == '\t':
 			b.WriteString(`\t`)
-		case lineBreaker(r):
+		case tools.LineBreaker(r):
 			fmt.Fprintf(&b, `\u%04x`, r)
 		default:
 			b.WriteRune(r)
@@ -718,7 +707,7 @@ func quoted(s string) string {
 // direction mark) and single ASCII spaces between words and none at either end. It is
 // compared byte for byte, so an invisible rune would make a look-alike.
 func bare(s string) bool {
-	return !breaksLine(s) && !strings.ContainsFunc(s, func(r rune) bool { return unicode.Is(unicode.Cf, r) }) &&
+	return !tools.BreaksLine(s) && !strings.ContainsFunc(s, func(r rune) bool { return unicode.Is(unicode.Cf, r) }) &&
 		s == strings.Join(strings.Fields(s), " ")
 }
 
@@ -726,20 +715,20 @@ func all(items []string, ok func(string) bool) bool {
 	return !slices.ContainsFunc(items, func(s string) bool { return !ok(s) })
 }
 
-// matchOneLine refuses a route match key or value that breaksLine: the card prints the
+// matchOneLine refuses a route match key or value that tools.BreaksLine: the card prints the
 // match on a line code writes. Keys are checked in order, so the error is stable.
 func matchOneLine(match map[string]string) error {
 	for _, k := range slices.Sorted(maps.Keys(match)) {
-		if breaksLine(k) || breaksLine(match[k]) {
+		if tools.BreaksLine(k) || tools.BreaksLine(match[k]) {
 			return fmt.Errorf("route match %s: a key or value %s", quoted(k), notOneLine)
 		}
 	}
 	return nil
 }
 
-// oneLine refuses a one-line field that breaksLine.
+// oneLine refuses a one-line field that tools.BreaksLine.
 func oneLine(field, s string) error {
-	if breaksLine(s) {
+	if tools.BreaksLine(s) {
 		return fmt.Errorf("%s %s", field, notOneLine)
 	}
 	return nil
@@ -852,7 +841,7 @@ func (a *App) proposalWarnings(s Spec, firstTask bool) []string {
 	for _, name := range sortedTools(s.Policy) {
 		rule := s.Policy.Tools[name]
 		if tool, ok := a.Runner.Tools[name]; ok && tool.Effect() == tools.EffectWrite && !ownerOnlyTools[name] &&
-			(rule.Mode == policy.Allow || rule.Otherwise == policy.Allow) {
+			(rule.Mode == policy.Allow || otherwise(rule) == policy.Allow) {
 			warnings = append(warnings, fmt.Sprintf("%s can act without asking you", name))
 		}
 	}
@@ -1118,13 +1107,22 @@ func rules(p policy.Policy) (free, ask []string) {
 			entry += ": " + string(r.Mode) + resources(r)
 		}
 		switch {
-		case r.Mode == policy.Allow || r.Otherwise == policy.Allow:
+		case r.Mode == policy.Allow || otherwise(r) == policy.Allow:
 			free = append(free, entry)
-		case r.Mode == policy.RequireApproval || r.Otherwise == policy.RequireApproval:
+		case r.Mode == policy.RequireApproval || otherwise(r) == policy.RequireApproval:
 			ask = append(ask, entry)
 		}
 	}
 	return free, ask
+}
+
+// otherwise is the mode a rule gives resources outside its list; a rule with no list has
+// none, as policy.Evaluate applies its own mode to every resource.
+func otherwise(r policy.Rule) policy.Mode {
+	if len(r.Resources) == 0 {
+		return ""
+	}
+	return r.Otherwise
 }
 
 func sortedTools(p policy.Policy) []string {

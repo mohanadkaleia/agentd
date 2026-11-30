@@ -571,8 +571,9 @@ func TestJobNameWithALineBreakCannotAddALine(t *testing.T) {
 				t.Fatal(err)
 			}
 			h.project_()
-			if cards := h.by(chat.System, chat.KindNotification); len(cards) != 1 || !strings.Contains(cards[0].Card().Assignment, "\n"+forged) {
-				t.Fatalf("notification cards = %+v, want one from the job with a line break in its name", cards)
+			// The card keeps the name on one line; other views print it from the stored name.
+			if cards := h.by(chat.System, chat.KindNotification); len(cards) != 1 || cards[0].Card().Assignment != "clinic "+forged {
+				t.Fatalf("notification cards = %+v, want one from the job, its name on one line", cards)
 			}
 			if tc.localOnly {
 				if r := h.command("/show " + clinic); h.failed(r) {
@@ -594,7 +595,7 @@ func TestJobNameWithALineBreakCannotAddALine(t *testing.T) {
 					}
 				}
 			}
-			want := []string{`from "clinic\n` + forged + `"`}
+			want := []string{`from "clinic ` + forged + `"`}
 			if tc.localOnly {
 				want = append(want, `details of "clinic\n`+forged+`" withheld`)
 			}

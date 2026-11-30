@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"agentd/internal/state/overview"
+	"agentd/internal/tools"
 )
 
 // cmdJobs lists the owner's jobs in two groups: the ones that keep running
@@ -44,7 +45,7 @@ func (s *Service) cmdJobs(ctx context.Context, c call) (string, error) {
 			return "", err
 		}
 		a := o.Assignment
-		j := job{name: overview.Flat(a.Name), next: nextWords(o.Next, s.Runner.Now())}
+		j := job{name: tools.Flat(a.Name), next: nextWords(o.Next, s.Runner.Now())}
 		if a.Status != "active" {
 			j.next = a.Status
 		}

@@ -128,6 +128,9 @@ func (s *Service) addCard(ctx context.Context, ok bool, conv, kind, ref string, 
 				return err
 			}
 		}
+		// A title and an assignment name may be text a model wrote; the card shows each on
+		// one line. Its text may hold line breaks.
+		c.Title, c.Assignment = tools.Flat(c.Title), tools.Flat(c.Assignment)
 		b, err := json.Marshal(c)
 		if err != nil {
 			return err
@@ -362,6 +365,8 @@ func (s *Service) Decide(ctx context.Context, conv, ref string, approve bool, ch
 		return "", err
 	}
 	c := card.Card()
+	// A card stored before titles were flattened may hold a line break in its title.
+	title := tools.Flat(c.Title)
 	if card.Kind == KindQuestion {
 		return "", fmt.Errorf("[%d] is a question; answer it with /answer %d <text>", c.N, c.N)
 	}
@@ -379,9 +384,9 @@ func (s *Service) Decide(ctx context.Context, conv, ref string, approve bool, ch
 		if err := s.live(ctx, live); err != nil {
 			return "", err
 		}
-		return "", fmt.Errorf("%w: [%d] %s is %s", ErrNotPending, c.N, c.Title, live[0].Status)
+		return "", fmt.Errorf("%w: [%d] %s is %s", ErrNotPending, c.N, title, live[0].Status)
 	case errors.Is(err, gateway.ErrApprovalExpired):
-		return "", fmt.Errorf("%w: [%d] %s expired before the decision", ErrNotPending, c.N, c.Title)
+		return "", fmt.Errorf("%w: [%d] %s expired before the decision", ErrNotPending, c.N, title)
 	case err != nil:
 		return "", err
 	}
@@ -392,7 +397,7 @@ func (s *Service) Decide(ctx context.Context, conv, ref string, approve bool, ch
 	if approve {
 		verb = "Approved"
 	}
-	return fmt.Sprintf("%s [%d] %s.", verb, c.N, c.Title), nil
+	return fmt.Sprintf("%s [%d] %s.", verb, c.N, title), nil
 }
 
 var ErrNotPending = errors.New("no longer waiting for a decision")

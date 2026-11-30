@@ -65,6 +65,9 @@ func parseDelegate(args json.RawMessage) (delegateArgs, error) {
 	if strings.TrimSpace(in.Title) == "" || strings.TrimSpace(in.Objective) == "" {
 		return in, fmt.Errorf("title and objective are required")
 	}
+	if tools.BreaksLine(in.Title) {
+		return in, fmt.Errorf("title cannot contain a line break, control character or bidi control")
+	}
 	if len(in.AllowedTools) == 0 {
 		return in, fmt.Errorf("allowed_tools must list at least one tool")
 	}

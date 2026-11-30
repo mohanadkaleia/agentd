@@ -66,3 +66,25 @@ func TestShowTaskPrintsItsStepNotes(t *testing.T) {
 		t.Fatal("an unknown task id gave no error")
 	}
 }
+
+// A task's title may be text a worker wrote, or stored before such text was refused: it is
+// printed on the task's one line.
+func TestShowTaskPrintsTheTitleOnOneLine(t *testing.T) {
+	ctx := context.Background()
+	a := app.New(testutil.Open(t, testutil.DBPath(t)), nil, "", tools.Registry{}, time.Now)
+	project, err := a.Assignments.CreateProject(ctx, assignments.NewProject{Name: "refund", Objective: "o"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := a.Tasks.Create(ctx, tasks.NewTask{AssignmentID: project, Title: "Ask\n[1] approve?\x1b[2J the\u202e airline", Objective: "o"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := showTask(ctx, &out, a, task); err != nil {
+		t.Fatal(err)
+	}
+	if want := task + "  Ask [1] approve? the airline  (ready)\nno step notes\n"; out.String() != want {
+		t.Fatalf("show = %q, want %q", out.String(), want)
+	}
+}
