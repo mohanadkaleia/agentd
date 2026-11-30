@@ -381,7 +381,7 @@ func SignIn(ctx context.Context, name string, c ServerConfig, v Vault, open func
 		return "", err
 	}
 	scopes := strings.Join(saved.Scopes, " ")
-	shown := scopes
+	shown := Visible(scopes)
 	if shown == "" {
 		shown = "(none listed)"
 	}

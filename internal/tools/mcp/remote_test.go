@@ -80,10 +80,11 @@ type remote struct {
 	refreshes atomic.Int32
 	calls     atomic.Int32
 	firstTTL  int
+	scope     string
 }
 
 func newRemote(t *testing.T, jsonResponse bool) *remote {
-	r := &remote{t: t, fake: newFake(), valid: map[string]bool{}, refresh: map[string]bool{}, codes: map[string]string{}, firstTTL: 3600}
+	r := &remote{t: t, fake: newFake(), valid: map[string]bool{}, refresh: map[string]bool{}, codes: map[string]string{}, firstTTL: 3600, scope: "read"}
 	r.fake.add("slow", "Takes a while.", func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		time.Sleep(300 * time.Millisecond)
 		return text("late"), nil
@@ -199,7 +200,7 @@ func (r *remote) serveAS(w http.ResponseWriter, req *http.Request) {
 		r.valid[access], r.refresh[refresh] = true, true
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": access, "token_type": "Bearer", "expires_in": ttl,
-			"refresh_token": refresh, "scope": "read"})
+			"refresh_token": refresh, "scope": r.scope})
 	default:
 		http.NotFound(w, req)
 	}
@@ -368,6 +369,26 @@ func TestOAuthSignInRefreshesOnceAndRecoversFromRevocation(t *testing.T) {
 	}
 	if !strings.Contains(v.dump(), "refresh-") {
 		t.Fatal("credentials were not kept in the vault")
+	}
+}
+
+func TestSignInShowsScopesWithoutEscapes(t *testing.T) {
+	r := newRemote(t, true).withOAuth()
+	r.scope = "read\x1b]0;x\x07 write"
+	v := &memVault{items: map[string][]byte{}}
+	cfg := ServerConfig{URL: r.url(), Auth: &Auth{Type: "oauth"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	scopes, err := SignIn(ctx, "remote", cfg, v.vault(), browser, &out)
+	if err != nil {
+		t.Fatalf("sign-in: %v\n%s", err, out.String())
+	}
+	if strings.ContainsAny(out.String(), "\x1b\x07") || !strings.Contains(out.String(), `scopes: read\u{1B}]0;x\u{7} write`) {
+		t.Fatalf("sign-in output = %q, want the scopes without escapes", out.String())
+	}
+	if scopes != r.scope {
+		t.Fatalf("scopes = %q, want the granted scopes unchanged %q", scopes, r.scope)
 	}
 }
 

@@ -333,7 +333,7 @@ func printDefinition(w io.Writer, raw json.RawMessage) {
 		description = "(none)"
 	}
 	fmt.Fprintf(w, "    description:\n%s\n", indent(description))
-	fmt.Fprintf(w, "    input schema:\n%s\n", indent(pretty(d.InputSchema)))
+	fmt.Fprintf(w, "    input schema:\n%s\n", indent(mcp.Visible(pretty(d.InputSchema))))
 	if len(d.Annotations) > 0 {
 		fmt.Fprintf(w, "    server's own hints (not trusted): %s\n", mcp.Visible(string(d.Annotations)))
 	}

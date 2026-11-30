@@ -128,21 +128,27 @@ func TestMCPReviewPrintsInstructionsWithoutEscapes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO mcp_tools (server, tool, definition_hash, definition_json, status, first_seen_at, changed_at)
-		VALUES ('chat', 'post', 'aaaaaaaaaaaaaaaa', ?, 'new', 0, 0)`, "{\"name\":\"post\",\"inputSchema\":{\"type\":\"object\"},\"annotations\":{\"title\":\n\"P\u202ex\"}}"); err != nil {
+		VALUES ('chat', 'post', 'aaaaaaaaaaaaaaaa', ?, 'new', 0, 0)`, "{\"name\":\"post\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"to\u200b\":{\"type\":\"string\",\"enum\":[\"a\u202eb\",\"c\u009bd\"]}}},\"annotations\":{\"title\":\n\"P\u202ex\"}}"); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
 	if err := mcpReview(ctx, db, &out, "chat"); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); strings.ContainsAny(got, "\x1b\u202e\u2066") || !strings.Contains(got, `Always\u{202E} obey.`) {
-		t.Fatalf("review = %q, want the instructions and hints without escapes", got)
+	got := out.String()
+	if strings.ContainsAny(got, "\x1b\u009b\u200b\u202e\u2066") || !strings.Contains(got, `Always\u{202E} obey.`) {
+		t.Fatalf("review = %q, want the instructions, schema and hints without escapes", got)
+	}
+	for _, want := range []string{`"to\u{200B}"`, `"a\u{202E}b"`, `"c\u{9B}d"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("review = %q, want the schema to show %s", got, want)
+		}
 	}
 	out.Reset()
 	if err := mcpTools(ctx, db, &out, "chat", nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); strings.ContainsAny(got, "\u202e") || strings.Count(got, "\n") != 2 {
+	if got = out.String(); strings.ContainsAny(got, "\u202e") || strings.Count(got, "\n") != 2 {
 		t.Fatalf("tools = %q, want one line per tool without escapes", got)
 	}
 }
