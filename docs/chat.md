@@ -98,7 +98,9 @@ email or a web page and expect it to be treated as data.
 - `agentd chat -ui classic` is the earlier plain line prompt; it is also used when `TERM=dumb`.
 - Ask for new work in plain words ("get me a refund for flight LH123"). agentd drafts it and shows a
   proposal card: what it may do without asking, what needs your approval, its budget, and when it is
-  done. Nothing exists until you approve that exact draft. `e` opens the draft in `$EDITOR`; saving
+  done. A card for a new policy lists every field it changes, the models first (with where the job
+  would run when they change), then the budget, its period and tool rate limits, then the tool
+  rules, and marks WIDENS each change that lets the job do or spend more. Nothing exists until you approve that exact draft. `e` opens the draft in `$EDITOR`; saving
   replaces the draft with your version, which takes effect at once.
 - Ask why a task did something ("why did you email them again?"). The agent writes one short line
   with each step saying what it is about to do and why, and the chat answers from those lines;
@@ -130,12 +132,12 @@ email or a web page and expect it to be treated as data.
   and none is available now." Bring the local model back, or start a new conversation with `/new`
   and choose the model there. `/model` shows when a conversation is held. The hold lasts while any
   job is local-only: cancelling or finishing that job keeps it, and removing `local_only` from the
-  last such job (with `agentd policy` or `/edit`, which apply what you wrote with no card and no marks, or by approving a policy card, which marks it WIDENS) lets
+  last such job (with `agentd policy` or `/edit`, which apply what you wrote at once and then list what changed with the same WIDENS marks, or by approving a policy card, which marks it WIDENS before you decide) lets
   every held conversation move to a cloud model, taking its earlier messages with it. A policy
   card compares against the job's policy when it was drafted. If that policy changes before you
   approve, the approval is refused, nothing changes, and you ask for the draft again.
-  `agentd approvals` lists a draft by tool and job only: read its card in the chat before
-  `agentd approve <id>`.
+  `/approvals` names a draft by its card's title and number; `agentd approvals` names the card and
+  says it is in `agentd chat` or the web app: read it there before `agentd approve <id>`.
 - A conversation on a cloud model is not sent the details of a job that keeps its data on this
   machine: its cards arrive as the kind, the job's name and the status, with "details withheld",
   and so does any `/command` about it, with what you typed after the command's name, and a reply

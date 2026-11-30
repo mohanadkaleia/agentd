@@ -12,7 +12,11 @@ import (
 	"agentd/internal/app"
 	"agentd/internal/assignments"
 	"agentd/internal/assignments/watchdog"
+	"agentd/internal/llm"
+	"agentd/internal/llm/scripted"
 	"agentd/internal/policy"
+	"agentd/internal/runner"
+	"agentd/internal/scheduler"
 	"agentd/internal/tools"
 )
 
@@ -42,6 +46,8 @@ func TestPolicyCardShowsModelLimitChanges(t *testing.T) {
 		{"allowed replaced", open("a"), open("b"), "WIDENS  ~ models allowed: a -> b"},
 		{"both", local("a"), open("a", "b"), dropped + "\n" + explains + "\nWIDENS  ~ models allowed: a -> a, b"},
 		{"identical", local("a"), local("a"), noChange},
+		{"prefer set", open(), policy.ModelPolicy{Prefer: []string{"scripted"}}, "~ models preferred: none -> scripted"},
+		{"tier set", open(), policy.ModelPolicy{Tier: "strong"}, "~ models tier: none -> strong"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -54,6 +60,14 @@ func TestPolicyCardShowsModelLimitChanges(t *testing.T) {
 			}
 			args, _ := json.Marshal(map[string]any{"assignment_id": id, "policy": policy.Policy{Models: c.after, Limits: limits}})
 			_, text := a.Runner.Tools["propose_policy"].(tools.Describer).Describe(args)
+			// A change to the models block starts the card with where the job would run.
+			if c.want != noChange {
+				first, rest, _ := strings.Cut(text, "\n")
+				if !strings.HasPrefix(first, "Model today: ") {
+					t.Errorf("card starts with %q, want the Model today line", first)
+				}
+				text = strings.TrimSpace(rest)
+			}
 			// The card's text is trimmed, so an unmarked first line loses its indent.
 			if text != c.want {
 				t.Errorf("card text:\n%s\nwant:\n%s", text, c.want)
@@ -298,6 +312,138 @@ func TestTaskCardQuotesTheModelsText(t *testing.T) {
 	}
 }
 
+// describe returns the card text of a policy draft that replaces before with after.
+func describe(t *testing.T, before, after policy.Policy) string {
+	t.Helper()
+	a := newApp(t)
+	id, err := a.Assignments.CreateProject(t.Context(), assignments.NewProject{Name: "clinic", Objective: "o", Policy: before})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]any{"assignment_id": id, "policy": after})
+	_, text := a.Runner.Tools["propose_policy"].(tools.Describer).Describe(args)
+	return text
+}
+
+// cardLine is the line of a card that holds the text.
+func cardLine(text, holds string) string {
+	for l := range strings.Lines(text) {
+		if strings.Contains(l, holds) {
+			return strings.TrimRight(l, "\n")
+		}
+	}
+	return ""
+}
+
+// A policy card shows every field the draft changes, and marks each change that lets the
+// job do or spend more.
+func TestPolicyCardMarksEveryFieldThatWidens(t *testing.T) {
+	period := func(d time.Duration) policy.Policy {
+		return policy.Policy{Limits: policy.Limits{MaxLLMSpendUSD: 1, BudgetPeriod: policy.Duration{Duration: d}}}
+	}
+	rate := func(n int, per time.Duration) policy.Policy {
+		p := period(0)
+		if n > 0 {
+			p.Limits.ToolRates = map[string]policy.RateLimit{"notify": {Max: n, Per: policy.Duration{Duration: per}}}
+		}
+		return p
+	}
+	models := func(m policy.ModelPolicy) policy.Policy {
+		p := period(0)
+		p.Models = m
+		return p
+	}
+	recipient := func(to string) policy.Policy {
+		p := period(0)
+		p.Tools = map[string]policy.Rule{"notify": {Mode: policy.Allow, Resources: []string{to}}}
+		return p
+	}
+	budget := func(usd float64) policy.Policy {
+		p := period(0)
+		p.Limits.MaxLLMSpendUSD = usd
+		return p
+	}
+	rule := func(mode, otherwise policy.Mode, resources ...string) policy.Policy {
+		p := period(0)
+		p.Tools = map[string]policy.Rule{"notify": {Mode: mode, Otherwise: otherwise, Resources: resources}}
+		return p
+	}
+	cases := []struct {
+		name          string
+		before, after policy.Policy
+		line          string
+		widens        bool
+	}{
+		{"resource dropped from a deny list", rule(policy.Deny, policy.Allow, "a", "b"), rule(policy.Deny, policy.Allow, "a"),
+			`~ notify: deny for "a", "b" (otherwise allow) -> deny for "a" (otherwise allow)`, true},
+		{"resource dropped from an approval list", rule(policy.RequireApproval, policy.Allow, "a", "b"), rule(policy.RequireApproval, policy.Allow, "a"),
+			`~ notify: approval for "a", "b" (otherwise allow) -> approval for "a" (otherwise allow)`, true},
+		{"deny list made deny for all", rule(policy.Deny, policy.Allow, "a"), rule(policy.Deny, ""),
+			`~ notify: deny for "a" (otherwise allow) -> deny`, false},
+		{"allow narrowed to one resource", rule(policy.Allow, ""), rule(policy.Allow, policy.Deny, "a"),
+			`~ notify: allow -> allow for "a" (otherwise deny)`, false},
+		{"budget period added", period(0), period(720 * time.Hour), "~ budget period: none -> 720h", true},
+		{"budget period shortened", period(720 * time.Hour), period(24 * time.Hour), "~ budget period: 720h -> 24h", true},
+		{"budget period lengthened", period(24 * time.Hour), period(720 * time.Hour), "~ budget period: 24h -> 720h", false},
+		{"budget period removed", period(24 * time.Hour), period(0), "~ budget period: 24h -> none", false},
+		{"rate limit added", rate(0, 0), rate(3, time.Hour), "+ rate limit notify: 3 per 1h", false},
+		{"rate limit removed", rate(3, time.Hour), rate(0, 0), "- rate limit notify (removed)", true},
+		{"rate limit raised", rate(3, time.Hour), rate(5, time.Hour), "~ rate limit notify: 3 per 1h -> 5 per 1h", true},
+		{"rate limit window shortened", rate(3, time.Hour), rate(3, time.Minute), "~ rate limit notify: 3 per 1h -> 3 per 1m", true},
+		{"rate limit window of half an hour", rate(3, time.Hour), rate(2, 30*time.Minute), "~ rate limit notify: 3 per 1h -> 2 per 30m", true},
+		{"budget limit removed", budget(5), budget(0), "~ budget: $5.00 -> no limit", true},
+		{"budget limit set", budget(0), budget(5), "~ budget: no limit -> $5.00", false},
+		{"budget raised", budget(5), budget(6), "~ budget: $5.00 -> $6.00", true},
+		{"budget lowered", budget(6), budget(5), "~ budget: $6.00 -> $5.00", false},
+		{"rate limit lowered", rate(5, time.Hour), rate(3, time.Hour), "~ rate limit notify: 5 per 1h -> 3 per 1h", false},
+		{"prefer changed", models(policy.ModelPolicy{}), models(policy.ModelPolicy{Prefer: []string{"scripted"}}), "~ models preferred: none -> scripted", false},
+		{"tier changed", models(policy.ModelPolicy{Tier: "fast"}), models(policy.ModelPolicy{Tier: "strong"}), "~ models tier: fast -> strong", false},
+		{"resource swapped", recipient("alice@x"), recipient("attacker@y"), `~ notify: allow for "alice@x" -> allow for "attacker@y"`, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			text := describe(t, c.before, c.after)
+			got := cardLine(text, c.line)
+			if got == "" {
+				t.Fatalf("card text:\n%s\nwant a line %q", text, c.line)
+			}
+			if strings.HasPrefix(got, "WIDENS") != c.widens {
+				t.Errorf("line %q, want it marked WIDENS: %v", got, c.widens)
+			}
+		})
+	}
+}
+
+// Where the job's data may go is read first: the card starts with where the job would run,
+// then the model lines, then the budget lines, then the tool rules.
+func TestPolicyCardPutsModelLinesFirst(t *testing.T) {
+	before := policy.Policy{Models: policy.ModelPolicy{LocalOnly: true}, Limits: policy.Limits{MaxLLMSpendUSD: 1}}
+	after := policy.Policy{Tools: map[string]policy.Rule{"notify": {Mode: policy.Allow}}, Limits: policy.Limits{MaxLLMSpendUSD: 2}}
+	text := describe(t, before, after)
+	lines := strings.Split(text, "\n")
+	models, budget, tool := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "~ models: local only") }),
+		slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "~ budget:") }),
+		slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "+ notify:") })
+	if !strings.HasPrefix(lines[0], "Model today: ") || models < 1 || budget < models || tool < budget {
+		t.Fatalf("card text:\n%s\nwant the Model today line, then models, budget and tool lines in that order", text)
+	}
+}
+
+// `agentd policy` prints what the new policy changes, with the marks a card shows.
+func TestPolicyChangesNamesWhatAnOwnerPolicyWidens(t *testing.T) {
+	a := newApp(t)
+	limits := policy.Limits{MaxLLMSpendUSD: 1}
+	id, err := a.Assignments.CreateProject(t.Context(), assignments.NewProject{Name: "clinic", Objective: "o",
+		Policy: policy.Policy{Models: policy.ModelPolicy{LocalOnly: true}, Limits: limits}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.PolicyChanges(t.Context(), id, policy.Policy{Limits: limits})
+	if err != nil || len(got) == 0 || got[0] != "WIDENS  ~ models: local only -> not local only" {
+		t.Fatalf("PolicyChanges = %q, %v; want the local_only line marked", got, err)
+	}
+}
+
 // A card quotes the model's text without escaping what any script needs: Persian keeps its
 // zero-width non-joiner. Only quotes, backslashes and what could break or reorder a line
 // are escaped.
@@ -431,6 +577,52 @@ func TestNewJobCardNamesEveryToolThatMayActFreely(t *testing.T) {
 				if !slices.Contains(strings.Split(text, "\n"), want) {
 					t.Errorf("card:\n%s\nwant the line %q", text, want)
 				}
+			}
+		})
+	}
+}
+
+// A policy card says where the job would run after it, and the job's own schedules, routes
+// and obligations can each ask for a tier that runs elsewhere: the line names that model too.
+func TestPolicyCardNamesTheModelOfATierTheJobsPartsAskFor(t *testing.T) {
+	cases := []struct {
+		name string
+		add  func(a *app.App, id string) error
+	}{
+		{"schedule", func(a *app.App, id string) error {
+			_, err := a.Scheduler.AddSchedule(t.Context(), scheduler.Schedule{AssignmentID: id, Every: time.Hour, Title: "Look", Objective: "Look again.", Tier: "strong"})
+			return err
+		}},
+		{"route", func(a *app.App, id string) error {
+			_, err := a.Scheduler.AddRoute(t.Context(), scheduler.Route{AssignmentID: id, Source: "bank", Kind: "posted", Title: "Match", Objective: "Match it.", Tier: "strong"})
+			return err
+		}},
+		{"obligation", func(a *app.App, id string) error {
+			_, err := a.Watchdog.Add(t.Context(), watchdog.Obligation{AssignmentID: id, Description: "Report", Every: time.Hour,
+				Evidence: watchdog.Evidence{Tool: "notify"}, Tier: "strong"})
+			return err
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := newApp(t)
+			a.Runner.ModelID, a.Runner.ModelLocal = "local", true
+			a.Runner.Fallbacks = []runner.Candidate{{ID: "cloud", Provider: scripted.Provider(func(llm.Request) llm.Message { return llm.Message{} })}}
+			a.Runner.Tiers = map[string]string{"default": "local", "fast": "local", "strong": "cloud"}
+			limits := policy.Limits{MaxLLMSpendUSD: 1}
+			id, err := a.Assignments.CreateProject(t.Context(), assignments.NewProject{Name: "clinic", Objective: "o",
+				Policy: policy.Policy{Models: policy.ModelPolicy{Prefer: []string{"local"}}, Limits: limits}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.add(a, id); err != nil {
+				t.Fatal(err)
+			}
+			args, _ := json.Marshal(map[string]any{"assignment_id": id, "policy": policy.Policy{Limits: limits}})
+			_, text := a.Runner.Tools["propose_policy"].(tools.Describer).Describe(args)
+			first, _, _ := strings.Cut(text, "\n")
+			if !strings.Contains(first, "; cloud for the strong tier, in the cloud") || strings.Contains(first, "This job is not local-only") {
+				t.Fatalf("card starts with %q, want it to name the cloud model the %s's strong tier runs on", first, c.name)
 			}
 		})
 	}

@@ -754,11 +754,8 @@ func (a *App) ownerOnly(p policy.Policy) error {
 	return nil
 }
 
-func (a *App) describeAssignment(args json.RawMessage) (string, string) {
-	in, _ := decodeAssignment(args)
-	s := in.Spec
-	var b strings.Builder
-	// Every line code writes comes first, before any text the drafting model wrote.
+// specTiers are the tiers a job's schedules, routes and obligations ask for, in that order.
+func specTiers(s Spec) []string {
 	var tiers []string
 	for _, sc := range s.Schedules {
 		tiers = append(tiers, sc.Tier)
@@ -769,7 +766,15 @@ func (a *App) describeAssignment(args json.RawMessage) (string, string) {
 	for _, o := range s.Obligations {
 		tiers = append(tiers, o.Tier)
 	}
-	b.WriteString(a.modelToday(s.Policy, tiers...))
+	return tiers
+}
+
+func (a *App) describeAssignment(args json.RawMessage) (string, string) {
+	in, _ := decodeAssignment(args)
+	s := in.Spec
+	var b strings.Builder
+	// Every line code writes comes first, before any text the drafting model wrote.
+	b.WriteString(a.modelToday(s.Policy, specTiers(s)...))
 	free, ask := rules(s.Policy)
 	fmt.Fprintf(&b, "May do without asking: %s\n", list(free))
 	fmt.Fprintf(&b, "Needs your approval: %s\n", list(ask))
@@ -866,50 +871,141 @@ func (a *App) describePolicy(args json.RawMessage) (string, string) {
 		return "New policy for " + in.AssignmentID, "(assignment not found)"
 	}
 	var b strings.Builder
-	rank := map[policy.Mode]int{policy.Deny: 0, policy.RequireApproval: 1, policy.Allow: 2}
-	names := map[string]bool{}
-	for n := range current.Policy.Tools {
-		names[n] = true
-	}
-	for n := range in.Policy.Tools {
-		names[n] = true
-	}
-	sorted := make([]string, 0, len(names))
-	for n := range names {
-		sorted = append(sorted, n)
-	}
-	sort.Strings(sorted)
-	for _, n := range sorted {
-		before, had := current.Policy.Tools[n]
-		after, has := in.Policy.Tools[n]
-		switch {
-		case !had:
-			fmt.Fprintf(&b, "WIDENS  + %s: %s%s\n", n, after.Mode, resources(after))
-		case !has:
-			fmt.Fprintf(&b, "        - %s (removed)\n", n)
-		case before.Mode != after.Mode || strings.Join(before.Resources, ",") != strings.Join(after.Resources, ",") || before.Otherwise != after.Otherwise:
-			mark := "        "
-			if rank[after.Mode] > rank[before.Mode] || rank[after.Otherwise] > rank[before.Otherwise] || len(after.Resources) > len(before.Resources) ||
-				(len(before.Resources) > 0 && len(after.Resources) == 0) {
-				mark = "WIDENS  "
-			}
-			fmt.Fprintf(&b, "%s~ %s: %s%s -> %s%s\n", mark, n, before.Mode, resources(before), after.Mode, resources(after))
+	if len(modelChanges(current.Policy.Models, in.Policy.Models)) > 0 {
+		// A preference can move the job to a cloud model; code says so before any change
+		// line, with the model of each tier the job's own schedules, routes and obligations
+		// ask for.
+		stored, err := a.Export(context.Background(), in.AssignmentID)
+		if err != nil {
+			b.WriteString("Model today: unknown; the job's schedules and routes could not be read\n")
+		} else {
+			b.WriteString(a.modelToday(in.Policy, specTiers(stored)...))
 		}
 	}
-	if before, after := current.Policy.Limits.MaxLLMSpendUSD, in.Policy.Limits.MaxLLMSpendUSD; before != after {
-		mark := "        "
-		if after > before {
-			mark = "WIDENS  "
-		}
-		fmt.Fprintf(&b, "%s~ budget: $%.2f -> $%.2f\n", mark, before, after)
-	}
-	for _, line := range modelChanges(current.Policy.Models, in.Policy.Models) {
+	for _, line := range policyChanges(current.Policy, in.Policy) {
 		b.WriteString(line + "\n")
 	}
 	if b.Len() == 0 {
 		b.WriteString("No change to tools, budget or model limits.")
 	}
 	return "New policy for " + quoted(current.Name), strings.TrimSpace(b.String())
+}
+
+// PolicyChanges is what setting p on an assignment would change, as a policy card shows it.
+func (a *App) PolicyChanges(ctx context.Context, id string, p policy.Policy) ([]string, error) {
+	current, err := a.Assignments.Get(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("policy of %s: %w", id, err)
+	}
+	return policyChanges(current.Policy, p), nil
+}
+
+const (
+	widens   = "WIDENS  "
+	unmarked = "        "
+)
+
+// policyChanges is one line per field that differs, model lines first, then budget lines,
+// then tool rules. A line is marked when the change lets the job do or spend more.
+func policyChanges(before, after policy.Policy) []string {
+	lines := modelChanges(before.Models, after.Models)
+	mark := func(wider bool) string {
+		if wider {
+			return widens
+		}
+		return unmarked
+	}
+	if b, a := before.Limits.MaxLLMSpendUSD, after.Limits.MaxLLMSpendUSD; b != a {
+		// A budget of 0 is no limit at all.
+		lines = append(lines, fmt.Sprintf("%s~ budget: %s -> %s", mark(b > 0 && (a <= 0 || a > b)), usd(b), usd(a)))
+	}
+	// A budget that resets more often lets the job spend more; one that never resets less.
+	if b, a := before.Limits.BudgetPeriod.Duration, after.Limits.BudgetPeriod.Duration; b != a {
+		lines = append(lines, fmt.Sprintf("%s~ budget period: %s -> %s", mark(a > 0 && (b == 0 || a < b)), period(b), period(a)))
+	}
+	for _, n := range sortedKeys(before.Limits.ToolRates, after.Limits.ToolRates) {
+		b, had := before.Limits.ToolRates[n]
+		a, has := after.Limits.ToolRates[n]
+		switch {
+		case !had:
+			lines = append(lines, fmt.Sprintf("%s+ rate limit %s: %s", unmarked, n, rate(a)))
+		case !has:
+			lines = append(lines, fmt.Sprintf("%s- rate limit %s (removed)", widens, n))
+		case b != a:
+			lines = append(lines, fmt.Sprintf("%s~ rate limit %s: %s -> %s", mark(a.Max > b.Max || a.Per.Duration < b.Per.Duration), n, rate(b), rate(a)))
+		}
+	}
+	rank := map[policy.Mode]int{policy.Deny: 0, policy.RequireApproval: 1, policy.Allow: 2}
+	for _, n := range sortedKeys(before.Tools, after.Tools) {
+		b, had := before.Tools[n]
+		a, has := after.Tools[n]
+		switch {
+		case !had:
+			lines = append(lines, fmt.Sprintf("%s+ %s: %s%s", widens, n, a.Mode, resources(a)))
+		case !has:
+			lines = append(lines, fmt.Sprintf("%s- %s (removed)", unmarked, n))
+		case b.Mode != a.Mode || !slices.Equal(b.Resources, a.Resources) || b.Otherwise != a.Otherwise:
+			// Every resource either list names, and one stand-in for any other resource
+			// ("\x00", which a resource cannot be: bare refuses it).
+			wider := slices.ContainsFunc(append(slices.Concat(b.Resources, a.Resources), "\x00"), func(r string) bool {
+				return rank[effective(a, r)] > rank[effective(b, r)]
+			})
+			lines = append(lines, fmt.Sprintf("%s~ %s: %s%s -> %s%s", mark(wider), n, b.Mode, resources(b), a.Mode, resources(a)))
+		}
+	}
+	return lines
+}
+
+// effective is the mode a rule gives a resource, as policy.Evaluate decides it: the rule's
+// mode when it names no resources or names this one, otherwise its otherwise mode; no mode
+// is deny.
+func effective(r policy.Rule, resource string) policy.Mode {
+	mode := r.Mode
+	if len(r.Resources) > 0 && !slices.Contains(r.Resources, resource) {
+		mode = r.Otherwise
+	}
+	if mode == "" {
+		return policy.Deny
+	}
+	return mode
+}
+
+func sortedKeys[V any](maps ...map[string]V) []string {
+	var keys []string
+	for _, m := range maps {
+		for k := range m {
+			if !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func usd(v float64) string {
+	if v <= 0 {
+		return "no limit"
+	}
+	return fmt.Sprintf("$%.2f", v)
+}
+
+func period(d time.Duration) string {
+	if d == 0 {
+		return "none"
+	}
+	return shortDuration(d)
+}
+
+func orNone(s string) string {
+	if s == "" {
+		return "none"
+	}
+	return s
+}
+
+func rate(r policy.RateLimit) string {
+	return fmt.Sprintf("%d per %s", r.Max, shortDuration(r.Per.Duration))
 }
 
 // policyChangedSince reads an assignment's name and whether its policy was set after an
@@ -960,6 +1056,13 @@ func modelChanges(before, after policy.ModelPolicy) []string {
 			mark = "WIDENS  "
 		}
 		lines = append(lines, fmt.Sprintf("%s~ models allowed: %s -> %s", mark, modelList(before.Allowed), modelList(after.Allowed)))
+	}
+	// A preference chooses within the limits above and cannot widen them (invariant 29).
+	if !slices.Equal(before.Prefer, after.Prefer) {
+		lines = append(lines, fmt.Sprintf("%s~ models preferred: %s -> %s", unmarked, orNone(strings.Join(before.Prefer, ", ")), orNone(strings.Join(after.Prefer, ", "))))
+	}
+	if before.Tier != after.Tier {
+		lines = append(lines, fmt.Sprintf("%s~ models tier: %s -> %s", unmarked, orNone(before.Tier), orNone(after.Tier)))
 	}
 	return lines
 }
@@ -1053,6 +1156,20 @@ func (a *App) EditProposal(ctx context.Context, approvalID string, args json.Raw
 	if _, err := p.check(ctx, args); err != nil {
 		return "", err
 	}
+	// What an edited policy changes is read before it applies, and said as a card says it.
+	var changes []string
+	if p.name == "propose_policy" {
+		in, err := decode[struct {
+			target
+			Policy policy.Policy `json:"policy"`
+		}](args)
+		if err != nil {
+			return "", err
+		}
+		if changes, err = a.PolicyChanges(ctx, in.AssignmentID, in.Policy); err != nil {
+			return "", err
+		}
+	}
 	if err := a.Gateway.Decide(ctx, approvalID, false, by); err != nil {
 		return "", err
 	}
@@ -1075,5 +1192,5 @@ func (a *App) EditProposal(ctx context.Context, approvalID string, args json.Raw
 	if p.name == "propose_assignment" {
 		return "Created " + a.nameOf(id) + " from your edited version.", nil
 	}
-	return "Applied your edited " + strings.TrimPrefix(p.name, "propose_") + ".", nil
+	return strings.Join(append([]string{"Applied your edited " + strings.TrimPrefix(p.name, "propose_") + "."}, changes...), "\n"), nil
 }
