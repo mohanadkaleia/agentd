@@ -20,6 +20,7 @@ import (
 	"agentd/internal/assignments"
 	"agentd/internal/logs"
 	"agentd/internal/notify"
+	"agentd/internal/tools"
 )
 
 const (
@@ -89,8 +90,10 @@ func canonical(v any) (json.RawMessage, error) {
 	return json.Marshal(generic)
 }
 
-// clean removes control characters and the invisible Unicode tag and bidirectional
-// override characters that can hide text from a human reviewer but not from a model.
+// clean removes control characters, line and paragraph separators, and the invisible Unicode
+// characters (format characters such as tags, bidi overrides, joiners and soft hyphens;
+// variation selectors; other default-ignorable code points such as Hangul fillers) that can
+// hide text from a human reviewer but not from a model.
 func clean(s string, limit int) string {
 	s = strings.Map(func(r rune) rune {
 		if hidden(r) {
@@ -118,8 +121,8 @@ func hidden(r rune) bool {
 	if r == '\n' || r == '\t' {
 		return false
 	}
-	return unicode.IsControl(r) || r >= 0xE0000 && r <= 0xE007F || r >= 0x202A && r <= 0x202E ||
-		r >= 0x2066 && r <= 0x2069 || r >= 0x200B && r <= 0x200F || r == 0xFEFF
+	return tools.LineBreaker(r) || unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) ||
+		r >= 0xE0000 && r <= 0xE0FFF
 }
 
 func cleanSchema(raw json.RawMessage) (json.RawMessage, error) {

@@ -276,8 +276,10 @@ annotations, as the server sent them) is hashed and recorded in `mcp_tools`; onl
 owner accepted (`agentd mcp accept`, or the API with the exact hash they saw) is offered or run. A
 changed or removed tool is unavailable (its calls wait, per invariant 20) until reviewed, and an
 action records the definition hash it was proposed under, so it never dispatches under another.
-Descriptions are cleaned of control, tag and bidi-override characters and capped before they reach
-a prompt; the hash covers the original text. Server `instructions` are kept for the owner's review
+Descriptions are cleaned of control and format characters (bidi, tag, zero-width and soft-hyphen
+characters among them), line and paragraph separators, variation selectors (so an emoji's U+FE0F
+too) and other default-ignorable characters such as Hangul fillers, and capped before they reach a
+prompt; the review screen shows each of them as an escape, and the hash covers the original text. Server `instructions` are kept for the owner's review
 and never sent to a model.
 
 **Notification delivery** (`notify.Deliverer`, `internal/notify/ntfy`): housekeeping claims

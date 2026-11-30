@@ -139,16 +139,22 @@ commands:
 
 func main() {
 	if err := run(); err != nil {
-		var exit *exitError
-		if errors.As(err, &exit) {
-			if exit.msg != "" {
-				fmt.Fprintln(os.Stderr, "agentd:", exit.msg)
-			}
-			os.Exit(exit.code)
-		}
-		fmt.Fprintln(os.Stderr, "agentd:", err)
-		os.Exit(1)
+		os.Exit(fail(os.Stderr, err))
 	}
+}
+
+// fail prints err for the person at the terminal and returns the exit status. The text
+// is sanitized because errors can carry an MCP server's or provider's own words.
+func fail(w io.Writer, err error) int {
+	var exit *exitError
+	if errors.As(err, &exit) {
+		if exit.msg != "" {
+			fmt.Fprintln(w, "agentd:", sanitize(exit.msg))
+		}
+		return exit.code
+	}
+	fmt.Fprintln(w, "agentd:", sanitize(err.Error()))
+	return 1
 }
 
 // exitError ends the process with a specific status, for commands scripts depend on.
