@@ -26,6 +26,8 @@ type Message struct {
 	// KeepFrom is set on a summary only: the index in the run of the first older message
 	// still shown in full.
 	KeepFrom int `json:"keep_from,omitempty"`
+	// Owner is set on a tool result that is the owner's own words.
+	Owner bool `json:"owner,omitempty"`
 }
 
 type Native struct {

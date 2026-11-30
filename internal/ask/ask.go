@@ -29,6 +29,8 @@ const (
 	defaultTimeout = 72 * time.Hour
 	// MaxOpen is how many questions one assignment may have waiting at once.
 	MaxOpen = 3
+	// answerNote is the note of a result that holds the owner's own answer.
+	answerNote = "This is the owner's own answer to your question."
 )
 
 var (
@@ -122,8 +124,7 @@ func outcome(q Question) (tools.Result, error) {
 	case Open:
 		return tools.Result{}, fmt.Errorf("an answer from you to %q (%s): %w", q.Question, q.ID, tools.ErrNotReady)
 	case Answered:
-		out, _ := json.Marshal(map[string]string{"answer": q.Answer,
-			"note": "This is the owner's own answer to your question."})
+		out, _ := json.Marshal(map[string]string{"answer": q.Answer, "note": answerNote})
 		return tools.Result{Output: out, ExternalID: q.ID}, nil
 	case Expired:
 		out := map[string]any{"answer": q.Default, "expired": true,
@@ -135,6 +136,17 @@ func outcome(q Question) (tools.Result, error) {
 		return tools.Result{Output: b, ExternalID: q.ID}, nil
 	}
 	return tools.Result{}, fmt.Errorf("%w: the question was withdrawn", tools.ErrNotExecuted)
+}
+
+// OwnersWords reports whether result is this tool's result for an answered question, which
+// holds the owner's own answer, rather than an expiry, an error or anything else.
+func (t *Tool) OwnersWords(result string) bool {
+	var out struct {
+		Answer  *string `json:"answer"`
+		Expired *bool   `json:"expired"`
+		Note    string  `json:"note"`
+	}
+	return json.Unmarshal([]byte(result), &out) == nil && out.Answer != nil && out.Expired == nil && out.Note == answerNote
 }
 
 func (t *Tool) ask(ctx context.Context, call tools.Invocation) (tools.Result, error) {

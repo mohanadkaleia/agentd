@@ -123,6 +123,18 @@ func (r *Runner) runOnce(ctx context.Context, owner string, claim func(context.C
 	return true, r.execute(ctx, *lease)
 }
 
+// ownerAnswerer is a tool whose result can be the owner's own words.
+type ownerAnswerer interface {
+	OwnersWords(result string) bool
+}
+
+// ownersAnswer reports whether the result of a call of the named tool is the owner's own
+// words, so that it is kept word for word when its step is summarised.
+func ownersAnswer(registry tools.Registry, name, result string) bool {
+	t, ok := registry[name].(ownerAnswerer)
+	return ok && t.OwnersWords(result)
+}
+
 func (r *Runner) contain(ctx context.Context, lease tasks.Lease, p any) error {
 	cause := fmt.Errorf("panic: %v", p)
 	stack := debug.Stack()
@@ -202,7 +214,7 @@ func (r *Runner) execute(parent context.Context, lease tasks.Lease) error {
 				case gateway.Unavailable:
 					return r.waitForTool(ctx, lease, task, rn.ID, out)
 				}
-				reply := llm.Message{Role: llm.RoleTool, ToolCallID: call.ID, Content: out.Content}
+				reply := llm.Message{Role: llm.RoleTool, ToolCallID: call.ID, Content: out.Content, Owner: ownersAnswer(r.Tools, call.Name, out.Content)}
 				if err := r.appendMessage(ctx, rn.ID, len(msgs)+i, reply); err != nil {
 					return r.fail(ctx, lease, task, err)
 				}
