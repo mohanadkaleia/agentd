@@ -262,7 +262,7 @@ func StateSummary(state json.RawMessage) string {
 	if len(state) == 0 || string(state) == "{}" {
 		return "(none yet)"
 	}
-	return string(state)
+	return tools.Flat(string(state))
 }
 
 // Write prints an overview the way `agentd show` does.

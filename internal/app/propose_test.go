@@ -584,6 +584,7 @@ func TestNewJobCardNamesEveryToolThatMayActFreely(t *testing.T) {
 
 // An otherwise mode applies only to resources outside a rule's list, so a rule with no list
 // is its own mode: the card neither lists it as free nor warns that it can act without asking.
+// A rule with a list and an otherwise of approval needs approval.
 func TestNewJobCardIgnoresOtherwiseWithoutResources(t *testing.T) {
 	const free, ask, warning = "May do without asking: ", "Needs your approval: ", "Warning: schedule_followup can act without asking you"
 	cases := []struct {
@@ -595,6 +596,8 @@ func TestNewJobCardIgnoresOtherwiseWithoutResources(t *testing.T) {
 		{"deny, otherwise allow", map[string]any{"mode": "deny", "otherwise": "allow"}, "nothing", "nothing", false},
 		{"approval, otherwise allow", map[string]any{"mode": "approval", "otherwise": "allow"}, "nothing", "schedule_followup", false},
 		{"allow", map[string]any{"mode": "allow"}, "schedule_followup", "nothing", true},
+		{"deny for a resource, otherwise approval", map[string]any{"mode": "deny", "resources": []string{"a"}, "otherwise": "approval"},
+			"nothing", `schedule_followup: deny for "a" (otherwise approval)`, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

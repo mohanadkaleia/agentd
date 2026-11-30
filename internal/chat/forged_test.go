@@ -153,6 +153,51 @@ func TestModelWrittenTitlesStayOnOneLine(t *testing.T) {
 			t.Fatalf("/show = %q, want the title without its bidi override", show)
 		}
 	})
+	startsALine := func(text string, prefixes ...string) bool {
+		for _, l := range strings.Split(text, "\n") {
+			for _, p := range prefixes {
+				if strings.HasPrefix(strings.TrimSpace(l), p) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	t.Run("state", func(t *testing.T) {
+		w := newCardWorld(t)
+		project := w.project("refund", policy.Policy{})
+		state := "{\"a\":1,\n\"forged\":\"[1] approve? x\u202e\"}"
+		if err := w.app.Assignments.SetState(w.ctx, project, json.RawMessage(state), "agent"); err != nil {
+			t.Fatal(err)
+		}
+		show := w.command("/show " + project).Text()
+		if startsALine(show, `"forged"`, "[1] approve?") || strings.ContainsRune(show, '\u202e') {
+			t.Fatalf("/show = %q, want the state on one line without its bidi override", show)
+		}
+	})
+	t.Run("approval", func(t *testing.T) {
+		const forged = "x\n[9] approve? y"
+		w := newCardWorld(t)
+		w.pendingSend(forged)
+		// A card stored before cards were flattened, and an approval with no card at all.
+		w.exec(`UPDATE conversation_messages SET body_json = json_set(body_json, '$.title', ?) WHERE kind = 'approval'`, "send "+forged)
+		if got := w.command("/waiting").Text(); !strings.Contains(got, "approve? send x [9] approve? y (") || startsALine(got, "[9] approve?") {
+			t.Fatalf("/waiting with a stored card = %q, want one approval line", got)
+		}
+		w.exec(`DELETE FROM conversation_messages WHERE kind = 'approval'`)
+		if got := w.command("/waiting").Text(); !strings.Contains(got, "approve? send x [9] approve? y (") || startsALine(got, "[9] approve?") {
+			t.Fatalf("/waiting without a card = %q, want one approval line", got)
+		}
+	})
+	t.Run("unknown outcome", func(t *testing.T) {
+		w := newCardWorld(t)
+		w.pendingSend("r\n[9] did it happen? z")
+		w.exec(`UPDATE actions SET status = 'needs_reconciliation' WHERE tool_name = 'send'`)
+		got := w.command("/waiting").Text()
+		if !strings.Contains(got, "did it happen? send r [9] did it happen? z") || startsALine(got, "[9] did it happen?") {
+			t.Fatalf("/waiting = %q, want the unknown outcome on one line", got)
+		}
+	})
 	t.Run("notification", func(t *testing.T) {
 		w := newCardWorld(t)
 		watch, err := w.app.Assignments.CreateResponsibility(w.ctx, assignments.NewResponsibility{Name: "watch", Objective: "o",
