@@ -22,6 +22,12 @@ import (
 // most recent messages. It implements runner.Opener.
 func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assignment, model string) ([]llm.Message, bool, error) {
 	if a.Builtin != ChatKey {
+		// A reply turn on an assignment this build does not know as the chat (as when an
+		// older build runs on a database a newer one renamed) would be answered from its
+		// generic objective without the owner's message or the chat tools.
+		if t.Title == turnTitle {
+			return nil, false, fmt.Errorf("chat turn %s is not on the chat assignment", t.ID)
+		}
 		return nil, false, nil
 	}
 	var conv string
@@ -42,7 +48,7 @@ func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assig
 			// A normal reply turn must not fall back to its generic objective
 			// without the owner's message. Other tasks owned by chat (such as
 			// delegated helpers) legitimately use the ordinary task opening.
-			if t.Title == "Reply in conversation" {
+			if t.Title == turnTitle {
 				return nil, false, fmt.Errorf("chat turn %s has no owner message", t.ID)
 			}
 			return nil, false, nil
@@ -77,25 +83,6 @@ func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assig
 	if err != nil {
 		return nil, false, err
 	}
-	// Confirm the latest owner input survived windowing before constructing any
-	// model request. A missing input is a runtime error, never a model question.
-	var latestID, latestText string
-	err = s.DB.QueryRowContext(ctx, `SELECT id, json_extract(body_json, '$.text') FROM conversation_messages
-		WHERE turn_task_id = ? AND author = 'owner' AND kind = 'text'
-		ORDER BY seq DESC LIMIT 1`, t.ID).Scan(&latestID, &latestText)
-	if err != nil {
-		return nil, false, fmt.Errorf("chat turn %s: read latest owner message: %w", t.ID, err)
-	}
-	found := false
-	for _, m := range window {
-		if m.ID == latestID && m.Author == Owner && m.Kind == KindText && m.Text() == latestText {
-			found = true
-			break
-		}
-	}
-	if !found {
-		return nil, false, fmt.Errorf("chat turn %s: latest owner message was omitted from its model window", t.ID)
-	}
 	if err := s.live(ctx, window); err != nil {
 		return nil, false, err
 	}
@@ -117,7 +104,7 @@ func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assig
 		out = append(out, render(m, hidden[i]))
 	}
 	if err := logs.Record(ctx, s.DB, s.Now(), a.ID, "chat", "chat.turn_started", t.ID,
-		map[string]any{"conversation": conv, "through_seq": through, "messages": len(window)}); err != nil {
+		map[string]any{"conversation": conv, "through_seq": through, "messages": len(window), "owner_messages": owned}); err != nil {
 		return nil, false, err
 	}
 	return out, true, nil
@@ -128,20 +115,13 @@ func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assig
 // enough to include every message belonging to the turn being answered.
 func (s *Service) window(ctx context.Context, conv, turn string, through int64) ([]Message, error) {
 	limit, budget := s.windowSize()
-	var first int64
-	err := s.DB.QueryRowContext(ctx, `SELECT MIN(seq) FROM conversation_messages
-		WHERE conversation_id = ? AND turn_task_id = ? AND author = 'owner' AND kind = 'text'`,
-		conv, turn).Scan(&first)
-	if err != nil {
-		return nil, fmt.Errorf("chat turn %s: find owner input: %w", turn, err)
-	}
-	var current int
+	var n int
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM conversation_messages
-		WHERE conversation_id = ? AND seq >= ? AND seq <= ?`,
-		conv, first, through).Scan(&current); err != nil {
-		return nil, err
+		WHERE conversation_id = ? AND seq <= ? AND seq >= (SELECT MIN(seq) FROM conversation_messages
+			WHERE turn_task_id = ? AND author = 'owner')`, conv, through, turn).Scan(&n); err != nil {
+		return nil, fmt.Errorf("chat turn %s: count its messages: %w", turn, err)
 	}
-	limit = max(limit, current)
+	limit = max(limit, n)
 	recent, err := messages(ctx, s.DB, `conversation_id = ? AND seq <= ? ORDER BY seq DESC LIMIT ?`, conv, through, limit)
 	if err != nil {
 		return nil, err

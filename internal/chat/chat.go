@@ -24,6 +24,9 @@ import (
 
 const ChatKey = "chat"
 
+// turnTitle names a task that replies to the owner in a conversation.
+const turnTitle = "Reply in conversation"
+
 const (
 	Owner  = "owner"
 	Agent  = "agent"
@@ -383,7 +386,7 @@ func (s *Service) turnFor(ctx context.Context, tx *sql.Tx, chatAsg string, m Mes
 		steps = 8
 	}
 	id, err := s.Tasks.CreateTx(ctx, tx, tasks.NewTask{AssignmentID: chatAsg, OriginKey: "chat:" + m.ID,
-		Title: "Reply in conversation", Objective: "Reply to the owner's latest message.",
+		Title: turnTitle, Objective: "Reply to the owner's latest message.",
 		Priority: tasks.PriorityInteractive, MaxSteps: steps, ModelTier: "fast"})
 	return id, open > 0, err
 }

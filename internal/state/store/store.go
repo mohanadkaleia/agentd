@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -32,6 +33,34 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	return db, nil
 }
 
+// ErrNewerDatabase means the database has migrations this build does not know: a newer
+// build migrated it, and this one would misread its data.
+var ErrNewerDatabase = errors.New("database is newer than this build")
+
+// Unknown returns the first applied migration this build does not have, or "" when there is none.
+func Unknown(ctx context.Context, db *sql.DB) (string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT version FROM schema_migrations ORDER BY version`)
+	if err != nil {
+		return "", fmt.Errorf("read applied migrations: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return "", fmt.Errorf("read applied migrations: %w", err)
+		}
+		if _, err := fs.Stat(migrations.FS, v); errors.Is(err, fs.ErrNotExist) {
+			return v, nil
+		} else if err != nil {
+			return "", fmt.Errorf("look up migration %s: %w", v, err)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("read applied migrations: %w", err)
+	}
+	return "", nil
+}
+
 func Migrate(ctx context.Context, db *sql.DB) error {
 	return migrateThrough(ctx, db, "")
 }
@@ -42,6 +71,11 @@ func migrateThrough(ctx context.Context, db *sql.DB, last string) error {
 		applied_at INTEGER NOT NULL
 	)`); err != nil {
 		return err
+	}
+	if v, err := Unknown(ctx, db); err != nil {
+		return err
+	} else if v != "" {
+		return fmt.Errorf("database was upgraded by a newer agentd (migration %s); run that build or `agentd restart`: %w", v, ErrNewerDatabase)
 	}
 	entries, err := fs.ReadDir(migrations.FS, ".")
 	if err != nil {

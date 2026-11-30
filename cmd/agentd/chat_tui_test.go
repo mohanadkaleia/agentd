@@ -587,6 +587,8 @@ func TestNewChatRestartSaysWhyTheServerDidNotStart(t *testing.T) {
 	s.waitFor("agentd")
 	s.say("/restart")
 	s.waitFor(`could not start: unknown model provider "bogus"`)
+	// The line is printed before the frame that drops "starting", so wait for that frame.
+	s.waitForView("server not running")
 	if strings.Contains(s.view(), "starting the server") {
 		t.Fatalf("the chat still says it is starting:\n%s", s.view())
 	}

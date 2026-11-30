@@ -634,6 +634,8 @@ func TestChatRenameMigrationKeepsTheAssignment(t *testing.T) {
 	}
 }
 
+// The three symptoms of a chat turn answered blind (#62) are pinned on the working path:
+// the chat's own system prompt, the chat's read tools, and the owner's question last.
 func TestChatBasicQuestionsReachTheModel(t *testing.T) {
 	w := newWorld(t)
 	for _, question := range []string{"What are you?", "How can I define responsibilities?"} {
@@ -643,6 +645,18 @@ func TestChatBasicQuestionsReachTheModel(t *testing.T) {
 		if len(req.Messages) == 0 || req.Messages[len(req.Messages)-1].Role != llm.RoleUser ||
 			req.Messages[len(req.Messages)-1].Content != question {
 			t.Fatalf("latest question %q was not the final user message: %+v", question, req.Messages)
+		}
+		system := req.Messages[0]
+		if system.Role != llm.RoleSystem || !strings.Contains(system.Content, "You are agentd, the owner's personal agent") ||
+			strings.Contains(system.Content, "ongoing responsibility") {
+			t.Fatalf("question %q was not opened with the chat prompt: %q", question, system.Content)
+		}
+		offered := false
+		for _, d := range req.Tools {
+			offered = offered || d.Name == "list_assignments"
+		}
+		if !offered {
+			t.Fatalf("question %q was not offered the chat read tools: %+v", question, req.Tools)
 		}
 	}
 	if replies := w.by(chat.Agent, chat.KindText); len(replies) != 2 {
@@ -656,9 +670,27 @@ func TestChatTurnWithoutOwnerMessageCannotCallModel(t *testing.T) {
 	// Simulate a corrupted/missing link between a stored owner message and
 	// the turn. The runner must not send the generic task objective to an LLM.
 	w.exec(`UPDATE conversation_messages SET turn_task_id = NULL WHERE id = ?`, m.ID)
-	_, _ = w.app.Runner.RunOnceInteractive(w.ctx, "worker")
+	if _, err := w.app.Runner.RunOnceInteractive(w.ctx, "worker"); err == nil || !strings.Contains(err.Error(), "has no owner message") {
+		t.Fatalf("turn without an owner message: err = %v, want it refused", err)
+	}
 	if n := w.model.count(); n != 0 {
 		t.Fatalf("model invoked %d times without an owner message, want none", n)
+	}
+}
+
+// A build whose chat key is not the one stored (an older serve on a database a newer build
+// renamed) must fail the turn rather than answer it. Without the guard the model would get
+// the generic opening for the "chat" responsibility (responsibility.md), "Reply to the
+// owner's latest message." as the last user message, and no chat tools: the request in #62.
+func TestChatTurnOnAnotherKeyNeverReachesAModel(t *testing.T) {
+	w := newWorld(t)
+	w.say("What are you?")
+	w.exec(`UPDATE assignments SET builtin = 'front-desk' WHERE id = ?`, w.chatAsg)
+	if _, err := w.app.Runner.RunOnceInteractive(w.ctx, "interactive"); err == nil || !strings.Contains(err.Error(), "is not on the chat assignment") {
+		t.Fatalf("turn on another key: err = %v, want it refused", err)
+	}
+	if n := w.model.count(); n != 0 {
+		t.Fatalf("model invoked %d times for a turn on another key, want none", n)
 	}
 }
 
