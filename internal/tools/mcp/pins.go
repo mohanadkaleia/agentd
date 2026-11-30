@@ -90,9 +90,10 @@ func canonical(v any) (json.RawMessage, error) {
 	return json.Marshal(generic)
 }
 
-// clean removes control characters, line and paragraph separators, and the invisible
-// Unicode format characters (tags, bidirectional overrides, joiners, soft hyphens) that
-// can hide text from a human reviewer but not from a model.
+// clean removes control characters, line and paragraph separators, and the invisible Unicode
+// characters (format characters such as tags, bidi overrides, joiners and soft hyphens;
+// variation selectors; other default-ignorable code points such as Hangul fillers) that can
+// hide text from a human reviewer but not from a model.
 func clean(s string, limit int) string {
 	s = strings.Map(func(r rune) rune {
 		if hidden(r) {
@@ -120,7 +121,8 @@ func hidden(r rune) bool {
 	if r == '\n' || r == '\t' {
 		return false
 	}
-	return tools.LineBreaker(r) || unicode.Is(unicode.Cf, r) || r >= 0xE0000 && r <= 0xE007F
+	return tools.LineBreaker(r) || unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) ||
+		r >= 0xE0000 && r <= 0xE0FFF
 }
 
 func cleanSchema(raw json.RawMessage) (json.RawMessage, error) {
