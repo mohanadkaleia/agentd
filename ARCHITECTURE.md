@@ -364,10 +364,13 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   count as secret-looking only as a whole part of a key (`x-auth`, not `author` or `passenger`);
   Azure's `AccountKey`, a presigned URL's `X-Amz-Signature` or `X-Goog-Signature`, and `key` or
   `sig` as a query parameter (`?key=`, `&sig=`) count too, and so does an upper-case environment
-  variable ending in `_KEY=` or `_PAT=`; a `:` or `=` may be URL-encoded, and a value that opens
-  an object hides the rest of its line. The password in a URL's `user:password@` and in a curl
-  command's `-u user:password`, a password told in a sentence ("the password is ...", unless it is
-  only lowercase letters, like "incorrect"), a private key block, and bare GitHub, OpenAI,
+  variable ending in `_KEY=` or `_PAT=`; a key's quotes may be URL-encoded or HTML entities, a
+  `:`, `=` or `=>` may be URL-encoded once or twice, and a value that opens an object hides the
+  rest of its line, or the lines up to the first `}` when the `{` ends the line. The password in a
+  URL's `user:password@` (even one holding `@`), in a curl command's `-u user:password` and in a
+  mysql command's `-ppassword`, the value after a flag such as `--password`, `--token` or
+  `--client-secret`, a password told in a sentence ("the password is ...", unless it is
+  only lowercase letters, like "incorrect"; an unclosed quote runs to the end of its line), a private key block, and bare GitHub, OpenAI,
   Anthropic, Stripe, Slack, GitLab, npm, AWS and Google tokens and JWTs, found by their shape, are
   redacted too. In JSON, the `value` or `values` next to a secret-looking `name` or `key`, in any
   case (a header list, a parameter store entry), is redacted, a string that is itself JSON is
@@ -380,10 +383,13 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   `pass` or `auth` as a plain word before a colon is taken for a key (`Boarding pass: AB12CD`,
   `--- PASS:`); a capitalised word after "the password is" is redacted; a pair such as
   `{"name":"Max tokens","value":...}` loses its value; so do `SORT_KEY=date` and `PRIMARY_KEY=id`
-  after an upper-case `*_KEY=`; a URL password of digits followed by `?` or `#` (`u:123?x@h`) is
+  after an upper-case `*_KEY=`, and an upper-case `SORT_KEY` as a JSON key or name; an unquoted
+  password with a space keeps everything after its first word; a nested object after a
+  `{` ending a line closes at its first `}`; prose naming a flag (`use --password carefully`)
+  loses the next word; code like `token => token.id` loses what follows `=>`; a URL password of digits followed by `?` or `#` (`u:123?x@h`) is
   taken for a port and kept; pretty-printed JSON inside plain prose, a lowercase-only password in
-  a sentence, a private key body that has only its END line, and tokens of other shapes still pass
-  (issue #81 tracks more formats). Notifications already pending when agentd is upgraded to this
+  a sentence, a private key body that has only its END line, and tokens of other shapes still pass.
+  Notifications already pending when agentd is upgraded to this
   scrubbing may go to the phone unscrubbed once; their chat cards are scrubbed. An action's arguments and
   result, a task's result, a blocked task's cause and a pending approval's arguments are redacted
   the same way as a search passage: by key, in every string and in key names; text that looks like

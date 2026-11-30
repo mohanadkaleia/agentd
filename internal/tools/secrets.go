@@ -21,14 +21,16 @@ var secretKey = regexp.MustCompile(`(?i)(?:` + keyWords + `)|(?:^|[^a-z0-9])(?:`
 var secretHeader = regexp.MustCompile(`(?i)([\w-]*(?:authorization|cookie)[\w-]*[\\"']*\s*[:=]\s*)[^\r\n]+`)
 
 // secretText finds a value that follows any other secret-looking word, or "key" or "sig" as
-// a query parameter, and ":" or "=" (also URL-encoded, and a scheme word such as Basic, if there is
-// one), or the word Bearer. A value that opens an object hides the rest of its line. A value
-// may be quoted, or quoted with backslash-escaped quotes as in JSON inside a string; a quoted
-// value may hold escaped quotes, and one that is never closed runs to the end of the text: a
-// step note can be cut in the middle of it.
+// a query parameter, and ":", "=" or "=>" (also URL-encoded once or twice, and a scheme word
+// such as Basic, if there is one), or the word Bearer. The key may be quoted, also with quotes
+// URL-encoded or written as HTML entities. A value that opens an object hides the rest of its
+// line, or, when the "{" ends the line, the lines up to the first "}". A value may be quoted,
+// or quoted with backslash-escaped quotes as in JSON inside a string; a quoted value may hold
+// escaped quotes, and one that is never closed runs to the end of the text: a step note can
+// be cut in the middle of it.
 var secretText = regexp.MustCompile(`(?i)((?:[\w-]*(?:` + keyWords + `)[\w-]*|(?:^|[^a-z0-9])(?:` + shortWords + `)(?:[_-][\w-]*)?|[?&](?:key|sig))` +
-	`[\\"']*\s*(?:[:=]|%3[ad])\s*(?:(?:bearer|basic|digest|token)\s+)?|bearer\s+)` +
-	`(\{[^\r\n]*|\\"(?:\\\\.|\\[^"\\]|[^\\])*?(?:\\"|$)|"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|\S+)`)
+	`(?:[\\"']|%(?:25)?22|&(?:quot|#0?3[49]);)*\s*(?:=>|[:=]|%(?:25)?3[ad])\s*(?:(?:bearer|basic|digest|token)\s+)?|bearer\s+)` +
+	`(\{(?:[ \t]*\r?\n[^}]*\}?|[^\r\n]*)|\\"(?:\\\\.|\\[^"\\]|[^\\])*?(?:\\"|$)|"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|\S+)`)
 
 // secretShape finds a bare token by the shape its issuer gives it: GitHub, OpenAI,
 // Anthropic, Stripe, Slack, GitLab and npm keys, AWS access key ids, Google API keys and JWTs.
@@ -40,22 +42,35 @@ var secretShape = regexp.MustCompile(`\b(?:gh[opusr]_[A-Za-z0-9]{36,}|github_pat
 // to the end of the text.
 var secretPEM = regexp.MustCompile(`(?is)-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)`)
 
-// secretEnv finds the value of an environment variable named like a key or a token:
-// STRIPE_KEY=..., GH_PAT=.... Only upper case and "=", so "sort_key: date" stays.
-var secretEnv = regexp.MustCompile(`\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:KEY|PAT)=)\S+`)
+// envName is an environment variable named like a key or a token: STRIPE_KEY, GH_PAT. Only
+// upper case, so "sort_key" stays.
+const envName = `[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_(?:KEY|PAT)`
 
-// secretURL finds the password in a URL's user:password@ part; portQuery tells a port
-// followed by an address in the query or fragment (host:3000?email=a@b) from a password.
-// secretUser finds the one in curl's -u user:password, also on a continued line.
+// secretEnv finds the value of such a variable set with "=", so "SORT_KEY: date" stays;
+// secretEnvName tells SecretKey that a name is one.
 var (
-	secretURL  = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://[^\s/@:]*:)([^\s/@]+)@`)
-	portQuery  = regexp.MustCompile(`^[0-9]+[?#]`)
-	secretUser = regexp.MustCompile(`(\bcurl\s(?:(?:[^\r\n]|\\\r?\n)*?\s)?(?:-u|--user)[ =]?[^\s:]*:)\S+`)
+	secretEnv     = regexp.MustCompile(`\b(` + envName + `=)\S+`)
+	secretEnvName = regexp.MustCompile(`^` + envName + `$`)
 )
 
-// secretProse finds a password told in a sentence, quoted or as one word. A word of only
-// lowercase letters is kept: "the password is incorrect" says nothing secret.
-var secretProse = regexp.MustCompile(`(?i)\bpass(?:word|phrase|code)\s+(?:is|was)\s*:?\s+("[^"\r\n]*"|'[^'\r\n]*'|\S+)`)
+// secretURL finds the password in a URL's user:password@ part, to the last "@" before the
+// path, query or fragment, so a password may hold "@"; portQuery tells a port followed by an
+// address in the query or fragment (host:3000?email=a@b) from a password. secretUser finds
+// the one in curl's -u user:password and in mysql's -ppassword, also on a continued line.
+// secretFlag finds the value after a password, token, API key or secret flag
+// (--password x, --client-secret x), but not after --password-stdin or another flag.
+var (
+	secretURL  = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.-]*://[^\s/@:]*:)([^\s/@]+(?:@[^\s/@?#]*)*)@`)
+	portQuery  = regexp.MustCompile(`^[0-9]+[?#]`)
+	secretUser = regexp.MustCompile(`(\b(?:curl\s(?:(?:[^\r\n]|\\\r?\n)*?\s)?(?:-u|--user)[ =]?[^\s:]*:|` +
+		`(?:mysql|mysqldump|mysqladmin|mariadb)\s(?:(?:[^\r\n]|\\\r?\n)*?\s)?-p))\S+`)
+	secretFlag = regexp.MustCompile(`(--(?:[a-z]+-)*(?:password|passwd|token|api-?key)|--[a-z]+-secret)([ \t]+)[^\s-]\S*`)
+)
+
+// secretProse finds a password told in a sentence, quoted or as one word. A quote that is
+// never closed runs to the end of its line. A word of only lowercase letters is kept: "the
+// password is incorrect" says nothing secret.
+var secretProse = regexp.MustCompile(`(?i)\bpass(?:word|phrase|code)\s+(?:is|was)\s*:?\s+("[^"\r\n]*"?|'[^'\r\n]*'?|\S+)`)
 
 // Scrub hides secrets in running text: values of secret-looking keys and headers, Bearer
 // tokens, passwords in URLs and sentences, private key blocks, and tokens by their shape.
@@ -72,6 +87,7 @@ func Scrub(s string) string {
 		return m[:at[3]] + "[redacted]@" + m[at[5]+1:]
 	})
 	s = secretUser.ReplaceAllString(s, "${1}[redacted]")
+	s = secretFlag.ReplaceAllString(s, "${1}${2}[redacted]")
 	s = secretHeader.ReplaceAllString(s, "${1}[redacted]")
 	s = secretText.ReplaceAllString(s, "${1}[redacted]")
 	return secretProse.ReplaceAllStringFunc(s, func(m string) string {
@@ -89,5 +105,5 @@ func Scrub(s string) string {
 
 // SecretKey reports whether a key name looks like it holds a secret.
 func SecretKey(k string) bool {
-	return secretKey.MatchString(k)
+	return secretKey.MatchString(k) || secretEnvName.MatchString(k)
 }
