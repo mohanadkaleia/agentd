@@ -13,6 +13,7 @@ import (
 	"agentd/internal/assignments"
 	"agentd/internal/llm"
 	"agentd/internal/logs"
+	"agentd/internal/runner"
 	"agentd/internal/state/overview"
 	"agentd/internal/tasks"
 	"agentd/internal/tools"
@@ -35,7 +36,25 @@ func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assig
 		if isFork {
 			return s.forkOpening(ctx, t, a, source, question, model)
 		}
-		return s.summaryOpening(ctx, t, model)
+		opening, recognized, err := s.summaryOpening(ctx, t, model)
+		if err != nil {
+			return nil, false, err
+		}
+		if !recognized {
+			// A reply turn must not fall back to its generic objective without the
+			// owner's message. Other tasks of the chat (such as delegated helpers) use
+			// the ordinary task opening. Only code sets the origin, so it names a turn.
+			var turns int
+			if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM tasks WHERE id = ? AND substr(origin_key, 1, ?) = ?`,
+				t.ID, len(turnOrigin), turnOrigin).Scan(&turns); err != nil {
+				return nil, false, fmt.Errorf("chat turn %s: read its origin: %w", t.ID, err)
+			}
+			if turns > 0 {
+				return nil, false, fmt.Errorf("chat turn %s has no owner message: %w", t.ID, runner.ErrNoOpening)
+			}
+			return nil, false, nil
+		}
+		return opening, true, nil
 	}
 	if err != nil {
 		return nil, false, err
@@ -86,16 +105,29 @@ func (s *Service) Opening(ctx context.Context, t tasks.Task, a assignments.Assig
 		out = append(out, render(m, hidden[i]))
 	}
 	if err := logs.Record(ctx, s.DB, s.Now(), a.ID, "chat", "chat.turn_started", t.ID,
-		map[string]any{"conversation": conv, "through_seq": through, "messages": len(window)}); err != nil {
+		map[string]any{"conversation": conv, "through_seq": through, "messages": len(window), "owner_messages": owned}); err != nil {
 		return nil, false, err
 	}
 	return out, true, nil
 }
 
-// window returns the most recent messages up to and including this turn's, bounded by count
-// and bytes, but never dropping a message the turn is answering.
+// window returns the recent conversation through seq through. Every message from the
+// turn's first owner message on is kept, whatever its count or size, so the turn's owner
+// messages and the replies and cards between them stay in order; older history is bounded
+// by count and bytes. Seqs of a conversation are contiguous: insert uses MAX+1 and no
+// message is deleted.
 func (s *Service) window(ctx context.Context, conv, turn string, through int64) ([]Message, error) {
 	limit, budget := s.windowSize()
+	var earliest sql.NullInt64
+	if err := s.DB.QueryRowContext(ctx, `SELECT MIN(seq) FROM conversation_messages WHERE turn_task_id = ? AND author = 'owner'`,
+		turn).Scan(&earliest); err != nil {
+		return nil, fmt.Errorf("chat turn %s: find its first owner message: %w", turn, err)
+	}
+	first := through
+	if earliest.Valid {
+		first = earliest.Int64
+	}
+	limit = max(limit, int(through-first+1))
 	recent, err := messages(ctx, s.DB, `conversation_id = ? AND seq <= ? ORDER BY seq DESC LIMIT ?`, conv, through, limit)
 	if err != nil {
 		return nil, err
@@ -104,7 +136,7 @@ func (s *Service) window(ctx context.Context, conv, turn string, through int64) 
 	used := 0
 	for _, m := range recent {
 		used += len(m.Body)
-		if used > budget && len(out) > 0 && (m.Author != Owner || m.TurnTaskID != turn) {
+		if used > budget && len(out) > 0 && m.Seq < first {
 			break
 		}
 		out = append(out, m)

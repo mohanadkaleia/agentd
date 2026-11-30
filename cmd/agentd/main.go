@@ -389,11 +389,23 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 			reload.Store(true)
 			stopServing()
 		})
+		// A newer build that migrated the database under this one would have its data
+		// misread here, so serving stops and the error says which build to run.
+		newer := make(chan string, 1)
+		go watchSchema(serving, db, 5*time.Second, log, func(version string) {
+			newer <- version
+			stopServing()
+		})
 		a.Runner.Serve(serving, fmt.Sprintf("%s-%d", host, os.Getpid()), *workers, time.Second, log)
 		if err := system.Stopped(context.WithoutCancel(ctx), db); err != nil {
 			log.Error("liveness", "err", err)
 		}
 		stopAPI()
+		select {
+		case v := <-newer:
+			return store.NewerError(v)
+		default:
+		}
 		if reload.Load() && ctx.Err() == nil {
 			if servers != nil {
 				servers.Close()
@@ -684,6 +696,29 @@ func status(ctx context.Context, a *app.App) error {
 		rows.Close()
 	}
 	return nil
+}
+
+// watchSchema calls stop with the first migration this build does not know once one is applied.
+func watchSchema(ctx context.Context, db *sql.DB, every time.Duration, log *slog.Logger, stop func(version string)) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+		v, err := store.Unknown(ctx, db)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.Error("checking the database schema", "err", err)
+			}
+			continue
+		}
+		if v != "" {
+			log.Error("a newer agentd upgraded the database; stopping", "migration", v)
+			stop(v)
+			return
+		}
+	}
 }
 
 // beat records that this process is serving, so `agentd chat` can tell a message will be answered.

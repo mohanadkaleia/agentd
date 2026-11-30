@@ -633,3 +633,134 @@ func TestChatRenameMigrationKeepsTheAssignment(t *testing.T) {
 		t.Fatalf("after the migration: name %q, %d built-in assignments; want chat, 1", name, n)
 	}
 }
+
+// The three symptoms of a chat turn answered blind (#62) are pinned on the working path:
+// the chat's own system prompt, the chat's read tools, and the owner's question last.
+func TestChatBasicQuestionsReachTheModel(t *testing.T) {
+	w := newWorld(t)
+	for _, question := range []string{"What are you?", "How can I define responsibilities?"} {
+		w.say(question)
+		w.drain()
+		req := w.model.last()
+		if len(req.Messages) == 0 || req.Messages[len(req.Messages)-1].Role != llm.RoleUser ||
+			req.Messages[len(req.Messages)-1].Content != question {
+			t.Fatalf("latest question %q was not the final user message: %+v", question, req.Messages)
+		}
+		system := req.Messages[0]
+		if system.Role != llm.RoleSystem || !strings.Contains(system.Content, "You are agentd, the owner's personal agent") ||
+			strings.Contains(system.Content, "ongoing responsibility") {
+			t.Fatalf("question %q was not opened with the chat prompt: %q", question, system.Content)
+		}
+		offered := false
+		for _, d := range req.Tools {
+			offered = offered || d.Name == "list_assignments"
+		}
+		if !offered {
+			t.Fatalf("question %q was not offered the chat read tools: %+v", question, req.Tools)
+		}
+	}
+	if replies := w.by(chat.Agent, chat.KindText); len(replies) != 2 {
+		t.Fatalf("answered %d questions, want 2", len(replies))
+	}
+}
+
+func TestChatTurnWithoutOwnerMessageCannotCallModel(t *testing.T) {
+	w := newWorld(t)
+	m := w.say("What are you?")
+	// Simulate a corrupted/missing link between a stored owner message and
+	// the turn. The runner must not send the generic task objective to an LLM.
+	w.exec(`UPDATE conversation_messages SET turn_task_id = NULL WHERE id = ?`, m.ID)
+	if _, err := w.app.Runner.RunOnceInteractive(w.ctx, "worker"); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.model.count(); n != 0 {
+		t.Fatalf("model invoked %d times without an owner message, want none", n)
+	}
+	var status, result string
+	if err := w.app.DB.QueryRow(`SELECT status, COALESCE(result_json, '') FROM tasks WHERE assignment_id = ?`, w.chatAsg).Scan(&status, &result); err != nil {
+		t.Fatal(err)
+	}
+	if status != tasks.Blocked || !strings.Contains(result, "has no owner message") {
+		t.Fatalf("turn without an owner message = %s %s, want blocked at once", status, result)
+	}
+}
+
+// A chat task titled like a turn but not made for an owner message (as a helper the chat
+// model delegated may be) gets the ordinary opening: the guard keys on the origin code sets.
+func TestDelegatedHelperTitledLikeATurnIsNotRefused(t *testing.T) {
+	w := newWorld(t)
+	id, err := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: w.chatAsg, OriginKey: "helper:x",
+		Title: "Reply in conversation", Objective: "Check the inbox."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.drainAll()
+	if n := w.model.count(); n != 1 {
+		t.Fatalf("model invoked %d times for the helper, want 1", n)
+	}
+	if last := w.model.last().Messages; last[len(last)-1].Content != "Check the inbox." {
+		t.Fatalf("helper did not get the ordinary opening: %+v", last)
+	}
+	task, err := w.app.Tasks.Get(w.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.Status != tasks.Completed {
+		t.Fatalf("helper status = %s, want completed", task.Status)
+	}
+}
+
+// A turn's reply lands after owner messages already queued for the next turn. The next
+// turn's model view keeps every message from its first owner message on, so the earlier
+// queued message is not cut off behind that reply by the byte budget.
+func TestQueuedTurnKeepsOwnerMessagesAroundTheEarlierReply(t *testing.T) {
+	w := newWorld(t)
+	w.app.Chat.WindowBytes = 1 << 10
+	big := strings.Repeat("long answer ", 350)
+	first := true
+	w.model.reply = func(llm.Request) (llm.Message, error) {
+		if !first {
+			return llm.Message{Content: "ok"}, nil
+		}
+		first = false
+		if _, err := w.app.Chat.Post(w.ctx, chat.Post{ConversationID: w.conv, Text: "queued A", Channel: "cli"}); err != nil {
+			return llm.Message{}, err
+		}
+		return llm.Message{Content: big}, nil
+	}
+	w.say("q1")
+	w.work()
+	w.say("queued B")
+	w.drain()
+	want := []string{"queued A", big, "queued B"}
+	next := 0
+	for _, m := range w.model.last().Messages {
+		if next < len(want) && m.Content == want[next] {
+			next++
+		}
+	}
+	if next != len(want) {
+		t.Fatalf("the second turn saw %d of queued A, the long reply and queued B in order; want all 3", next)
+	}
+}
+
+func TestManyQueuedOwnerMessagesAreNotTruncatedFromChatTurn(t *testing.T) {
+	w := newWorld(t)
+	const count = 35 // More than the standard 30-message history window.
+	for i := range count {
+		w.say(fmt.Sprintf("queued question %d", i))
+	}
+	w.drain()
+	seen := map[string]bool{}
+	for _, msg := range w.model.last().Messages {
+		if msg.Role == llm.RoleUser && strings.HasPrefix(msg.Content, "queued question ") {
+			seen[msg.Content] = true
+		}
+	}
+	for i := range count {
+		question := fmt.Sprintf("queued question %d", i)
+		if !seen[question] {
+			t.Fatalf("owner message %q was lost from the turn's model request", question)
+		}
+	}
+}

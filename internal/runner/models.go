@@ -52,6 +52,10 @@ func (r *Runner) limits(ctx context.Context, taskID string, p policy.Policy) (po
 
 var errNoModel = errors.New("no configured model is allowed by this assignment's model policy")
 
+// ErrNoOpening is wrapped by an Opener's error when a task it owns can never be opened, so
+// the task blocks at once instead of being retried.
+var ErrNoOpening = errors.New("the task's opening cannot be built")
+
 func (r *Runner) candidates(p policy.Policy) []Candidate {
 	var out []Candidate
 	for _, c := range r.Catalogue() {

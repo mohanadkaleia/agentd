@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -76,5 +77,34 @@ func TestAssignmentsRebuildPreservesData(t *testing.T) {
 	if _, err := db.ExecContext(ctx, `INSERT INTO assignments (id, kind, name, objective, status, policy_json, notification_json, created_at, updated_at)
 		VALUES ('x', 'responsibility', 'n', 'o', 'completed', '{}', '{}', 1, 1)`); err == nil {
 		t.Fatal("a responsibility was allowed to be completed")
+	}
+}
+
+func TestOpenRefusesADatabaseANewerBuildMigrated(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "agentd.db")
+	db, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := Unknown(ctx, db); err != nil || v != "" {
+		t.Fatalf("Unknown on a database this build migrated = %q, %v", v, err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO schema_migrations VALUES ('999_future.sql', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := Unknown(ctx, db); err != nil || v != "999_future.sql" {
+		t.Fatalf("Unknown = %q, %v; want 999_future.sql", v, err)
+	}
+	db.Close()
+
+	db, err = Open(ctx, path)
+	if err == nil {
+		db.Close()
+		t.Fatal("an older build opened a database a newer build migrated")
+	}
+	if !errors.Is(err, ErrNewerDatabase) || !strings.Contains(err.Error(), "999_future.sql") ||
+		!strings.Contains(err.Error(), "run that newer build") || strings.Contains(err.Error(), "restart") {
+		t.Fatalf("Open error = %v", err)
 	}
 }
