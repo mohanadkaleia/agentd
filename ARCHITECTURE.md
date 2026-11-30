@@ -575,14 +575,17 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   threshold. The summary is the model's own account of what it read, so a
   detail it left out is no longer in front of the model (it is still stored, and `get_task`'s
   search finds it), and text from a tool result can be carried into it; it is shown as labelled
-  data. An owner's note is kept word for word, but an `ask_owner` answer is a tool result and is
-  summarised with its step (issue #64). A single step larger than the threshold is still sent whole, and
+  data. An owner's note is kept word for word, and so is an `ask_owner` answer: it is shown as a
+  message of its own, written by code, with the call it answers. A summary line that starts like
+  one of agentd's own lines (the count, a note, a retry note, an answer or the summary label) is
+  dropped before the summary is stored. A single step larger than the threshold is still sent whole, and
   agentd still does not know a local model's context size. A summary that is refused, empty or cut at its length limit is not stored; the attempt is
   retried, and on its last attempt the step runs without a summary (audited as
-  `run.compact_skipped`; each later step asks for one again). A provider error on the summarising
+  `run.compact_skipped`, and no further summary is tried in that attempt). A provider error on the summarising
   call fails the attempt like a failed step (retried, then blocked); there is no fallback model
-  for it. The model is shown a count of the tool calls it no longer sees, by tool name, but not
-  their arguments, so whether a particular message was sent depends on the summary; a repeated
+  for it. The model is shown a count of the tool calls it no longer sees, by tool name, with how
+  many of them succeeded (a result that is not an error), but not their arguments, so which
+  particular message was sent depends on the summary; a repeated
   send is a new action to the gateway. The summarising call is given every stored text as a
   quoted string under labels written by code, and its summary is shown under a label saying the
   owner's words are never inside it, but the summary is still model-written text that a tool

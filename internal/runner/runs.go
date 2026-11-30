@@ -25,6 +25,9 @@ type run struct {
 	// does not change; a new resolution that differs from it is an owner choice or an
 	// escalation to apply.
 	Requested string
+	// summarySkipped is set once an unusable summary was skipped on the task's last
+	// attempt; no further summary is tried while this run is open in this attempt.
+	summarySkipped bool
 }
 
 func (r *Runner) openRun(ctx context.Context, t tasks.Task) (run, error) {
