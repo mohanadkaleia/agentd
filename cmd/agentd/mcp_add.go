@@ -408,6 +408,10 @@ func reviewTools(ctx context.Context, db *sql.DB, c mcpConsole, s *mcp.ServerCon
 		if p.Status != mcp.StatusNew && p.Status != mcp.StatusChanged {
 			continue
 		}
+		if p.Refused != "" {
+			fmt.Fprintf(c.out, "\n%s\n    cannot be accepted: input schema holds hidden characters in %s\n", mcp.Visible(p.Tool), p.Refused)
+			continue
+		}
 		var d mcp.Definition
 		// A definition that does not parse is reviewed with no hints.
 		_ = json.Unmarshal(p.Definition, &d)

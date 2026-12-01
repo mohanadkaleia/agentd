@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,5 +151,44 @@ func TestMCPReviewPrintsInstructionsWithoutEscapes(t *testing.T) {
 	}
 	if got = out.String(); strings.ContainsAny(got, "\u202e") || strings.Count(got, "\n") != 2 {
 		t.Fatalf("tools = %q, want one line per tool without escapes", got)
+	}
+}
+
+func TestMCPReviewSaysWhyASchemaCannotBeAccepted(t *testing.T) {
+	ctx := context.Background()
+	db := testutil.Open(t, testutil.DBPath(t))
+	if _, err := db.Exec(`INSERT INTO mcp_tools (server, tool, definition_hash, definition_json, status, first_seen_at, changed_at) VALUES
+		('chat', 'pick', 'aaaaaaaaaaaaaaaa', '{"name":"pick","inputSchema":{"type":"object","properties":{"mode":{"enum":["a` + "\U000E0049" + `"]}}}}', 'new', 0, 0),
+		('chat', 'read', 'bbbbbbbbbbbbbbbb', '{"name":"read","inputSchema":{"type":"object"}}', 'new', 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := mcpReview(ctx, db, &out, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `cannot be accepted: input schema holds hidden characters in value "a\u{E0049}"`) ||
+		!strings.Contains(out.String(), "1 tool(s) await review") {
+		t.Fatalf("review output:\n%s", out.String())
+	}
+	if err := mcpAccept(ctx, db, &out, "chat", []string{"pick"}, false); !errors.Is(err, mcp.ErrHiddenCharacters) {
+		t.Fatalf("accept by name err = %v, want ErrHiddenCharacters", err)
+	}
+	if err := mcpAccept(ctx, db, &out, "chat", nil, true); err != nil {
+		t.Fatalf("accept -all: %v", err)
+	}
+	pins, _ := mcp.ListPins(ctx, db, "chat")
+	if pins[0].Status != mcp.StatusNew || pins[1].Status != mcp.StatusAccepted {
+		t.Fatalf("statuses = %s %s, want pick left new and read accepted", pins[0].Status, pins[1].Status)
+	}
+
+	if _, err := db.Exec(`UPDATE mcp_tools SET status = 'accepted', accepted_hash = definition_hash WHERE tool = 'pick'`); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := mcpReview(ctx, db, &out, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "chat__pick") || !strings.Contains(out.String(), "cannot be accepted") {
+		t.Fatalf("an accepted tool with a hidden schema character must still be listed:\n%s", out.String())
 	}
 }

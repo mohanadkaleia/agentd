@@ -279,7 +279,10 @@ action records the definition hash it was proposed under, so it never dispatches
 Descriptions are cleaned of control and format characters (bidi, tag, zero-width and soft-hyphen
 characters among them), line and paragraph separators, variation selectors (so an emoji's U+FE0F
 too) and other default-ignorable characters such as Hangul fillers, and capped before they reach a
-prompt; the review screen shows each of them as an escape, and the hash covers the original text. Server `instructions` are kept for the owner's review
+prompt; the review screen shows each of them as an escape, and the hash covers the original text.
+A tool whose input schema holds such a character in a property name or a string value other than a
+description or title cannot be accepted, and one accepted before is unavailable; `agentd mcp
+review` says where. Server `instructions` are kept for the owner's review
 and never sent to a model.
 
 **Notification delivery** (`notify.Deliverer`, `internal/notify/ntfy`): housekeeping claims
