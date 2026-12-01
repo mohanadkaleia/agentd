@@ -57,10 +57,12 @@ type Tool interface {
 }
 
 // Pinned tools run only under the definition the owner accepted. Pin returns that
-// definition's hash, or why the tool cannot run now.
+// definition's hash, or why the tool cannot run now. Offer returns the definition to show
+// the model, read under the same check, and false when the tool cannot run now.
 type Pinned interface {
 	Tool
 	Pin() (hash, unavailable string)
+	Offer() (llm.ToolDefinition, bool)
 }
 
 func Ready(t Tool) bool {
@@ -139,12 +141,20 @@ func (r Registry) Lookup(name string) (Tool, bool) {
 	return t, ok
 }
 
+// Definitions leaves out a pinned tool that cannot run now.
 func (r Registry) Definitions(allowed func(name string) bool) []llm.ToolDefinition {
 	defs := make([]llm.ToolDefinition, 0, len(r))
 	for name, t := range r {
-		if allowed(name) {
-			defs = append(defs, t.Definition())
+		if !allowed(name) {
+			continue
 		}
+		if p, ok := t.(Pinned); ok {
+			if d, ready := p.Offer(); ready {
+				defs = append(defs, d)
+			}
+			continue
+		}
+		defs = append(defs, t.Definition())
 	}
 	sort.Slice(defs, func(i, j int) bool { return defs[i].Name < defs[j].Name })
 	return defs

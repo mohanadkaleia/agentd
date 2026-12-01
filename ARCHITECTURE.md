@@ -273,7 +273,9 @@ is the policy resource; a call missing it, or naming several values, is an argum
 anything is sent. Policy rules name exact tools; there are no wildcards, because a server update
 could add a tool a pattern would silently allow. Each tool's definition (name, description, schema,
 annotations, as the server sent them) is hashed and recorded in `mcp_tools`; only a definition the
-owner accepted (`agentd mcp accept`, or the API with the exact hash they saw) is offered or run. A
+owner accepted (`agentd mcp accept`, or the API with the exact hash they saw) is offered or run,
+and the definition offered to the model is read under the same lock as that check, so a relisting
+between them cannot slip an unchecked one into a request. A
 changed or removed tool is unavailable (its calls wait, per invariant 20) until reviewed, and an
 action records the definition hash it was proposed under, so it never dispatches under another.
 Descriptions are cleaned of control and format characters (bidi, tag, zero-width and soft-hyphen

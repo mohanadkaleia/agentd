@@ -324,14 +324,26 @@ func (s *Server) record(ctx context.Context, instructions string) error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	s.stateError = ""
-	if len(review) > 0 {
-		s.stateError = fmt.Sprintf("%d tool(s) await review", len(review))
+	var waiting, refused []string
+	for _, remote := range review {
+		if listed[remote].refused != "" {
+			refused = append(refused, remote)
+		} else {
+			waiting = append(waiting, remote)
+		}
 	}
+	var problems []string
+	if len(waiting) > 0 {
+		problems = append(problems, fmt.Sprintf("%d tool(s) await review", len(waiting)))
+	}
+	if len(refused) > 0 {
+		problems = append(problems, fmt.Sprintf("%d tool(s) refused", len(refused)))
+	}
+	s.mu.Lock()
+	s.stateError = strings.Join(problems, "; ")
 	s.mu.Unlock()
 	if len(review) > 0 {
-		s.log.Warn("mcp tools await review; they will not run until accepted", "tools", review, "review", "agentd mcp review "+s.Name)
+		s.log.Warn("mcp tools await review; they will not run until accepted", "tools", waiting, "refused", refused, "review", "agentd mcp review "+s.Name)
 	}
 	local := make([]string, len(review))
 	for i, remote := range review {
@@ -412,6 +424,22 @@ func (s *Server) listedHash(remote string) (string, bool) {
 func (s *Server) pin(remote string) (string, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.pinLocked(remote)
+}
+
+// offer returns the definition listed now, but only when the pin check under the same lock passes.
+func (s *Server) offer(remote string) (llm.ToolDefinition, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, unavailable := s.pinLocked(remote); unavailable != "" {
+		return llm.ToolDefinition{}, false
+	}
+	d, ok := s.defs[remote]
+	return d, ok
+}
+
+// pinLocked is pin for a caller that holds s.mu.
+func (s *Server) pinLocked(remote string) (string, string) {
 	if s.loadedAt.IsZero() || time.Since(s.loadedAt) >= s.pinTTL {
 		accepted, err := s.store.accepted(context.Background(), s.Name)
 		if err != nil {

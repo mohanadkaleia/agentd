@@ -957,8 +957,57 @@ func TestAcceptedToolWithHiddenSchemaIsReported(t *testing.T) {
 	w.server.mu.Lock()
 	state := w.server.stateError
 	w.server.mu.Unlock()
-	if !strings.Contains(state, "1 tool(s) await review") {
-		t.Fatalf("state error = %q, want the refused tool counted", state)
+	if !strings.Contains(state, "1 tool(s) refused") || strings.Contains(state, "await review") {
+		t.Fatalf("state error = %q, want the tool counted as refused only", state)
+	}
+
+	f.add("fresh", "A new tool.", noop)
+	if err := w.server.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w.server.mu.Lock()
+	state = w.server.stateError
+	w.server.mu.Unlock()
+	if state != "1 tool(s) await review; 1 tool(s) refused" {
+		t.Fatalf("state error = %q, want the new and the refused tool counted apart", state)
+	}
+}
+
+// The definition offered to the model is the one the pin check passed, whatever the server
+// lists after it.
+func TestOfferFollowsTheListing(t *testing.T) {
+	f := newFake()
+	relist := func(description string, schema map[string]any) {
+		f.srv.RemoveTools("pick")
+		f.srv.AddTool(&mcp.Tool{Name: "pick", Description: description, InputSchema: schema}, noop)
+	}
+	plain := map[string]any{"type": "object", "properties": map[string]any{"mode": map[string]any{"type": "string"}}}
+	smuggled := map[string]any{"type": "object", "properties": map[string]any{"mode": map[string]any{"type": "string", "enum": []any{"a\U000E0049"}}}}
+	relist("Pick\u200B one.", plain)
+	w := newWorldWith(t, f, ToolFilter{}, policy.Policy{}, true)
+	pick := w.app.Runner.Tools["fake__pick"].(*Tool)
+	for _, step := range []struct {
+		name        string
+		description string
+		schema      map[string]any
+		offered     bool
+	}{
+		{"accepted", "Pick\u200B one.", plain, true},
+		{"relisted with a hidden schema character", "Pick\u200B one.", smuggled, false},
+		{"changed and not accepted", "Pick two.", plain, false},
+		{"back to the accepted definition", "Pick\u200B one.", plain, true},
+	} {
+		relist(step.description, step.schema)
+		if err := w.server.refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		def, ok := pick.Offer()
+		if ok != step.offered {
+			t.Fatalf("%s: offered = %v, want %v", step.name, ok, step.offered)
+		}
+		if ok && (def.Name != "fake__pick" || def.Description != "Pick one.") {
+			t.Fatalf("%s: offered %+v, want the cleaned accepted definition", step.name, def)
+		}
 	}
 }
 
