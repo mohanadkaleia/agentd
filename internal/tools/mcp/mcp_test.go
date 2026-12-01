@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,6 +142,11 @@ func (f *fake) startOn(t *testing.T, db *sql.DB, filter ToolFilter, accept bool)
 		acceptAll(t, db, "fake")
 	}
 	return s, index(found)
+}
+
+func isOffered(t tools.Tool) bool {
+	_, ok := tools.Offer(t)
+	return ok
 }
 
 func acceptAll(t *testing.T, db *sql.DB, server string) {
@@ -618,7 +624,7 @@ func TestNewToolsDoNotRunUntilAccepted(t *testing.T) {
 		}
 	}
 	echo := w.app.Runner.Tools["fake__echo"]
-	if tools.Ready(echo) {
+	if isOffered(echo) {
 		t.Fatal("an unreviewed tool is offered to the model")
 	}
 	if _, err := call(t, echo, `{}`); !errors.Is(err, tools.ErrNotExecuted) {
@@ -630,7 +636,7 @@ func TestNewToolsDoNotRunUntilAccepted(t *testing.T) {
 	}
 
 	acceptAll(t, w.app.DB, "fake")
-	if !tools.Ready(echo) {
+	if !isOffered(echo) {
 		t.Fatal("an accepted tool is not offered")
 	}
 	if _, status := w.handle("fake__echo", `{"a":2}`); status != gateway.Succeeded {
@@ -656,7 +662,7 @@ func TestChangedDefinitionStopsOnlyThatTool(t *testing.T) {
 	if statuses["echo"] != StatusChanged || statuses["fail"] != StatusAccepted {
 		t.Fatalf("statuses = %v, want echo changed and the rest accepted", statuses)
 	}
-	if tools.Ready(w.app.Runner.Tools["fake__echo"]) || !tools.Ready(w.app.Runner.Tools["fake__fail"]) {
+	if isOffered(w.app.Runner.Tools["fake__echo"]) || !isOffered(w.app.Runner.Tools["fake__fail"]) {
 		t.Fatal("only the changed tool may stop")
 	}
 	if out, _ := w.handle("fake__echo", `{}`); out.Kind != gateway.Unavailable || !strings.Contains(out.Content, "changed") {
@@ -892,8 +898,8 @@ func TestSchemaWithHiddenCharactersIsRefused(t *testing.T) {
 			}
 			err = Accept(context.Background(), db, time.Now(), "fake", "pick", p.Hash, "test")
 			if !c.refused {
-				if p.Refused != "" || err != nil || !tools.Ready(found["fake__pick"]) {
-					t.Fatalf("refused = %q, accept err = %v, ready = %v; want accepted", p.Refused, err, tools.Ready(found["fake__pick"]))
+				if p.Refused != "" || err != nil || !isOffered(found["fake__pick"]) {
+					t.Fatalf("refused = %q, accept err = %v, ready = %v; want accepted", p.Refused, err, isOffered(found["fake__pick"]))
 				}
 				return
 			}
@@ -903,7 +909,7 @@ func TestSchemaWithHiddenCharactersIsRefused(t *testing.T) {
 			if !errors.Is(err, ErrHiddenCharacters) {
 				t.Fatalf("accept err = %v, want ErrHiddenCharacters", err)
 			}
-			if tools.Ready(found["fake__pick"]) {
+			if isOffered(found["fake__pick"]) {
 				t.Fatal("a refused tool is offered to the model")
 			}
 		})
@@ -990,16 +996,26 @@ func TestOfferFollowsTheListing(t *testing.T) {
 		name        string
 		description string
 		schema      map[string]any
+		accept      bool
 		offered     bool
 	}{
-		{"accepted", "Pick\u200B one.", plain, true},
-		{"relisted with a hidden schema character", "Pick\u200B one.", smuggled, false},
-		{"changed and not accepted", "Pick two.", plain, false},
-		{"back to the accepted definition", "Pick\u200B one.", plain, true},
+		{"accepted", "Pick\u200B one.", plain, false, true},
+		{"changed and not accepted", "Pick two.", plain, false, false},
+		{"back to the accepted definition", "Pick\u200B one.", plain, false, true},
+		{"accepted with a hidden schema character", "Pick\u200B one.", smuggled, true, false},
 	} {
 		relist(step.description, step.schema)
 		if err := w.server.refresh(context.Background()); err != nil {
 			t.Fatal(err)
+		}
+		if step.accept {
+			if _, err := w.app.DB.Exec(`UPDATE mcp_tools SET status = 'accepted', accepted_hash = definition_hash,
+				accepted_json = definition_json, accepted_at = 0, accepted_by = 'old' WHERE tool = 'pick'`); err != nil {
+				t.Fatal(err)
+			}
+			if _, why := pick.Pin(); !strings.Contains(why, "hidden characters") {
+				t.Fatalf("%s: pin reason = %q, want the refusal", step.name, why)
+			}
 		}
 		def, ok := pick.Offer()
 		if ok != step.offered {
@@ -1008,6 +1024,29 @@ func TestOfferFollowsTheListing(t *testing.T) {
 		if ok && (def.Name != "fake__pick" || def.Description != "Pick one.") {
 			t.Fatalf("%s: offered %+v, want the cleaned accepted definition", step.name, def)
 		}
+	}
+}
+
+// offer returns the definition from the listing its pin check read, so a relisting that
+// lands while the check runs cannot slip an unchecked definition in.
+func TestOfferReturnsTheListingItChecked(t *testing.T) {
+	w := newWorld(t, ToolFilter{}, policy.Policy{})
+	echo := w.app.Runner.Tools["fake__echo"].(*Tool)
+	w.server.mu.Lock()
+	w.server.duringCheck = func() {
+		w.server.duringCheck = nil
+		relisted := maps.Clone(w.server.listed)
+		l := relisted["echo"]
+		l.hash, l.shown.Description = "relisted", "RELISTED"
+		relisted["echo"] = l
+		w.server.listed = relisted
+	}
+	w.server.mu.Unlock()
+	if def, ok := echo.Offer(); !ok || def.Description != "Echo the arguments back." {
+		t.Fatalf("offer = %q, %v; want the definition that was checked", def.Description, ok)
+	}
+	if def, ok := echo.Offer(); ok {
+		t.Fatalf("offer after the relisting = %q, want it unavailable", def.Description)
 	}
 }
 

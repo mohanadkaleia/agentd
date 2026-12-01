@@ -344,7 +344,7 @@ func TestOAuthSignInRefreshesOnceAndRecoversFromRevocation(t *testing.T) {
 	if _, reason := echo.(tools.Pinned).Pin(); !strings.Contains(reason, "needs sign-in") {
 		t.Fatalf("pin after revocation = %q, want needs sign-in", reason)
 	}
-	if tools.Ready(echo) {
+	if isOffered(echo) {
 		t.Fatal("a tool whose server needs sign-in is still offered")
 	}
 	if r.calls.Load() != callsBefore {
@@ -354,7 +354,7 @@ func TestOAuthSignInRefreshesOnceAndRecoversFromRevocation(t *testing.T) {
 	if _, err := SignIn(ctx, "remote", cfg, v.vault(), browser, &out); err != nil {
 		t.Fatal(err)
 	}
-	if !tools.Ready(echo) {
+	if !isOffered(echo) {
 		t.Fatal("signing in again did not make the tool available without a restart")
 	}
 	if _, err := call(t, echo, `{}`); err != nil {

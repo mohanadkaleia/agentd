@@ -822,9 +822,10 @@ func (r *Reads) listTools(ctx context.Context, v view, _ json.RawMessage) (any, 
 		if _, ok := t.(tools.Restricted); ok {
 			continue
 		}
-		item := row{Name: name, Effect: string(t.Effect()), Available: tools.Ready(t)}
-		if item.Available {
-			item.Description = excerpt(t.Definition().Description, 300)
+		d, ok := tools.Offer(t)
+		item := row{Name: name, Effect: string(t.Effect()), Available: ok}
+		if ok {
+			item.Description = excerpt(d.Description, 300)
 		}
 		list = append(list, item)
 	}

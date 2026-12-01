@@ -184,13 +184,13 @@ func TestServerDownAtStartupKeepsItsToolNames(t *testing.T) {
 	if echo == nil {
 		t.Fatalf("restored tools = %v, want the names from the earlier run", restored)
 	}
-	if _, reason := echo.(tools.Pinned).Pin(); reason == "" || tools.Ready(echo) {
+	if _, reason := echo.(tools.Pinned).Pin(); reason == "" || isOffered(echo) {
 		t.Fatal("a tool of a down server is offered")
 	}
 	defer s.close()
 	supervised(t, s)
 	up.Store(true)
-	eventually(t, "the server to come up", func() bool { return tools.Ready(echo) })
+	eventually(t, "the server to come up", func() bool { return isOffered(echo) })
 	if _, err := call(t, echo, `{"back":true}`); err != nil {
 		t.Fatalf("restored tool after the server came up: %v", err)
 	}
@@ -259,14 +259,14 @@ func TestToolsOfADroppedServerWait(t *testing.T) {
 	defer s.close()
 	acceptAll(t, s.store.db, "child")
 	pid := index(found)["child__pid"]
-	if !tools.Ready(pid) {
+	if !isOffered(pid) {
 		t.Fatal("accepted tool of a connected server is not offered")
 	}
 	if err := syscall.Kill(childPid(t, pid), syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "the session to drop", func() bool { return s.live() == nil })
-	if _, reason := pid.(tools.Pinned).Pin(); reason == "" || tools.Ready(pid) {
+	if _, reason := pid.(tools.Pinned).Pin(); reason == "" || isOffered(pid) {
 		t.Fatalf("tool of a dropped server: reason %q, want it unavailable so calls wait", reason)
 	}
 }

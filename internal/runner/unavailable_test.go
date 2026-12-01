@@ -110,8 +110,6 @@ type downMailbox struct{ *tools.Mailbox }
 
 func (downMailbox) Pin() (string, string) { return "", "connect: Authorization: Bearer SECRET1" }
 
-func (d downMailbox) Offer() (llm.ToolDefinition, bool) { return d.Definition(), false }
-
 func TestToolUnavailableNotificationIsScrubbed(t *testing.T) {
 	h := newHarness(t, airline.Script)
 	h.drain()
@@ -267,6 +265,29 @@ func TestUnreviewedPinnedToolsAreNotOffered(t *testing.T) {
 	h.drain()
 	if slices.Contains(offered, "web_search") || !slices.Contains(offered, "send_email") {
 		t.Fatalf("offered = %v, want send_email but not the unreviewed web_search", offered)
+	}
+}
+
+// pinOnlySearch is pinned but cannot read its definition under the pin check.
+type pinOnlySearch struct{ tools.WebSearch }
+
+func (pinOnlySearch) Pin() (string, string) { return "hash", "" }
+
+func TestPinnedToolWithoutOfferIsNotOffered(t *testing.T) {
+	var offered []string
+	h := newHarness(t, func(req llm.Request) llm.Message {
+		if offered == nil {
+			for _, d := range req.Tools {
+				offered = append(offered, d.Name)
+			}
+		}
+		return airline.Script(req)
+	})
+	h.tools = func(mb *tools.Mailbox) tools.Registry { return tools.NewRegistry(pinOnlySearch{}, mb) }
+	h.restart()
+	h.drain()
+	if slices.Contains(offered, "web_search") || !slices.Contains(offered, "send_email") {
+		t.Fatalf("offered = %v, want send_email but not the pinned web_search that cannot offer its definition", offered)
 	}
 }
 

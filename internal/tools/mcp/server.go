@@ -58,9 +58,11 @@ type Server struct {
 	authProblem string
 	failedWith  string
 	listed      map[string]listed
-	defs        map[string]llm.ToolDefinition
 	accepted    map[string]string
 	loadedAt    time.Time
+	// duringCheck, set only by tests, runs with s.mu held while a pin is checked, after the
+	// listing is read.
+	duringCheck func()
 }
 
 type Manager struct {
@@ -274,7 +276,6 @@ func (s *Server) start(ctx context.Context) ([]tools.Tool, error) {
 func (s *Server) discover(ctx context.Context, cs *mcp.ClientSession) ([]tools.Tool, error) {
 	var found []tools.Tool
 	listed := map[string]listed{}
-	defs := map[string]llm.ToolDefinition{}
 	s.offered = nil
 	for remote, err := range cs.Tools(ctx, nil) {
 		if err != nil {
@@ -293,11 +294,11 @@ func (s *Server) discover(ctx context.Context, cs *mcp.ClientSession) ([]tools.T
 			s.log.Warn("mcp tool skipped", "tool", remote.Name, "err", err)
 			continue
 		}
-		listed[remote.Name], defs[remote.Name] = l, t.def
+		listed[remote.Name] = l
 		found = append(found, t)
 	}
 	s.mu.Lock()
-	s.listed, s.defs = listed, defs
+	s.listed = listed
 	s.mu.Unlock()
 	return found, nil
 }
@@ -342,8 +343,11 @@ func (s *Server) record(ctx context.Context, instructions string) error {
 	s.mu.Lock()
 	s.stateError = strings.Join(problems, "; ")
 	s.mu.Unlock()
-	if len(review) > 0 {
-		s.log.Warn("mcp tools await review; they will not run until accepted", "tools", waiting, "refused", refused, "review", "agentd mcp review "+s.Name)
+	if len(waiting) > 0 {
+		s.log.Warn("mcp tools await review; they will not run until accepted", "tools", waiting, "review", "agentd mcp review "+s.Name)
+	}
+	if len(refused) > 0 {
+		s.log.Warn("mcp tools refused: their input schema holds hidden characters; they will not run", "tools", refused, "review", "agentd mcp review "+s.Name)
 	}
 	local := make([]string, len(review))
 	for i, remote := range review {
@@ -391,11 +395,9 @@ func (s *Server) wrap(remote *mcp.Tool) (*Tool, listed, error) {
 	if meta.Resource != "" {
 		resource = strings.Split(meta.Resource, ".")
 	}
-	return &Tool{server: s, remote: remote.Name, effect: effect, resource: resource, idempotent: meta.Idempotent, rule: meta.Reconcile, def: llm.ToolDefinition{
-		Name:        name,
-		Description: clean(remote.Description, maxDescription),
-		InputSchema: schema,
-	}}, listed{def: def, hash: hash, refused: hiddenInSchema(def.InputSchema)}, nil
+	shown := llm.ToolDefinition{Name: name, Description: clean(remote.Description, maxDescription), InputSchema: schema}
+	return &Tool{server: s, remote: remote.Name, effect: effect, resource: resource, idempotent: meta.Idempotent, rule: meta.Reconcile, def: shown},
+		listed{def: def, shown: shown, hash: hash, refused: hiddenInSchema(def.InputSchema)}, nil
 }
 
 func (s *Server) localName(remote string) string {
@@ -408,8 +410,8 @@ func (s *Server) localName(remote string) string {
 func (s *Server) definition(remote string, fallback llm.ToolDefinition) llm.ToolDefinition {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if d, ok := s.defs[remote]; ok {
-		return d
+	if l, ok := s.listed[remote]; ok {
+		return l.shown
 	}
 	return fallback
 }
@@ -424,26 +426,28 @@ func (s *Server) listedHash(remote string) (string, bool) {
 func (s *Server) pin(remote string) (string, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.pinLocked(remote)
+	_, accepted, unavailable := s.check(remote)
+	return accepted, unavailable
 }
 
-// offer returns the definition listed now, but only when the pin check under the same lock passes.
+// offer returns the definition from the very listing the pin check passed.
 func (s *Server) offer(remote string) (llm.ToolDefinition, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, unavailable := s.pinLocked(remote); unavailable != "" {
+	current, _, unavailable := s.check(remote)
+	if unavailable != "" {
 		return llm.ToolDefinition{}, false
 	}
-	d, ok := s.defs[remote]
-	return d, ok
+	return current.shown, true
 }
 
-// pinLocked is pin for a caller that holds s.mu.
-func (s *Server) pinLocked(remote string) (string, string) {
+// check is the pin check, for a caller that holds s.mu. It returns the listing it checked,
+// the accepted hash, and why the tool cannot run now.
+func (s *Server) check(remote string) (listed, string, string) {
 	if s.loadedAt.IsZero() || time.Since(s.loadedAt) >= s.pinTTL {
 		accepted, err := s.store.accepted(context.Background(), s.Name)
 		if err != nil {
-			return "", "cannot read its review status: " + err.Error()
+			return listed{}, "", "cannot read its review status: " + err.Error()
 		}
 		s.accepted, s.loadedAt = accepted, time.Now()
 		if s.authProblem != "" {
@@ -454,22 +458,25 @@ func (s *Server) pinLocked(remote string) (string, string) {
 	}
 	review := "run: agentd mcp review " + s.Name
 	current, offered := s.listed[remote]
+	if s.duringCheck != nil {
+		s.duringCheck()
+	}
 	accepted := s.accepted[remote]
 	switch {
 	case s.authProblem != "":
-		return accepted, s.authProblem
+		return current, accepted, s.authProblem
 	case s.session == nil:
-		return accepted, fmt.Sprintf("server %q is %s%s", s.Name, s.state, suffix(s.stateError))
+		return current, accepted, fmt.Sprintf("server %q is %s%s", s.Name, s.state, suffix(s.stateError))
 	case !offered:
-		return accepted, "the server no longer offers it"
+		return current, accepted, "the server no longer offers it"
 	case current.refused != "":
-		return accepted, "its input schema holds hidden characters (" + current.refused + "); " + review
+		return current, accepted, "its input schema holds hidden characters (" + current.refused + "); " + review
 	case accepted == "":
-		return "", "not reviewed yet; " + review
+		return current, "", "not reviewed yet; " + review
 	case accepted != current.hash:
-		return accepted, "its definition changed since it was accepted; " + review
+		return current, accepted, "its definition changed since it was accepted; " + review
 	}
-	return accepted, ""
+	return current, accepted, ""
 }
 
 func (s *Server) live() *mcp.ClientSession {
