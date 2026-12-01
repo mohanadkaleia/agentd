@@ -56,7 +56,7 @@ type Server struct {
 	// offered is every tool name the server listed on the last discovery.
 	offered []string
 	session *mcp.ClientSession
-	// closing is closed when the session is closed, so a listing in flight gives up.
+	// closing is closed by close(), so a listing in flight on this session gives up.
 	closing     chan struct{}
 	state       string
 	stateError  string
@@ -330,16 +330,16 @@ func (s *Server) refresh(ctx context.Context) error {
 		return nil
 	}
 	// close gives up the listing first: the session cannot close while a request is in flight.
-	ctx, cancel := context.WithCancel(ctx)
+	listCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() {
 		select {
 		case <-closing:
 			cancel()
-		case <-ctx.Done():
+		case <-listCtx.Done():
 		}
 	}()
-	if _, err := s.discover(ctx, cs); err != nil {
+	if _, err := s.discover(listCtx, cs); err != nil {
 		return err
 	}
 	return s.record(ctx, cs.InitializeResult().Instructions)

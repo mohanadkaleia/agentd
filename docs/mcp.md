@@ -183,7 +183,7 @@ file must not be writable by others, and must be `chmod 600` when it sets `env`.
 agentd keeps servers running: one that crashes, drops its connection or fails to start is retried
 after 1 s, then 2 s, doubling up to 5 minutes; after five failures within an hour it stays down and
 you get one notification. A call that runs past `call_timeout` (default 60 s) restarts a local server;
-the initialize handshake and the server's whole tool list must each arrive within the same time, and `max_concurrent` (default 3) caps calls in flight per server. While a server is down its tools
+the initialize handshake, an OAuth token refresh and the server's whole tool list must each arrive within the same time, and `max_concurrent` (default 3) caps calls in flight per server. While a server is down its tools
 keep their names but are not offered, and calls to them wait, with no model calls and no spend.
 Config changes need a restart: `agentd mcp check` first, then `deploy/install.sh --mcp-config FILE ...`
 (which also puts each local server's stderr in `~/Library/Logs/agentd/mcp-<server>.log`).

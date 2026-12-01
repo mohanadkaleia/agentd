@@ -80,11 +80,18 @@ type remote struct {
 	refreshes atomic.Int32
 	calls     atomic.Int32
 	firstTTL  int
+	nextTTL   int
 	scope     string
+	// stall, while set, makes the token endpoint accept a request and never answer it; each
+	// stalled request is signalled on stalled.
+	stall   atomic.Bool
+	stalled chan struct{}
+	release chan struct{}
 }
 
 func newRemote(t *testing.T, jsonResponse bool) *remote {
-	r := &remote{t: t, fake: newFake(), valid: map[string]bool{}, refresh: map[string]bool{}, codes: map[string]string{}, firstTTL: 3600, scope: "read"}
+	r := &remote{t: t, fake: newFake(), valid: map[string]bool{}, refresh: map[string]bool{}, codes: map[string]string{}, firstTTL: 3600, nextTTL: 3600, scope: "read",
+		stalled: make(chan struct{}, 16), release: make(chan struct{})}
 	r.fake.add("slow", "Takes a while.", func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		time.Sleep(300 * time.Millisecond)
 		return text("late"), nil
@@ -138,10 +145,22 @@ func (r *remote) withOAuth() *remote {
 	r.oauth = true
 	r.as = httptest.NewServer(http.HandlerFunc(r.serveAS))
 	r.t.Cleanup(r.as.Close)
+	r.t.Cleanup(func() { close(r.release) }) // runs first, so Close does not wait on a stalled request
 	return r
 }
 
 func (r *remote) serveAS(w http.ResponseWriter, req *http.Request) {
+	if req.URL.Path == "/token" && r.stall.Load() {
+		select {
+		case r.stalled <- struct{}{}:
+		default:
+		}
+		select {
+		case <-req.Context().Done():
+		case <-r.release:
+		}
+		return
+	}
 	switch req.URL.Path {
 	case "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration":
 		w.Header().Set("Content-Type", "application/json")
@@ -173,7 +192,7 @@ func (r *remote) serveAS(w http.ResponseWriter, req *http.Request) {
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		ttl := 3600
+		ttl := r.nextTTL
 		switch req.Form.Get("grant_type") {
 		case "authorization_code":
 			sum := sha256.Sum256([]byte(req.Form.Get("code_verifier")))
@@ -484,5 +503,68 @@ func expireStoredToken(t *testing.T, v *memVault, server string) {
 	c.Token.Expiry = time.Now().Add(-time.Hour)
 	if err := v.vault().saveCredential(server, c); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func signedInRemote(t *testing.T) (*remote, ServerConfig, *memVault) {
+	t.Helper()
+	r := newRemote(t, true).withOAuth()
+	v := &memVault{items: map[string][]byte{}}
+	cfg := ServerConfig{URL: r.url(), Auth: &Auth{Type: "oauth"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := SignIn(ctx, "remote", cfg, v.vault(), browser, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	cfg.CallTimeout = policy.Duration{Duration: 200 * time.Millisecond}
+	return r, cfg, v
+}
+
+func TestStartGivesUpOnAnUnansweredTokenRefresh(t *testing.T) {
+	r, cfg, v := signedInRemote(t)
+	expireStoredToken(t, v, "remote")
+	r.stall.Store(true)
+	s := newServer("remote", cfg, t.TempDir(), newStore(testutil.Open(t, testutil.DBPath(t)), time.Now), quiet)
+	s.vault = v.vault()
+	started := make(chan error, 1)
+	go func() { _, err := s.start(context.Background()); started <- err }()
+	select {
+	case err := <-started:
+		if err == nil {
+			s.close()
+			t.Fatal("start succeeded without a token")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("start waits for a token refresh the authorization server never answers")
+	}
+}
+
+func TestCloseDoesNotWaitForAnUnansweredTokenRefresh(t *testing.T) {
+	r, cfg, v := signedInRemote(t)
+	r.mu.Lock()
+	r.nextTTL = 1 // inside oauth2's expiry margin: every request refreshes the token
+	r.mu.Unlock()
+	expireStoredToken(t, v, "remote")
+	s, all, err := r.server(t, ServerConfig{Auth: cfg.Auth, CallTimeout: cfg.CallTimeout}, v.vault(), quiet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.stall.Store(true)
+	called := make(chan struct{})
+	go func() {
+		_, _ = call(t, all["remote__echo"], `{}`) // fails once the refresh gives up
+		close(called)
+	}()
+	defer func() { <-called }()
+	<-r.stalled
+	closed := make(chan struct{})
+	go func() {
+		s.close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("close waits for a token refresh the authorization server never answers")
 	}
 }
