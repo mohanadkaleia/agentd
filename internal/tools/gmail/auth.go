@@ -60,8 +60,13 @@ func (c Credentials) HTTPClient(ctx context.Context) *http.Client {
 
 func (c Credentials) httpClient(ctx context.Context, endpoint oauth2.Endpoint, timeout time.Duration) *http.Client {
 	// oauth2 refreshes the token on this context, not the request's, so its
-	// client needs its own timeout; NewClient copies it to the returned client.
-	ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{Timeout: timeout})
+	// client needs its own timeout. Refusing redirects keeps the refresh token
+	// and client secret from being resent to another host. NewClient copies
+	// both to the returned client, so Gmail API calls get them too.
+	ctx = context.WithValue(ctx, oauth2.HTTPClient, &http.Client{
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	})
 	return c.config("", endpoint).Client(ctx, &oauth2.Token{RefreshToken: c.RefreshToken})
 }
 

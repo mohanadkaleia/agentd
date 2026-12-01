@@ -218,8 +218,9 @@ tools (which go through the gateway like any other) and event sources (which fee
 runner never imports them; `cmd/` wires them in.
 
 **Gmail** (`internal/tools/gmail`): a small REST client, OAuth with PKCE and a loopback
-redirect, credentials in the keychain; a token refresh gives up after 1 minute per attempt (up to 2
-minutes, since oauth2 may retry with the other auth style). Every outgoing message carries a `Message-ID` derived from
+redirect, credentials in the keychain; a token refresh never follows a redirect and gives up after 1
+minute per attempt (up to 2 minutes, since oauth2 may retry with the other auth style); calls queued
+behind a stuck refresh each try again in turn, so one of them can wait longer. Every outgoing message carries a `Message-ID` derived from
 the action's idempotency key; after a crash or an ambiguous error the tool searches Sent/Drafts for
 that id before anything is retried. A search miss is never treated as "not sent": Gmail's index
 can lag, so a miss leaves the action unresolved and the task blocked until a later recheck finds the
