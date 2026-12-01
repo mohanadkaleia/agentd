@@ -173,12 +173,12 @@ func hiddenInSchema(raw json.RawMessage) string {
 	walk = func(v any) string {
 		switch v := v.(type) {
 		case string:
-			if strings.ContainsFunc(v, hidden) {
+			if strings.ContainsFunc(v, hiddenInSchemaText) {
 				return "value " + excerpt(v)
 			}
 		case map[string]any:
 			for _, k := range slices.Sorted(maps.Keys(v)) {
-				if strings.ContainsFunc(k, hidden) {
+				if strings.ContainsFunc(k, hiddenInSchemaText) {
 					return "property name " + excerpt(k)
 				}
 				if _, ok := v[k].(string); ok && (k == "description" || k == "title") {
@@ -200,20 +200,28 @@ func hiddenInSchema(raw json.RawMessage) string {
 	return walk(v)
 }
 
-// excerpt quotes s with its hidden characters escaped, cut to at most 80 runes that start
-// shortly before the first one.
+// excerpt quotes s on one line, escaping quotes, backslashes, line breaks and hidden
+// characters, cut to 40 characters that start shortly before the first hidden one.
 func excerpt(s string) string {
 	r := []rune(s)
-	start := max(slices.IndexFunc(r, hidden)-20, 0)
-	v := []rune(Visible(string(r[start:])))
-	out := `"` + string(v[:min(len(v), 80)]) + `"`
+	start := max(slices.IndexFunc(r, hiddenInSchemaText)-20, 0)
+	end := min(start+40, len(r))
+	out := `"` + Visible(quoted.Replace(string(r[start:end]))) + `"`
 	if start > 0 {
 		out = "…" + out
 	}
-	if len(v) > 80 {
+	if end < len(r) {
 		out += "…"
 	}
 	return out
+}
+
+var quoted = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\t", `\t`)
+
+// hiddenInSchemaText is hidden, except that a carriage return is ordinary in a schema (a
+// pattern such as ^[^\r\n]*$, or a default with Windows line endings).
+func hiddenInSchemaText(r rune) bool {
+	return r != '\r' && hidden(r)
 }
 
 // refusal says where a stored definition's input schema holds a hidden character.
@@ -280,7 +288,7 @@ func (st *store) sync(ctx context.Context, server, instructions string, tools ma
 		} else if old.AcceptedHash != "" {
 			status = StatusChanged
 		}
-		if status != StatusAccepted {
+		if status != StatusAccepted || l.refused != "" {
 			review = append(review, name)
 		}
 		switch {
@@ -346,7 +354,7 @@ func (st *store) notifyReview(ctx context.Context, server string, review, local 
 	}
 	return st.notifyAssignments(ctx, server, local, "mcp-review:"+server+":"+hex.EncodeToString(h.Sum(nil))[:16],
 		fmt.Sprintf("Review tools from MCP server %q", server),
-		fmt.Sprintf("New or changed: %s. They will not run until you accept them: agentd mcp review %s", strings.Join(review, ", "), server))
+		fmt.Sprintf("New, changed or refused: %s. They will not run until you review them: agentd mcp review %s", strings.Join(review, ", "), server))
 }
 
 // notifyAssignments notifies every live assignment whose policy names one of the server's
