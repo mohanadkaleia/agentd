@@ -844,6 +844,12 @@ func (a *App) proposalWarnings(s Spec, firstTask bool) []string {
 			(rule.Mode == policy.Allow || otherwise(rule) == policy.Allow) {
 			warnings = append(warnings, fmt.Sprintf("%s can act without asking you", name))
 		}
+		for _, res := range rule.Resources {
+			if script := mixedScript(res); script != "" {
+				warnings = append(warnings, fmt.Sprintf("the rule for %q names %s, which mixes Latin and %s letters in one part; it may imitate another name",
+					name, quoted(res), script))
+			}
+		}
 	}
 	if len(s.Policy.Tools) == 0 {
 		warnings = append(warnings, "it has no tools, so it can only think and reply; it cannot read, send or tell you anything")
@@ -866,6 +872,41 @@ func (a *App) proposalWarnings(s Spec, firstTask bool) []string {
 		warnings = append(warnings, "every completion criterion needs your confirm; nothing will finish it on its own")
 	}
 	return warnings
+}
+
+// mixedScript names the script a part of s mixes with Latin letters, as a look-alike name
+// does, with spaces for underscores; it is "" when no part does. Han, Hiragana, Katakana, Hangul
+// and Bopomofo are written together with Latin, so mixing them is ordinary (based on Unicode's
+// "highly restrictive" profile, but looser: any mix of these five passes).
+func mixedScript(s string) string {
+	parts := strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsMark(r) })
+	for _, part := range parts {
+		latin, other := false, ""
+		for _, r := range part {
+			switch script := scriptOf(r); script {
+			case "Latin":
+				latin = true
+			case "", "Han", "Hiragana", "Katakana", "Hangul", "Bopomofo":
+			default:
+				other = cmp.Or(other, script)
+			}
+		}
+		if latin && other != "" {
+			return strings.ReplaceAll(other, "_", " ")
+		}
+	}
+	return ""
+}
+
+// scriptOf is the name of r's script, or "" for Common and Inherited runes such as digits and
+// combining marks, which belong to no one script; a rune is in at most one other script.
+func scriptOf(r rune) string {
+	for name, table := range unicode.Scripts {
+		if name != "Common" && name != "Inherited" && unicode.Is(table, r) {
+			return name
+		}
+	}
+	return ""
 }
 
 func (a *App) describePolicy(args json.RawMessage) (string, string) {

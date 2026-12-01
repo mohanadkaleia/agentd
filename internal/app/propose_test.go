@@ -663,3 +663,71 @@ func TestPolicyCardNamesTheModelOfATierTheJobsPartsAskFor(t *testing.T) {
 		})
 	}
 }
+
+// A part of a resource that mixes Latin letters with another script's may imitate another
+// name; a part in one script is ordinary, and so is Latin mixed with Japanese, Chinese or
+// Korean, which are written together.
+func TestMixedScript(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"alice@ex\u0430mple.com", "Cyrillic"},
+		{"g\u03bfogle.com", "Greek"},
+		{"g\u0585ogle.com", "Armenian"},
+		{"\u13aapple.com", "Cherokee"},
+		{"\u2c85oogle.com", "Coptic"},
+		{"\u0430\u0301pple.com", "Cyrillic"}, // a combining mark does not split a part
+		{"10k\u03a9", "Greek"},
+		{"caf\u00e9@example.com", ""},
+		{"\u043f\u0440\u0438\u043c\u0435\u0440@\u043f\u043e\u0447\u0442\u0430.\u0440\u0444", ""},
+		{"user@\u4f8b\u3048.jp", ""},
+		{"abc\u3042.jp", ""},
+		{"abc\u6f22\u5b57", ""},
+		{"abc\u30ab\u30bf", ""},
+		{"abc\ud55c\uae00", ""},
+		{"abc\u3105", ""},
+		{"\u02bbokina", ""},
+		{"abc\u1401", "Canadian Aboriginal"},
+		{"ivan@\u043f\u043e\u0447\u0442\u0430.\u0440\u0444", ""},
+		{"C0123", ""},
+		{"#general", ""},
+		{"\u00e9xample.com", ""},
+		{"e\u0301xample.com", ""},
+	}
+	for _, c := range cases {
+		if got := app.MixedScript(c.in); got != c.want {
+			t.Errorf("MixedScript(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// The new-job card warns, before any text the drafting model wrote, about a rule's resource
+// that mixes Latin and Cyrillic letters in one part, and only about that one.
+func TestNewJobCardWarnsOnAMixedScriptResource(t *testing.T) {
+	const lookalike = "alice@ex\u0430mple.com"
+	a := newApp(t)
+	args, _ := json.Marshal(map[string]any{"spec": map[string]any{"kind": "project", "name": "job", "objective": "o",
+		"policy": map[string]any{"tools": map[string]any{
+			"send_email": map[string]any{"mode": "approval", "resources": []string{lookalike, "caf\u00e9@example.com"}, "otherwise": "deny"},
+		}, "limits": map[string]any{"max_llm_spend_usd": 1}},
+		"completion": map[string]any{"criteria": []any{map[string]any{"id": "done", "description": "Done"}}}}})
+	_, text := a.Runner.Tools["propose_assignment"].(tools.Describer).Describe(args)
+	want := `Warning: the rule for "send_email" names "` + lookalike + `", which mixes Latin and Cyrillic letters in one part; it may imitate another name`
+	lines := strings.Split(text, "\n")
+	found, objective, mixed := -1, -1, 0
+	for i, line := range lines {
+		if line == want {
+			found = i
+		}
+		if strings.HasPrefix(line, "Objective:") {
+			objective = i
+		}
+		if strings.Contains(line, "mixes Latin") {
+			mixed++
+		}
+	}
+	if found < 0 || mixed != 1 {
+		t.Fatalf("card:\n%s\nwant exactly one line %q", text, want)
+	}
+	if found > objective {
+		t.Errorf("card:\n%s\nwant the warning before the Objective line", text)
+	}
+}
