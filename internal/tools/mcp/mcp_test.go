@@ -852,3 +852,151 @@ func scan(t testing.TB, row interface{ Scan(...any) error }, dest ...any) {
 		t.Fatal(err)
 	}
 }
+
+func TestSchemaWithHiddenCharactersIsRefused(t *testing.T) {
+	str := map[string]any{"type": "string"}
+	withProps := func(props map[string]any) map[string]any {
+		return map[string]any{"type": "object", "properties": props}
+	}
+	for _, c := range []struct {
+		name    string
+		schema  map[string]any
+		refused bool
+	}{
+		{"property name", withProps(map[string]any{"mode\u200B": str}), true},
+		{"enum value", withProps(map[string]any{"mode": map[string]any{"type": "string", "enum": []any{"a", "b\U000E0049"}}}), true},
+		{"default", withProps(map[string]any{"mode": map[string]any{"type": "string", "default": "x\u2060"}}), true},
+		{"const", withProps(map[string]any{"mode": map[string]any{"const": "c\u00AD"}}), true},
+		{"examples item", withProps(map[string]any{"mode": map[string]any{"type": "string", "examples": []any{"ok", "e\u200D"}}}), true},
+		{"nested items property name", withProps(map[string]any{"list": map[string]any{"type": "array",
+			"items": map[string]any{"type": "object", "properties": map[string]any{"k\u200B": str}}}}), true},
+		{"issue sample", withProps(map[string]any{"mode\u200B\U000E0041": map[string]any{"enum": []any{"a\U000E0049\U000E0047"}, "default": "x\u2060"}}), true},
+		{"description only", withProps(map[string]any{"mode": map[string]any{"type": "string", "description": "Mood \U0001F600\uFE0F\u200B"}}), false},
+		{"title only", map[string]any{"type": "object", "title": "Pick\u2060", "properties": map[string]any{"mode": map[string]any{"type": "string", "title": "M\U000E0041"}}}, false},
+		{"property named description", withProps(map[string]any{"description": map[string]any{"type": "string", "enum": []any{"a\U000E0049"}}}), true},
+		{"carriage return in a pattern", withProps(map[string]any{"line": map[string]any{"type": "string", "pattern": "^[^\r\n]*$"}}), false},
+		{"carriage return in a default", withProps(map[string]any{"text": map[string]any{"type": "string", "default": "a\r\nb"}}), false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &fake{srv: mcp.NewServer(&mcp.Implementation{Name: "fake", Version: "1"}, nil)}
+			f.srv.AddTool(&mcp.Tool{Name: "pick", InputSchema: c.schema}, noop)
+			db := testutil.Open(t, testutil.DBPath(t))
+			_, found := f.startOn(t, db, ToolFilter{}, false)
+			pins, err := ListPins(context.Background(), db, "fake")
+			if err != nil || len(pins) != 1 {
+				t.Fatalf("pins = %v %v", pins, err)
+			}
+			p := pins[0]
+			if _, hash, _ := definitionOf(&mcp.Tool{Name: "pick", InputSchema: c.schema}); p.Hash != hash {
+				t.Fatalf("pin hash = %s, want %s (unchanged by refusal)", p.Hash, hash)
+			}
+			err = Accept(context.Background(), db, time.Now(), "fake", "pick", p.Hash, "test")
+			if !c.refused {
+				if p.Refused != "" || err != nil || !tools.Ready(found["fake__pick"]) {
+					t.Fatalf("refused = %q, accept err = %v, ready = %v; want accepted", p.Refused, err, tools.Ready(found["fake__pick"]))
+				}
+				return
+			}
+			if !strings.Contains(p.Refused, `\u{`) {
+				t.Fatalf("refused = %q, want the hidden character shown", p.Refused)
+			}
+			if !errors.Is(err, ErrHiddenCharacters) {
+				t.Fatalf("accept err = %v, want ErrHiddenCharacters", err)
+			}
+			if tools.Ready(found["fake__pick"]) {
+				t.Fatal("a refused tool is offered to the model")
+			}
+		})
+	}
+}
+
+func TestAcceptedToolWithHiddenSchemaIsUnavailable(t *testing.T) {
+	f := newFake()
+	f.srv.AddTool(&mcp.Tool{Name: "pick", InputSchema: map[string]any{"type": "object",
+		"properties": map[string]any{"mode": map[string]any{"type": "string", "enum": []any{"a\U000E0049"}}}}},
+		func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			f.mu.Lock()
+			f.calls = append(f.calls, "pick "+string(req.Params.Arguments))
+			f.mu.Unlock()
+			return text(""), nil
+		})
+	w := newWorldWith(t, f, ToolFilter{}, policy.Policy{Tools: map[string]policy.Rule{"fake__pick": {Mode: policy.Allow}}}, false)
+	if _, err := w.app.DB.Exec(`UPDATE mcp_tools SET status = 'accepted', accepted_hash = definition_hash, accepted_json = definition_json,
+		accepted_at = 0, accepted_by = 'old' WHERE tool = 'pick'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, why := w.server.pin("pick"); !strings.Contains(why, "hidden characters") {
+		t.Fatalf("pin reason = %q, want it to name the hidden characters", why)
+	}
+	if out, status := w.handle("fake__pick", `{"mode":"a"}`); out.Kind != gateway.Unavailable || status != gateway.Prepared {
+		t.Fatalf("call = %v %s, want it to wait", out.Kind, status)
+	}
+	if len(f.recorded()) != 0 {
+		t.Fatal("a tool with a hidden schema character was called")
+	}
+}
+
+// A tool accepted before such schemas were refused is reported like a changed one.
+func TestAcceptedToolWithHiddenSchemaIsReported(t *testing.T) {
+	f := newFake()
+	f.srv.AddTool(&mcp.Tool{Name: "pick", InputSchema: map[string]any{"type": "object",
+		"properties": map[string]any{"mode": map[string]any{"type": "string", "enum": []any{"a\U000E0049"}}}}}, noop)
+	w := newWorldWith(t, f, ToolFilter{}, policy.Policy{Tools: map[string]policy.Rule{"fake__pick": {Mode: policy.Allow}}}, false)
+	if _, err := w.app.DB.Exec(`UPDATE mcp_tools SET status = 'accepted', accepted_hash = definition_hash, accepted_json = definition_json,
+		accepted_at = 0, accepted_by = 'old'`); err != nil {
+		t.Fatal(err)
+	}
+	const naming = `SELECT COUNT(*) FROM notifications WHERE dedup_key LIKE 'mcp-review:fake:%' AND body LIKE '%pick%agentd mcp review fake%'`
+	before := w.count(naming)
+	if err := w.server.record(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := w.count(naming); n != before+1 {
+		t.Fatalf("review notifications naming pick = %d, want %d", n, before+1)
+	}
+	w.server.mu.Lock()
+	state := w.server.stateError
+	w.server.mu.Unlock()
+	if !strings.Contains(state, "1 tool(s) await review") {
+		t.Fatalf("state error = %q, want the refused tool counted", state)
+	}
+}
+
+func TestRefusalReasonIsShortAndShowsTheCharacter(t *testing.T) {
+	long := strings.Repeat("a", 500) + "\u200B" + strings.Repeat("b", 500)
+	why := hiddenInSchema(json.RawMessage(`{"type":"object","default":"` + long + `"}`))
+	if !strings.Contains(why, `\u{200B}`) || len([]rune(why)) > 100 {
+		t.Fatalf("reason = %q, want a short excerpt showing the hidden character", why)
+	}
+}
+
+func TestRefusalReasonCannotForgeOutput(t *testing.T) {
+	schema := func(v map[string]any) json.RawMessage {
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	for name, c := range map[string]struct {
+		schema json.RawMessage
+		want   string
+	}{
+		"new lines in a value": {schema(map[string]any{"type": "object", "default": "\u200B\n\nchat__other\n    accepted"}),
+			`value "\u{200B}\n\nchat__other\n    accepted"`},
+		"quote in a name": {schema(map[string]any{"type": "object", "properties": map[string]any{"a\"b\u200B": map[string]any{}}}),
+			`property name "a\"b\u{200B}"`},
+		"backslash and tab": {schema(map[string]any{"type": "object", "default": "a\\\t\u200B"}),
+			`value "a\\\t\u{200B}"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if why := hiddenInSchema(c.schema); why != c.want {
+				t.Fatalf("reason = %q, want %q", why, c.want)
+			}
+		})
+	}
+	why := hiddenInSchema(schema(map[string]any{"type": "object", "default": strings.Repeat("\U000E0041", 200)}))
+	if strings.Count(why, `\u{`) != strings.Count(why, "}") || !strings.HasSuffix(why, `}"…`) {
+		t.Fatalf("reason = %q, want it cut between escapes", why)
+	}
+}

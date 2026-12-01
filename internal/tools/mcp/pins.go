@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -30,7 +31,10 @@ const (
 	StatusRemoved  = "removed"
 )
 
-var ErrHashMismatch = errors.New("the tool's definition changed since it was shown; review it again")
+var (
+	ErrHashMismatch     = errors.New("the tool's definition changed since it was shown; review it again")
+	ErrHiddenCharacters = errors.New("its input schema holds hidden characters, so it cannot be accepted")
+)
 
 // Definition is a server's tool exactly as it described it, before any truncation or
 // cleaning for the prompt. Its hash is what the owner accepts.
@@ -52,6 +56,8 @@ type Pin struct {
 	AcceptedAt   *time.Time      `json:"accepted_at,omitempty"`
 	AcceptedBy   string          `json:"accepted_by,omitempty"`
 	ChangedAt    time.Time       `json:"changed_at"`
+	// Refused says where the input schema holds a hidden character; such a tool cannot be accepted.
+	Refused string `json:"refused,omitempty"`
 
 	Description         string `json:"description_visible"`
 	AcceptedDescription string `json:"accepted_description_visible,omitempty"`
@@ -153,6 +159,80 @@ func cleanSchema(raw json.RawMessage) (json.RawMessage, error) {
 	return json.Marshal(walk(v))
 }
 
+// hiddenInSchema says where a schema holds a hidden character outside a description or
+// title (those are cleaned before a model sees them), or "" when it holds none. Keys are
+// visited in order, so the answer is stable.
+func hiddenInSchema(raw json.RawMessage) string {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if dec.Decode(&v) != nil {
+		return ""
+	}
+	var walk func(any) string
+	walk = func(v any) string {
+		switch v := v.(type) {
+		case string:
+			if strings.ContainsFunc(v, hiddenInSchemaText) {
+				return "value " + excerpt(v)
+			}
+		case map[string]any:
+			for _, k := range slices.Sorted(maps.Keys(v)) {
+				if strings.ContainsFunc(k, hiddenInSchemaText) {
+					return "property name " + excerpt(k)
+				}
+				if _, ok := v[k].(string); ok && (k == "description" || k == "title") {
+					continue
+				}
+				if why := walk(v[k]); why != "" {
+					return why
+				}
+			}
+		case []any:
+			for _, inner := range v {
+				if why := walk(inner); why != "" {
+					return why
+				}
+			}
+		}
+		return ""
+	}
+	return walk(v)
+}
+
+// excerpt quotes s on one line, escaping quotes, backslashes, line breaks and hidden
+// characters, cut to 40 characters that start shortly before the first hidden one.
+func excerpt(s string) string {
+	r := []rune(s)
+	start := max(slices.IndexFunc(r, hiddenInSchemaText)-20, 0)
+	end := min(start+40, len(r))
+	out := `"` + Visible(quoted.Replace(string(r[start:end]))) + `"`
+	if start > 0 {
+		out = "…" + out
+	}
+	if end < len(r) {
+		out += "…"
+	}
+	return out
+}
+
+var quoted = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\t", `\t`)
+
+// hiddenInSchemaText is hidden, except that a carriage return is ordinary in a schema (a
+// pattern such as ^[^\r\n]*$, or a default with Windows line endings).
+func hiddenInSchemaText(r rune) bool {
+	return r != '\r' && hidden(r)
+}
+
+// refusal says where a stored definition's input schema holds a hidden character.
+func refusal(raw json.RawMessage) string {
+	var d Definition
+	if len(raw) == 0 || json.Unmarshal(raw, &d) != nil {
+		return ""
+	}
+	return hiddenInSchema(d.InputSchema)
+}
+
 type store struct {
 	db     *sql.DB
 	now    func() time.Time
@@ -165,8 +245,9 @@ func newStore(db *sql.DB, now func() time.Time) *store {
 }
 
 type listed struct {
-	def  Definition
-	hash string
+	def     Definition
+	hash    string
+	refused string
 }
 
 // sync records what the server lists now and returns the tools that need the owner's review.
@@ -207,7 +288,7 @@ func (st *store) sync(ctx context.Context, server, instructions string, tools ma
 		} else if old.AcceptedHash != "" {
 			status = StatusChanged
 		}
-		if status != StatusAccepted {
+		if status != StatusAccepted || l.refused != "" {
 			review = append(review, name)
 		}
 		switch {
@@ -273,7 +354,7 @@ func (st *store) notifyReview(ctx context.Context, server string, review, local 
 	}
 	return st.notifyAssignments(ctx, server, local, "mcp-review:"+server+":"+hex.EncodeToString(h.Sum(nil))[:16],
 		fmt.Sprintf("Review tools from MCP server %q", server),
-		fmt.Sprintf("New or changed: %s. They will not run until you accept them: agentd mcp review %s", strings.Join(review, ", "), server))
+		fmt.Sprintf("New, changed or refused: %s. They will not run until you review them: agentd mcp review %s", strings.Join(review, ", "), server))
 }
 
 // notifyAssignments notifies every live assignment whose policy names one of the server's
@@ -344,6 +425,7 @@ func ListPins(ctx context.Context, db *sql.DB, server string) ([]Pin, error) {
 		p.ChangedAt = time.UnixMilli(changed)
 		p.Description = visibleDescription(p.Definition)
 		p.AcceptedDescription = visibleDescription(p.Accepted)
+		p.Refused = refusal(p.Definition)
 		out = append(out, p)
 	}
 	return out, rows.Err()
@@ -373,15 +455,23 @@ func Accept(ctx context.Context, db *sql.DB, now time.Time, server, tool, hash, 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }() // a no-op once the transaction commits
-	res, err := tx.ExecContext(ctx, `UPDATE mcp_tools SET status = 'accepted', accepted_hash = definition_hash,
-		accepted_json = definition_json, accepted_at = ?, accepted_by = ?
-		WHERE server = ? AND tool = ? AND definition_hash = ? AND status != 'removed'`,
-		now.UnixMilli(), by, server, tool, hash)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	var def string
+	err = tx.QueryRowContext(ctx, `SELECT definition_json FROM mcp_tools
+		WHERE server = ? AND tool = ? AND definition_hash = ? AND status != 'removed'`, server, tool, hash).Scan(&def)
+	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%s__%s: %w", server, tool, ErrHashMismatch)
+	}
+	if err != nil {
+		return fmt.Errorf("read %s__%s: %w", server, tool, err)
+	}
+	if why := refusal(json.RawMessage(def)); why != "" {
+		return fmt.Errorf("%s__%s: %w: %s", server, tool, ErrHiddenCharacters, why)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE mcp_tools SET status = 'accepted', accepted_hash = definition_hash,
+		accepted_json = definition_json, accepted_at = ?, accepted_by = ?
+		WHERE server = ? AND tool = ? AND definition_hash = ?`,
+		now.UnixMilli(), by, server, tool, hash); err != nil {
+		return err
 	}
 	if err := logs.Record(ctx, tx, now, "", by, "mcp.tool_accepted", server+"__"+tool,
 		map[string]string{"server": server, "tool": tool, "hash": hash}); err != nil {

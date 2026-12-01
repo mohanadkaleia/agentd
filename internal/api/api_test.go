@@ -440,6 +440,14 @@ func TestMCPToolsAreReviewedOverHTTP(t *testing.T) {
 	if pins[0].Status != mcp.StatusAccepted || pins[0].AcceptedBy != "api" {
 		t.Fatalf("after accept = %+v", pins[0])
 	}
+
+	if _, err := e.app.DB.Exec(`INSERT INTO mcp_tools (server, tool, definition_hash, definition_json, status, first_seen_at, changed_at)
+		VALUES ('chat', 'pick', 'h2', '{"name":"pick","inputSchema":{"type":"object","default":"x` + "\u2060" + `"}}', 'new', 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if code := e.do("POST", "/api/mcp/tools/chat/pick/accept", map[string]string{"definition_hash": "h2"}, nil); code != 409 {
+		t.Fatalf("accept of a schema with a hidden character = %d, want 409", code)
+	}
 }
 
 func TestMCPServersOverHTTP(t *testing.T) {

@@ -255,11 +255,15 @@ func mcpReview(ctx context.Context, db *sql.DB, w io.Writer, server string) erro
 		return err
 	}
 	servers := map[string]bool{}
-	pending := 0
+	shown, pending := 0, 0
 	for _, p := range pins {
 		servers[p.Server] = true
-		if p.Status == mcp.StatusNew || p.Status == mcp.StatusChanged {
+		awaits := p.Status == mcp.StatusNew || p.Status == mcp.StatusChanged
+		if awaits || p.Refused != "" && p.Status != mcp.StatusRemoved {
 			printPin(w, p)
+			shown++
+		}
+		if awaits && p.Refused == "" {
 			pending++
 		}
 	}
@@ -268,8 +272,10 @@ func mcpReview(ctx context.Context, db *sql.DB, w io.Writer, server string) erro
 			fmt.Fprintf(w, "server %q instructions (shown to you only, never sent to the model):\n%s\n\n", name, indent(mcp.Visible(text)))
 		}
 	}
-	if pending == 0 {
+	if shown == 0 {
 		fmt.Fprintln(w, "nothing to review")
+	}
+	if pending == 0 {
 		return nil
 	}
 	fmt.Fprintf(w, "%d tool(s) await review. They do not run until accepted:\n  agentd mcp accept <server> <tool>...\n", pending)
@@ -283,7 +289,7 @@ func mcpAccept(ctx context.Context, db *sql.DB, w io.Writer, server string, name
 	}
 	accepted := 0
 	for _, p := range pins {
-		wanted := slices.Contains(names, p.Tool) || all && (p.Status == mcp.StatusNew || p.Status == mcp.StatusChanged)
+		wanted := slices.Contains(names, p.Tool) || all && (p.Status == mcp.StatusNew || p.Status == mcp.StatusChanged) && p.Refused == ""
 		if !wanted {
 			continue
 		}
@@ -311,6 +317,9 @@ func mcpVault() mcp.Vault {
 func printPin(w io.Writer, p mcp.Pin) {
 	fmt.Fprintf(w, "%s__%s  [%s]  definition %s\n", p.Server, p.Tool, p.Status, p.Hash[:12])
 	printDefinition(w, p.Definition)
+	if p.Refused != "" {
+		fmt.Fprintf(w, "    cannot be accepted: input schema holds hidden characters in %s\n", p.Refused)
+	}
 	if p.Status == mcp.StatusChanged && p.Accepted != nil {
 		by := p.AcceptedBy
 		if p.AcceptedAt != nil {

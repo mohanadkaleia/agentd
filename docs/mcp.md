@@ -134,7 +134,11 @@ its exact definition:
 
 If a server later changes a tool's description, schema or hints, that tool stops (calls to it
 wait) until you review it again, and assignments using it get one notification; a call approved
-under the old definition never runs under the new one. A tool also runs only when an assignment's
+under the old definition never runs under the new one. A tool whose input schema hides a character
+(a zero-width or tag character, say) in a property name or a value such as an `enum` entry cannot
+be accepted at all; `agentd mcp review` says where, and only the server's author can fix it.
+Hidden characters in descriptions and titles are fine: they are removed before the model sees
+them. A tool also runs only when an assignment's
 policy has a rule for it, and the model is only shown tools its policy can allow:
 
 ```json

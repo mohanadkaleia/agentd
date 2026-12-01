@@ -157,7 +157,7 @@ func classify(err error) (int, string) {
 		errors.Is(err, assignments.ErrNotPaused), errors.Is(err, gateway.ErrApprovalNotPending),
 		errors.Is(err, gateway.ErrApprovalExpired), errors.Is(err, notify.ErrNotPending),
 		errors.Is(err, runner.ErrNotBlocked), errors.Is(err, runner.ErrUnresolvedWork), errors.Is(err, gateway.ErrNotUnresolved),
-		errors.Is(err, mcp.ErrHashMismatch):
+		errors.Is(err, mcp.ErrHashMismatch), errors.Is(err, mcp.ErrHiddenCharacters):
 		return http.StatusConflict, err.Error()
 	}
 	return http.StatusInternalServerError, "internal error"

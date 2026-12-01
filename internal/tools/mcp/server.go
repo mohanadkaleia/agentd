@@ -383,7 +383,7 @@ func (s *Server) wrap(remote *mcp.Tool) (*Tool, listed, error) {
 		Name:        name,
 		Description: clean(remote.Description, maxDescription),
 		InputSchema: schema,
-	}}, listed{def: def, hash: hash}, nil
+	}}, listed{def: def, hash: hash, refused: hiddenInSchema(def.InputSchema)}, nil
 }
 
 func (s *Server) localName(remote string) string {
@@ -434,6 +434,8 @@ func (s *Server) pin(remote string) (string, string) {
 		return accepted, fmt.Sprintf("server %q is %s%s", s.Name, s.state, suffix(s.stateError))
 	case !offered:
 		return accepted, "the server no longer offers it"
+	case current.refused != "":
+		return accepted, "its input schema holds hidden characters (" + current.refused + "); " + review
 	case accepted == "":
 		return "", "not reviewed yet; " + review
 	case accepted != current.hash:

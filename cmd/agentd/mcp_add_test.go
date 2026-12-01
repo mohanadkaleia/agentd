@@ -203,3 +203,30 @@ func TestMCPConfigChangeIsNoticedOnlyWhenValid(t *testing.T) {
 		t.Fatal("a valid change was not noticed")
 	}
 }
+
+func TestMCPAddSkipsAToolWhoseSchemaCannotBeAccepted(t *testing.T) {
+	ctx := context.Background()
+	db := testutil.Open(t, testutil.DBPath(t))
+	if _, err := db.Exec(`INSERT INTO mcp_tools (server, tool, definition_hash, definition_json, status, first_seen_at, changed_at) VALUES
+		('chat', 'pick', 'aaaaaaaaaaaaaaaa', '{"name":"pick","inputSchema":{"type":"object","properties":{"mode` + "\u200B" + `":{"type":"string"}}}}', 'new', 0, 0),
+		('chat', 'read', 'bbbbbbbbbbbbbbbb', '{"name":"read","inputSchema":{"type":"object"}}', 'new', 0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	pins, err := mcp.ListPins(ctx, db, "chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, out := scriptedConsole("w\n", "")
+	accepted, err := reviewTools(ctx, db, c, &mcp.ServerConfig{}, pins, nil)
+	if err != nil || accepted != 1 {
+		t.Fatalf("accepted = %d, err = %v; want only read accepted", accepted, err)
+	}
+	if !strings.Contains(out.String(), `cannot be accepted: input schema holds hidden characters in property name "mode\u{200B}"`) ||
+		strings.Count(out.String(), "r / w / s / d / q?") != 1 {
+		t.Fatalf("output:\n%s", out.String())
+	}
+	pins, _ = mcp.ListPins(ctx, db, "chat")
+	if pins[0].Status != mcp.StatusNew || pins[1].Status != mcp.StatusAccepted {
+		t.Fatalf("statuses = %s %s, want pick left new and read accepted", pins[0].Status, pins[1].Status)
+	}
+}
