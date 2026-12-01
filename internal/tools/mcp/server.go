@@ -33,8 +33,6 @@ const (
 var toolName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 type Server struct {
-	// offered is every tool name the server listed on the last discovery.
-	offered []string
 	Name    string
 	config  ServerConfig
 	log     *slog.Logger
@@ -50,7 +48,13 @@ type Server struct {
 	sem     chan struct{}
 	dropped chan struct{}
 
-	mu          sync.Mutex
+	// listing is held for a whole discovery and its recording, so an older listing never
+	// lands after a newer one. It is taken before mu, never while holding it.
+	listing sync.Mutex
+
+	mu sync.Mutex
+	// offered is every tool name the server listed on the last discovery.
+	offered     []string
 	session     *mcp.ClientSession
 	state       string
 	stateError  string
@@ -241,10 +245,12 @@ func (s *Server) start(ctx context.Context) ([]tools.Tool, error) {
 		cs.Close()
 		return nil, fmt.Errorf("server does not offer tools")
 	}
+	s.listing.Lock()
 	found, err := s.discover(ctx, cs)
 	if err == nil {
 		err = s.record(ctx, init.Instructions)
 	}
+	s.listing.Unlock()
 	if err != nil {
 		cs.Close()
 		return nil, err
@@ -276,7 +282,7 @@ func (s *Server) start(ctx context.Context) ([]tools.Tool, error) {
 func (s *Server) discover(ctx context.Context, cs *mcp.ClientSession) ([]tools.Tool, error) {
 	var found []tools.Tool
 	listed := map[string]listed{}
-	s.offered = nil
+	var offered []string
 	for remote, err := range cs.Tools(ctx, nil) {
 		if err != nil {
 			return nil, fmt.Errorf("tools/list: %w", err)
@@ -284,7 +290,7 @@ func (s *Server) discover(ctx context.Context, cs *mcp.ClientSession) ([]tools.T
 		if !s.config.Tools.allows(remote.Name) {
 			continue
 		}
-		s.offered = append(s.offered, remote.Name)
+		offered = append(offered, remote.Name)
 		if len(listed) == maxToolsPerServer {
 			s.log.Warn("mcp server offers too many tools; ignoring the rest", "limit", maxToolsPerServer)
 			break
@@ -298,7 +304,7 @@ func (s *Server) discover(ctx context.Context, cs *mcp.ClientSession) ([]tools.T
 		found = append(found, t)
 	}
 	s.mu.Lock()
-	s.listed = listed
+	s.listed, s.offered = listed, offered
 	s.mu.Unlock()
 	return found, nil
 }
@@ -306,6 +312,8 @@ func (s *Server) discover(ctx context.Context, cs *mcp.ClientSession) ([]tools.T
 // refresh re-reads the tool list after the server announces a change. Tools that are new
 // since startup are recorded for review and registered on the next restart.
 func (s *Server) refresh(ctx context.Context) error {
+	s.listing.Lock()
+	defer s.listing.Unlock()
 	cs := s.live()
 	if cs == nil {
 		return nil
@@ -813,7 +821,9 @@ func Survey(ctx context.Context, name string, c ServerConfig, o Options) ([]Pin,
 	if _, err := s.start(ctx); err != nil {
 		return nil, nil, err
 	}
+	s.mu.Lock()
 	offered := s.offered
+	s.mu.Unlock()
 	s.close()
 	pins, err := ListPins(ctx, o.DB, name)
 	return pins, offered, err
