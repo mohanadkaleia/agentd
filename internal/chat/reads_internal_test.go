@@ -12,12 +12,21 @@ func TestRedactTextHidesTheValueOfASecretName(t *testing.T) {
 		`{"Parameter":{"Name":"/prod/db/password","Value":"SECRET1"}}`,
 		`{"name":"Authorization","values":["SECRET2"]}`,
 		`{"Key":"X-Api-Key","Value":"SECRET3"}`,
+		`{"name":"STRIPE_KEY","value":"SECRET4"}`,
+		`{"env":{"GH_PAT":"SECRET5"}}`,
 	} {
 		if got := redactText(in); strings.Contains(got, "SECRET") || !strings.Contains(got, "[redacted]") {
 			t.Errorf("redactText(%s) = %s, want the value redacted", in, got)
 		}
 	}
-	if in, got := `{"Name":"Subject","Value":"Refund"}`, redactText(`{"Name":"Subject","Value":"Refund"}`); got != in {
-		t.Errorf("redactText(%s) = %s, want it unchanged", in, got)
+	for _, in := range []string{
+		`{"Name":"Subject","Value":"Refund"}`,
+		`{"name":"sort_key","value":"date"}`,
+		`{"name":"idempotency_key","value":"abc"}`,
+		`{"name":"primary_key","value":"id"}`,
+	} {
+		if got := redactText(in); got != in {
+			t.Errorf("redactText(%s) = %s, want it unchanged", in, got)
+		}
 	}
 }
