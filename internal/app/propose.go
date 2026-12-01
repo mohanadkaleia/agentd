@@ -844,6 +844,12 @@ func (a *App) proposalWarnings(s Spec, firstTask bool) []string {
 			(rule.Mode == policy.Allow || otherwise(rule) == policy.Allow) {
 			warnings = append(warnings, fmt.Sprintf("%s can act without asking you", name))
 		}
+		for _, res := range rule.Resources {
+			if script := mixedScript(res); script != "" {
+				warnings = append(warnings, fmt.Sprintf("the rule for %q names %s, which mixes Latin and %s letters in one part; it may imitate another address",
+					name, quoted(res), script))
+			}
+		}
 	}
 	if len(s.Policy.Tools) == 0 {
 		warnings = append(warnings, "it has no tools, so it can only think and reply; it cannot read, send or tell you anything")
@@ -866,6 +872,27 @@ func (a *App) proposalWarnings(s Spec, firstTask bool) []string {
 		warnings = append(warnings, "every completion criterion needs your confirm; nothing will finish it on its own")
 	}
 	return warnings
+}
+
+// mixedScript names the script a part of s mixes with Latin letters, Cyrillic or Greek, as in
+// a look-alike address; it is "" when every part keeps to one script.
+func mixedScript(s string) string {
+	parts := strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsMark(r) })
+	for _, part := range parts {
+		var latin, cyrillic, greek bool
+		for _, r := range part {
+			latin = latin || unicode.Is(unicode.Latin, r)
+			cyrillic = cyrillic || unicode.Is(unicode.Cyrillic, r)
+			greek = greek || unicode.Is(unicode.Greek, r)
+		}
+		switch {
+		case latin && cyrillic:
+			return "Cyrillic"
+		case latin && greek:
+			return "Greek"
+		}
+	}
+	return ""
 }
 
 func (a *App) describePolicy(args json.RawMessage) (string, string) {
