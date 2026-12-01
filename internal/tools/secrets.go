@@ -30,7 +30,8 @@ var secretHeader = regexp.MustCompile(`(?i)([\w-]*(?:authorization|cookie)[\w-]*
 // (see quote) or end a PHP array key ($a['api_key'] =). A value already [redacted] is kept,
 // so a second scrub changes nothing. Text stuck to the end of any value, up to a space, a
 // quote or one of ,;)}]&, is hidden with it, so the first scrub is final. A list value is
-// hidden to its "]", skipping one inside a quoted item, or to the end of its line. A value
+// hidden to its "]", skipping one inside an item quoted on the same line (a lone quote, as
+// in "it's", is an ordinary character), or to the end of its line. A value
 // that opens an object hides the rest of its line or, when the "{" ends the line, the lines
 // to the first "}" and the rest of that line; with no "}" it hides the rest of the text. A
 // value in HTML-entity quotes runs to the next entity quote of the same kind (&quot; or
@@ -40,7 +41,7 @@ var secretHeader = regexp.MustCompile(`(?i)([\w-]*(?:authorization|cookie)[\w-]*
 // the middle of it.
 var secretText = regexp.MustCompile(`(?i)((?:[\w-]*(?:` + keyWords + `)[\w-]*|(?:^|[^a-z0-9])(?:` + shortWords + `)(?:[_-][\w-]*)?|[?&](?:key|sig))` +
 	quote + `*\]?\s*(?:=>|[:=]|%(?:25)?3[ad])\s*(?:(?:bearer|basic|digest|token)\s+)?|bearer\s+)` +
-	`((?:\[redacted\]|\[(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\]"'\r\n])*\]?|\{(?:[ \t]*\r?\n[^}]*\}?[^\r\n]*|[^\r\n]*)|&(?:quot|#0*34|#x0*22);(?:[^\r\n]*?&(?:quot|#0*34|#x0*22);|[^\r\n]*)|&(?:apos|#0*39|#x0*27);(?:[^\r\n]*?&(?:apos|#0*39|#x0*27);|[^\r\n]*)|\\"(?:\\\\.|\\[^"\\]|[^\\])*?(?:\\"|$)|"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|\S+)[^\s,;)}\]"'&]*)`)
+	`((?:\[redacted\]|\[(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\]\r\n])*\]?|\{(?:[ \t]*\r?\n[^}]*\}?[^\r\n]*|[^\r\n]*)|&(?:quot|#0*34|#x0*22);(?:[^\r\n]*?&(?:quot|#0*34|#x0*22);|[^\r\n]*)|&(?:apos|#0*39|#x0*27);(?:[^\r\n]*?&(?:apos|#0*39|#x0*27);|[^\r\n]*)|\\"(?:\\\\.|\\[^"\\]|[^\\])*?(?:\\"|$)|"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|\S+)[^\s,;)}\]"'&]*)`)
 
 // secretShape finds a bare token by the shape its issuer gives it: GitHub, OpenAI,
 // Anthropic, Stripe, Slack, GitLab and npm keys, AWS access key ids, Google API keys and JWTs.
