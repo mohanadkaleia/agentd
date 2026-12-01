@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,5 +65,71 @@ func TestAuthorizeUsesPKCEAndChecksState(t *testing.T) {
 
 	if _, err := authorize(ctx, Credentials{ClientID: "id", ClientSecret: "secret"}, endpoint, browser("forged")); err == nil {
 		t.Fatal("a callback with the wrong state was accepted")
+	}
+}
+
+func TestTokenRefreshThatNeverAnswersFails(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) }) // runs first, so Close does not wait on a blocked handler
+
+	creds := Credentials{ClientID: "EXAMPLE-client", ClientSecret: "EXAMPLE-secret", RefreshToken: "EXAMPLE-refresh"}
+	client := creds.httpClient(context.Background(), oauth2.Endpoint{TokenURL: srv.URL}, 100*time.Millisecond)
+
+	errs := make(chan error, 1)
+	go func() {
+		resp, err := client.Get(srv.URL + "/gmail")
+		if err == nil {
+			resp.Body.Close()
+		}
+		errs <- err
+	}()
+	select {
+	case err := <-errs:
+		if err == nil {
+			t.Fatal("a request whose token refresh never answered succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a token refresh that never answers was not given up")
+	}
+}
+
+func TestHTTPClientLimitsGmailRequests(t *testing.T) {
+	creds := Credentials{ClientID: "EXAMPLE-client", ClientSecret: "EXAMPLE-secret", RefreshToken: "EXAMPLE-refresh"}
+	if got := creds.HTTPClient(context.Background()).Timeout; got != requestTimeout {
+		t.Fatalf("timeout = %v, want %v", got, requestTimeout)
+	}
+}
+
+func TestTokenRefreshDoesNotFollowRedirects(t *testing.T) {
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhere.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"EXAMPLE-access","token_type":"Bearer","expires_in":3600}`)) // a failed write only means the client went away
+	}))
+	t.Cleanup(other.Close)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			http.Redirect(w, r, other.URL+"/token", http.StatusTemporaryRedirect)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	creds := Credentials{ClientID: "EXAMPLE-client", ClientSecret: "EXAMPLE-secret", RefreshToken: "EXAMPLE-refresh"}
+	client := creds.httpClient(context.Background(), oauth2.Endpoint{TokenURL: srv.URL + "/token"}, 5*time.Second)
+	resp, err := client.Get(srv.URL + "/gmail")
+	if err == nil {
+		resp.Body.Close()
+		t.Fatal("a request whose token endpoint redirected elsewhere succeeded")
+	}
+	if n := elsewhere.Load(); n != 0 {
+		t.Fatalf("the redirect target received %d token requests", n)
 	}
 }
