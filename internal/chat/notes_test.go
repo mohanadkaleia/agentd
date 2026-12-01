@@ -383,3 +383,29 @@ func TestAnswerReplyScrubsTheQuestion(t *testing.T) {
 		t.Fatalf("/answer = %q, want the question scrubbed", r.Text())
 	}
 }
+
+// A question card's question and context come from a task and are scrubbed when read; its
+// choices are kept as written, because the chosen one is sent back to the task word for word.
+func TestAQuestionCardIsScrubbedWhenRead(t *testing.T) {
+	w := newCardWorld(t)
+	_, task := w.asking(`{"question":"Pay with token=EXAMPLE8?","context":"the site said token=EXAMPLE7","choices":["Visa","token=KEEP4"]}`)
+	w.project_()
+	cards := w.by(chat.System, chat.KindQuestion)
+	if len(cards) != 1 {
+		t.Fatalf("%d question cards, want one", len(cards))
+	}
+	c := cards[0].Card()
+	if strings.Contains(c.Title+c.Text, "EXAMPLE") || c.Text != "the site said token=[redacted]" {
+		t.Fatalf("question card = %q / %q, want its secrets redacted", c.Title, c.Text)
+	}
+	if strings.Join(c.Choices, "|") != "Visa|token=KEEP4" {
+		t.Fatalf("choices = %q, want them as stored", c.Choices)
+	}
+	if r := w.command("/answer 1 token=KEEP4"); w.failed(r) {
+		t.Fatal(r.Text())
+	}
+	w.drainAll()
+	if got, _ := w.app.Tasks.Get(w.ctx, task); got.Status != tasks.Completed || !strings.Contains(string(got.Result), "token=KEEP4") {
+		t.Fatalf("after the answer: %s %s", got.Status, got.Result)
+	}
+}
