@@ -779,8 +779,8 @@ func TestManyQueuedOwnerMessagesAreNotTruncatedFromChatTurn(t *testing.T) {
 	}
 }
 
-// Text stored before agentd scrubbed it (issue #90) is scrubbed again whenever it is read;
-// the owner's own words are shown as written.
+// Text stored before agentd scrubbed it (issues #90, #97), including the agent's replies, is
+// scrubbed again whenever it is read; the owner's own words are shown as written.
 func TestStoredChatTextIsScrubbedWhenRead(t *testing.T) {
 	w := newWorld(t)
 	w.exec(`INSERT INTO notifications (id, assignment_id, dedup_key, severity, title, body, status, created_at)
@@ -797,9 +797,15 @@ func TestStoredChatTextIsScrubbedWhenRead(t *testing.T) {
 			[]string{"EXAMPLE4", "EXAMPLE5"}, []string{`"severity":"action"`}},
 		{chat.System, chat.KindError, "", `{"text":"failed: token=EXAMPLE6","failed":true}`,
 			[]string{"EXAMPLE6"}, []string{`"failed":true`}},
-		// The owner's and the agent's own words and the cards the owner decides on are kept byte for byte.
+		// The agent's replies are model text, so they are scrubbed too.
+		{chat.Agent, chat.KindText, "", `{"text":"token=EXAMPLE7"}`, []string{"EXAMPLE7"}, nil},
+		// Keys are matched in any case, as the cards decode them.
+		{chat.System, chat.KindError, "", `{"Text":"token=EXAMPLE8","failed":true}`,
+			[]string{"EXAMPLE8"}, []string{`"failed":true`}},
+		{chat.System, chat.KindNotice, "", `{"text":"ok","TEXT":"password=EXAMPLE9"}`,
+			[]string{"EXAMPLE9"}, []string{`"text":"ok"`}},
+		// The owner's own words and the cards the owner decides on are kept byte for byte.
 		{chat.Owner, chat.KindText, "", `{"text":"token=OWNER1"}`, nil, nil},
-		{chat.Agent, chat.KindText, "", `{"text":"token=KEEP2"}`, nil, nil},
 		{chat.System, chat.KindApproval, "", `{"n":1,"title":"send token=KEEP1","text":"token=KEEP1","arguments":{"body":"token=KEEP1"}}`, nil, nil},
 		{chat.System, chat.KindProposal, "", `{"n":2,"title":"token=KEEP3","spec":"token=KEEP3"}`, nil, nil},
 	}
@@ -846,8 +852,8 @@ func TestStoredChatTextIsScrubbedWhenRead(t *testing.T) {
 	if strings.Contains(view.String(), "EXAMPLE") || !strings.Contains(view.String(), "token=OWNER1") {
 		t.Fatalf("the model saw %q; want stored secrets redacted and the owner's words kept", view.String())
 	}
-	if n := w.count(`SELECT COUNT(*) FROM conversation_messages WHERE body_json LIKE '%EXAMPLE%'`); n != 4 {
-		t.Fatalf("%d stored rows still hold their text, want the 4 left as stored", n)
+	if n := w.count(`SELECT COUNT(*) FROM conversation_messages WHERE body_json LIKE '%EXAMPLE%'`); n != 7 {
+		t.Fatalf("%d stored rows still hold their text, want the 7 left as stored", n)
 	}
 }
 

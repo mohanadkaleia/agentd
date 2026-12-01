@@ -505,13 +505,16 @@ func scan(row interface{ Scan(...any) error }) (Message, error) {
 	return m, err
 }
 
-// scrubStored redacts secrets again in text agentd wrote from what a task, tool or command
-// said, so a message stored before that text was scrubbed is shown scrubbed. The owner's
-// and the agent's messages, approval and proposal cards and a question's choices, which
-// are sent back word for word as the answer, are shown as stored.
+// scrubStored redacts secrets again in the agent's replies and in text agentd wrote from
+// what a task, tool or command said, so a message stored before that text was scrubbed is
+// shown scrubbed. Field names match in any case, as the cards decode them. The owner's
+// messages, approval and proposal cards and a question's choices, which are sent back word
+// for word as the answer, are shown as stored.
 func scrubStored(m Message) json.RawMessage {
 	var fields []string
 	switch {
+	case m.Author == Agent && m.Kind == KindText:
+		fields = []string{"text"}
 	case m.Author != System:
 		return m.Body
 	case m.Kind == KindNotification, m.Kind == KindReport, m.Kind == KindQuestion:
@@ -526,13 +529,14 @@ func scrubStored(m Message) json.RawMessage {
 		return m.Body // body_json is checked valid when stored; a body that is not an object holds no text field
 	}
 	changed := false
-	for _, f := range fields {
+	for key, value := range body {
 		var text string
-		if json.Unmarshal(body[f], &text) != nil {
+		if !slices.ContainsFunc(fields, func(f string) bool { return strings.EqualFold(f, key) }) ||
+			json.Unmarshal(value, &text) != nil {
 			continue
 		}
 		if clean := tools.Scrub(text); clean != text {
-			body[f], _ = json.Marshal(clean) // a string always encodes
+			body[key], _ = json.Marshal(clean) // a string always encodes
 			changed = true
 		}
 	}
