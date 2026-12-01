@@ -846,7 +846,7 @@ func (a *App) proposalWarnings(s Spec, firstTask bool) []string {
 		}
 		for _, res := range rule.Resources {
 			if script := mixedScript(res); script != "" {
-				warnings = append(warnings, fmt.Sprintf("the rule for %q names %s, which mixes Latin and %s letters in one part; it may imitate another address",
+				warnings = append(warnings, fmt.Sprintf("the rule for %q names %s, which mixes Latin and %s letters in one part; it may imitate another name",
 					name, quoted(res), script))
 			}
 		}
@@ -874,22 +874,35 @@ func (a *App) proposalWarnings(s Spec, firstTask bool) []string {
 	return warnings
 }
 
-// mixedScript names the script a part of s mixes with Latin letters, Cyrillic or Greek, as in
-// a look-alike address; it is "" when every part keeps to one script.
+// mixedScript names the script a part of s mixes with Latin letters, as a look-alike name
+// does; it is "" when no part does. Han, Hiragana, Katakana, Hangul and Bopomofo are written
+// together with Latin, so mixing them is ordinary (Unicode's "highly restrictive" profile).
 func mixedScript(s string) string {
 	parts := strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsMark(r) })
 	for _, part := range parts {
-		var latin, cyrillic, greek bool
+		latin, other := false, ""
 		for _, r := range part {
-			latin = latin || unicode.Is(unicode.Latin, r)
-			cyrillic = cyrillic || unicode.Is(unicode.Cyrillic, r)
-			greek = greek || unicode.Is(unicode.Greek, r)
+			switch script := scriptOf(r); script {
+			case "Latin":
+				latin = true
+			case "", "Han", "Hiragana", "Katakana", "Hangul", "Bopomofo":
+			default:
+				other = cmp.Or(other, script)
+			}
 		}
-		switch {
-		case latin && cyrillic:
-			return "Cyrillic"
-		case latin && greek:
-			return "Greek"
+		if latin && other != "" {
+			return other
+		}
+	}
+	return ""
+}
+
+// scriptOf is the name of r's script, or "" for Common and Inherited runes such as digits and
+// combining marks, which belong to no one script; a rune is in at most one other script.
+func scriptOf(r rune) string {
+	for name, table := range unicode.Scripts {
+		if name != "Common" && name != "Inherited" && unicode.Is(table, r) {
+			return name
 		}
 	}
 	return ""
