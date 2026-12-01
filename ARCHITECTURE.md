@@ -406,10 +406,11 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   a sentence, a private key body that has only its END line, and tokens of other shapes still pass.
   Delivery to the phone, `GET /notifications`, `agentd notifications`,
   and the chat model's view of a notification, report or question card scrub again. A notification or
-  report card, a question card's question and context, a command result, error or notice, and
-  the conversation summary are scrubbed again whenever they are read, so text stored before this
-  scrubbing is shown scrubbed; a question's choices, approval and proposal cards and the owner's
-  and the agent's own messages are shown to the owner as stored. An action's arguments and
+  report card, a question card's question and context, a command result, error or notice, the
+  agent's replies and the conversation summary are scrubbed again whenever they are read, in any
+  case of their field names, so text stored before this scrubbing is shown scrubbed; a question's
+  choices, approval and proposal cards and the owner's own messages are shown to the owner as
+  stored. Reply text streamed live, before it is stored, is not scrubbed. An action's arguments and
   result, a task's result, a blocked task's cause and a pending approval's arguments are redacted
   the same way as a search passage: by key, in every string and in key names; text that looks like
   JSON but does not decode is withheld behind a marker, there and in the search. Results are paged at about
