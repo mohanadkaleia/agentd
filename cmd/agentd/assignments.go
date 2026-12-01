@@ -125,7 +125,7 @@ func notifications(ctx context.Context, out io.Writer, a *app.App) error {
 		if err := rows.Scan(&id, &severity, &name, &title, &body, &delivery); err != nil {
 			return err
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", id, severity, cell(name), cell(title), cell(body), cell(delivery))
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", id, severity, cell(name), cell(tools.Scrub(title)), cell(tools.Scrub(body)), cell(delivery))
 	}
 	return rows.Err()
 }

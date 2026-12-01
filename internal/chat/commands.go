@@ -314,7 +314,7 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 		if card, err := s.findCard(ctx, c.conv, q.ID); err == nil && card.ConversationID == c.conv {
 			label = fmt.Sprintf("[%d]", card.Card().N)
 		}
-		fmt.Fprintf(&b, "%s question: %s (/answer %s <text>)\n", label, excerpt(tools.Flat(q.Question), 200), strings.Trim(label, "[]"))
+		fmt.Fprintf(&b, "%s question: %s (/answer %s <text>)\n", label, excerpt(tools.Flat(tools.Scrub(q.Question)), 200), strings.Trim(label, "[]"))
 	}
 	unknown, err := s.Runner.Gateway.UnresolvedActions(ctx, "")
 	if err != nil {

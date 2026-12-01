@@ -164,6 +164,28 @@ func TestNotificationsPrintsEachOnOneLine(t *testing.T) {
 	}
 }
 
+// A notification stored before scrubbing existed is printed scrubbed.
+func TestNotificationsPrintsScrubbed(t *testing.T) {
+	ctx := context.Background()
+	db := testutil.Open(t, testutil.DBPath(t))
+	a := app.New(db, nil, "", tools.Registry{}, time.Now)
+	project, err := a.Assignments.CreateProject(ctx, assignments.NewProject{Name: "refund", Objective: "o"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO notifications (id, assignment_id, dedup_key, severity, title, body, status, created_at)
+		VALUES ('ntf_old', ?, 'k', 'action', 'token=EXAMPLE1', 'https://u:EXAMPLEpw@h/x', 'pending', 1)`, project); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := notifications(ctx, &out, a); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.HasPrefix(got, "ntf_old") || strings.Contains(got, "EXAMPLE") {
+		t.Fatalf("notifications = %q, want the row scrubbed", got)
+	}
+}
+
 func TestStatusPrintsEachRowOnOneLine(t *testing.T) {
 	ctx := context.Background()
 	db := testutil.Open(t, testutil.DBPath(t))

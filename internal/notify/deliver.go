@@ -9,6 +9,7 @@ import (
 	"agentd/internal/assignments"
 	"agentd/internal/logs"
 	"agentd/internal/state/system"
+	"agentd/internal/tools"
 )
 
 var ErrPermanent = errors.New("delivery failed permanently")
@@ -104,7 +105,11 @@ func (d *Deliverer) claim(ctx context.Context) (Message, int, bool, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return m, 0, false, nil
 	}
-	return m, attempts, err == nil, err
+	if err != nil {
+		return m, 0, false, err
+	}
+	m.Title, m.Body = tools.Flat(tools.Scrub(m.Title)), tools.Scrub(m.Body)
+	return m, attempts, true, nil
 }
 
 func (d *Deliverer) settle(ctx context.Context, m Message, attempts int, ref string, sendErr error) error {

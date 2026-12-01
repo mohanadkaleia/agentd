@@ -25,6 +25,7 @@ import (
 	"agentd/internal/state/overview"
 	"agentd/internal/state/system"
 	"agentd/internal/tasks"
+	"agentd/internal/tools"
 	"agentd/internal/tools/mcp"
 )
 
@@ -740,6 +741,7 @@ func (s *Server) listNotifications(w http.ResponseWriter, r *http.Request) error
 			return err
 		}
 		n.CreatedAt = time.UnixMilli(at)
+		n.Title, n.Body = tools.Flat(tools.Scrub(n.Title)), tools.Scrub(n.Body)
 		out = append(out, n)
 	}
 	if err := rows.Err(); err != nil {
