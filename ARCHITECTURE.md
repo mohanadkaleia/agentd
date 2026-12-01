@@ -380,7 +380,7 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   case (a header list, a parameter store entry), is redacted, a string that is itself JSON is
   redacted as JSON, and a leading byte order mark or `)]}'` line does not stop text from being read
   as JSON. A task's waiting reason, an MCP server's error on its card and in `/mcp`, and the
-  emergency stop's reason are scrubbed the same way wherever the chat shows them; the waiting and
+  emergency stop's reason are scrubbed the same way wherever the chat shows them, the situation block's halt reason included; the waiting and
   stop reasons are scrubbed where the overview reads them, so `agentd status`, `/status`, `/show`
   and the API dashboard show them scrubbed too. Every notification's title and body is scrubbed
   when it is stored, so the phone and the chat card get the same text. This is best effort:
@@ -397,8 +397,10 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   passes; a URL password of digits followed by `?` or `#` (`u:123?x@h`) is
   taken for a port and kept; pretty-printed JSON inside plain prose, a lowercase-only password in
   a sentence, a private key body that has only its END line, and tokens of other shapes still pass.
-  Notifications already pending when agentd is upgraded to this
-  scrubbing may go to the phone unscrubbed once; their chat cards are scrubbed. An action's arguments and
+  Delivery to the phone, `GET /notifications`, `agentd notifications`,
+  and the chat model's view of a notification, report or question card scrub again. A chat card
+  stored before this scrubbing is still shown to the owner as stored, and so are earlier command
+  results and the stored conversation summary (issue #90). An action's arguments and
   result, a task's result, a blocked task's cause and a pending approval's arguments are redacted
   the same way as a search passage: by key, in every string and in key names; text that looks like
   JSON but does not decode is withheld behind a marker, there and in the search. Results are paged at about
@@ -594,7 +596,8 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   data. An owner's note is kept word for word, and so is an `ask_owner` answer: it is shown as a
   message of its own, written by code, with the call it answers. A summary line that starts like
   one of agentd's own lines (the count, a note, a retry note, an answer or the summary label) is
-  dropped before the summary is stored, whatever its case, markup, invisible characters or non-spacing and enclosing marks;
+  dropped before the summary is stored, whatever its case, markup, spacing, invisible characters or non-spacing and enclosing marks, and also when
+  a part after any control character, line or paragraph separator or bidi control starts like one, or the whole line does (lines are compared without spaces, so "The owners answered…" is dropped too);
   look-alike letters and copies in mid-line are not caught, and the label the summary is shown
   under is the real defence. A single step larger than the threshold is still sent whole, and
   agentd still does not know a local model's context size. A summary that is refused, empty or cut at its length limit is not stored; the attempt is

@@ -669,7 +669,7 @@ func (r *Reads) waitingOnOwner(ctx context.Context, v view, raw json.RawMessage)
 		} else if note != "" {
 			item["withheld"] = note
 		} else {
-			item["question"], item["choices"] = q.Question, q.Choices
+			item["question"], item["choices"] = tools.Scrub(q.Question), scrubAll(q.Choices)
 		}
 		items = append(items, item)
 	}
@@ -957,6 +957,15 @@ func anySlice(s []string) []any {
 	out := make([]any, len(s))
 	for i, v := range s {
 		out[i] = v
+	}
+	return out
+}
+
+// scrubAll is ss with each string scrubbed, in a new slice that is never nil.
+func scrubAll(ss []string) []string {
+	out := make([]string, len(ss))
+	for i, s := range ss {
+		out[i] = tools.Scrub(s)
 	}
 	return out
 }

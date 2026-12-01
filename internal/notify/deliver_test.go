@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -154,5 +155,22 @@ func TestCrashAfterClaimRedeliversAfterTheClaimLapses(t *testing.T) {
 	deliver(t, d)
 	if len(p.got) != 1 {
 		t.Fatal("a claim left by a crash was never retried")
+	}
+}
+
+// A notification stored before scrubbing existed is scrubbed when it is sent.
+func TestDeliveryScrubsARowStoredBeforeScrubbing(t *testing.T) {
+	o, clock, id := setup(t)
+	n := send(t, o, id, "k", assignments.SeverityAction)
+	if _, err := o.DB.Exec(`UPDATE notifications SET title = 'token=EXAMPLE1', body = 'https://u:EXAMPLEpw@h/x' WHERE id = ?`, n.ID); err != nil {
+		t.Fatal(err)
+	}
+	p := &phone{}
+	deliver(t, deliverer(o, clock, p))
+	if len(p.got) != 1 {
+		t.Fatalf("delivered = %+v, want one notification", p.got)
+	}
+	if m := p.got[0]; strings.Contains(m.Title+m.Body, "EXAMPLE") {
+		t.Fatalf("the phone got %q / %q, want it scrubbed", m.Title, m.Body)
 	}
 }

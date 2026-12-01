@@ -20,7 +20,7 @@ func (s *Service) answer(ctx context.Context, questionID, text, channel string) 
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Answered %q. Its task continues with your answer.", q.Question), nil
+	return fmt.Sprintf("Answered %q. Its task continues with your answer.", tools.Scrub(q.Question)), nil
 }
 
 func (s *Service) cmdAnswer(ctx context.Context, c call) (string, error) {
