@@ -875,8 +875,9 @@ func (a *App) proposalWarnings(s Spec, firstTask bool) []string {
 }
 
 // mixedScript names the script a part of s mixes with Latin letters, as a look-alike name
-// does; it is "" when no part does. Han, Hiragana, Katakana, Hangul and Bopomofo are written
-// together with Latin, so mixing them is ordinary (Unicode's "highly restrictive" profile).
+// does, with spaces for underscores; it is "" when no part does. Han, Hiragana, Katakana, Hangul
+// and Bopomofo are written together with Latin, so mixing them is ordinary (based on Unicode's
+// "highly restrictive" profile, but looser: any mix of these five passes).
 func mixedScript(s string) string {
 	parts := strings.FieldsFunc(s, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsMark(r) })
 	for _, part := range parts {
@@ -891,7 +892,7 @@ func mixedScript(s string) string {
 			}
 		}
 		if latin && other != "" {
-			return other
+			return strings.ReplaceAll(other, "_", " ")
 		}
 	}
 	return ""
