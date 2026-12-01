@@ -227,6 +227,25 @@ func TestChatResponsesNeverCarryTheToken(t *testing.T) {
 	}
 }
 
+// A card stored before agentd scrubbed card text (issue #90) is served scrubbed.
+func TestAnOldChatCardIsServedScrubbed(t *testing.T) {
+	e := setup(t, replies)
+	conv := e.conversation()
+	if _, err := e.app.DB.Exec(`INSERT INTO conversation_messages (id, conversation_id, seq, author, kind, body_json, ref_kind, ref_id, channel, created_at)
+		VALUES ('old-card', ?, 1, 'system', 'report', '{"title":"Task blocked","text":"token=EXAMPLE4"}', 'report', 'rpt-old', 'cli', 0)`, conv); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/conversations/" + conv + "/messages", "/api/conversations/" + conv + "/away"} {
+		var raw json.RawMessage
+		if code := e.do("GET", path, nil, &raw); code != http.StatusOK {
+			t.Fatalf("%s = %d", path, code)
+		}
+		if strings.Contains(string(raw), "EXAMPLE4") || !strings.Contains(string(raw), "token=[redacted]") {
+			t.Fatalf("%s served %s, want the card's secret redacted", path, raw)
+		}
+	}
+}
+
 func TestCreateFromAMarkdownJobFile(t *testing.T) {
 	e := setup(t, replies)
 	job := "---\nkind: project\nname: refund\npolicy:\n  tools:\n    notify: allow\n  limits:\n    max_llm_spend_usd: 1\ncompletion:\n  criteria:\n    - description: done\n---\n\nGet the refund.\n"

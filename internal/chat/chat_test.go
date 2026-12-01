@@ -778,3 +778,107 @@ func TestManyQueuedOwnerMessagesAreNotTruncatedFromChatTurn(t *testing.T) {
 		}
 	}
 }
+
+// Text stored before agentd scrubbed it (issue #90) is scrubbed again whenever it is read;
+// the owner's own words are shown as written.
+func TestStoredChatTextIsScrubbedWhenRead(t *testing.T) {
+	w := newWorld(t)
+	w.exec(`INSERT INTO notifications (id, assignment_id, dedup_key, severity, title, body, status, created_at)
+		VALUES ('ntf-old', ?, 'k', 'action', 'old', 'old', 'pending', 0)`, w.chatAsg)
+	rows := []struct {
+		author, kind, ref, body string
+		hidden, kept            []string
+	}{
+		{chat.System, chat.KindCommandResult, "", `{"text":"Authorization: Bearer EXAMPLE1","sources":{"assignments":[]}}`,
+			[]string{"EXAMPLE1"}, []string{`"sources"`}},
+		{chat.System, chat.KindReport, "rpt-old", `{"title":"token=EXAMPLE2","text":"see https://u:EXAMPLE3@h.example"}`,
+			[]string{"EXAMPLE2", "EXAMPLE3"}, nil},
+		{chat.System, chat.KindNotification, "ntf-old", `{"title":"Task blocked: token=EXAMPLE4","text":"password=EXAMPLE5","severity":"action"}`,
+			[]string{"EXAMPLE4", "EXAMPLE5"}, []string{`"severity":"action"`}},
+		{chat.System, chat.KindError, "", `{"text":"failed: token=EXAMPLE6","failed":true}`,
+			[]string{"EXAMPLE6"}, []string{`"failed":true`}},
+		{chat.Owner, chat.KindText, "", `{"text":"token=OWNER1"}`, nil, []string{"token=OWNER1"}},
+	}
+	for i, r := range rows {
+		w.exec(`INSERT INTO conversation_messages (id, conversation_id, seq, author, kind, body_json, ref_kind, ref_id, channel, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, NULLIF(?, ''), NULLIF(?, ''), 'cli', 0)`,
+			fmt.Sprint("old", i), w.conv, i+1, r.author, r.kind, r.body, r.kind, r.ref)
+	}
+	thread := w.thread()
+	for i, r := range rows {
+		got := string(thread[i].Body)
+		for _, h := range r.hidden {
+			if strings.Contains(got, h) || !strings.Contains(got, "[redacted]") {
+				t.Errorf("%s %s body = %s, want %s redacted", r.author, r.kind, got, h)
+			}
+		}
+		for _, k := range r.kept {
+			if !strings.Contains(got, k) {
+				t.Errorf("%s %s body = %s, want it to keep %s", r.author, r.kind, got, k)
+			}
+		}
+	}
+	away, err := w.app.Chat.Away(w.ctx, w.conv, "web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(away) != 2 {
+		t.Fatalf("away holds %d cards, want the report and the notification", len(away))
+	}
+	for _, m := range away {
+		if strings.Contains(string(m.Body), "EXAMPLE") || !strings.Contains(string(m.Body), "[redacted]") {
+			t.Errorf("away card body = %s, want its secrets redacted", m.Body)
+		}
+	}
+	w.say("what happened?")
+	w.drain()
+	var view strings.Builder
+	for _, m := range w.model.last().Messages {
+		view.WriteString(m.Content + "\n")
+	}
+	if strings.Contains(view.String(), "EXAMPLE") || !strings.Contains(view.String(), "token=OWNER1") {
+		t.Fatalf("the model saw %q; want stored secrets redacted and the owner's words kept", view.String())
+	}
+	if n := w.count(`SELECT COUNT(*) FROM conversation_messages WHERE body_json LIKE '%EXAMPLE%'`); n != 4 {
+		t.Fatalf("%d stored rows still hold their text, want the 4 left as stored", n)
+	}
+}
+
+// A summary stored before agentd scrubbed it reaches neither a turn nor the next summary.
+func TestStoredSummaryIsScrubbed(t *testing.T) {
+	w := newWorld(t)
+	w.exec(`UPDATE conversations SET summary_json = '{"text":"token=EXAMPLE3"}' WHERE id = ?`, w.conv)
+	for i := 1; i <= 60; i++ {
+		w.exec(`INSERT INTO conversation_messages (id, conversation_id, seq, author, kind, body_json, channel, created_at)
+			VALUES (?, ?, ?, 'agent', 'text', json_object('text', ?), 'cli', 0)`, fmt.Sprint("old", i), w.conv, i, fmt.Sprint("message ", i))
+	}
+	var summaryReq *llm.Request
+	w.model.reply = func(req llm.Request) (llm.Message, error) {
+		if strings.HasPrefix(req.Messages[0].Content, "You keep a running summary") {
+			summaryReq = &req
+			return llm.Message{Content: "new summary"}, nil
+		}
+		return llm.Message{Content: "reply"}, nil
+	}
+	w.say("latest question")
+	w.drain()
+	var sawSummary bool
+	for _, m := range w.model.last().Messages {
+		if strings.Contains(m.Content, "EXAMPLE3") {
+			t.Fatalf("the turn saw %q", m.Content)
+		}
+		sawSummary = sawSummary || strings.Contains(m.Content, "token=[redacted]")
+	}
+	if !sawSummary {
+		t.Fatal("the turn did not see the stored summary, redacted")
+	}
+	w.drainAll()
+	if summaryReq == nil {
+		t.Fatal("no summary was asked for")
+	}
+	for _, m := range summaryReq.Messages {
+		if strings.Contains(m.Content, "EXAMPLE3") {
+			t.Fatalf("the summary task saw %q", m.Content)
+		}
+	}
+}

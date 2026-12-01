@@ -20,6 +20,7 @@ import (
 	"agentd/internal/policy"
 	"agentd/internal/runner"
 	"agentd/internal/tasks"
+	"agentd/internal/tools"
 )
 
 const ChatKey = "chat"
@@ -498,7 +499,50 @@ func scan(row interface{ Scan(...any) error }) (Message, error) {
 	err := row.Scan(&m.ID, &m.ConversationID, &m.Seq, &m.Author, &m.Kind, &body, &m.RefKind, &m.RefID,
 		&m.Channel, &m.ClientMsgID, &m.TurnTaskID, &at)
 	m.Body, m.CreatedAt = json.RawMessage(body), time.UnixMilli(at)
+	if err == nil {
+		m.Body = scrubStored(m)
+	}
 	return m, err
+}
+
+// scrubStored redacts secrets again in text agentd wrote from what a task, tool or command
+// said, so a message stored before that text was scrubbed is shown scrubbed. The owner's
+// and the agent's messages and the cards the owner decides on are shown as stored.
+func scrubStored(m Message) json.RawMessage {
+	var fields []string
+	switch {
+	case m.Author != System:
+		return m.Body
+	case m.Kind == KindNotification, m.Kind == KindReport:
+		fields = []string{"title", "text"}
+	case m.Kind == KindCommandResult, m.Kind == KindError, m.Kind == KindNotice:
+		fields = []string{"text"}
+	default:
+		return m.Body
+	}
+	var body map[string]json.RawMessage
+	if err := json.Unmarshal(m.Body, &body); err != nil {
+		return m.Body // body_json is checked valid when stored; a body that is not an object holds no text field
+	}
+	changed := false
+	for _, f := range fields {
+		var text string
+		if json.Unmarshal(body[f], &text) != nil {
+			continue
+		}
+		if clean := tools.Scrub(text); clean != text {
+			body[f], _ = json.Marshal(clean) // a string always encodes
+			changed = true
+		}
+	}
+	if !changed {
+		return m.Body
+	}
+	out, err := json.Marshal(body)
+	if err != nil {
+		return m.Body // cannot happen: every value is a raw message that decoded
+	}
+	return out
 }
 
 func messageBy(ctx context.Context, q querier, where string, args ...any) (Message, error) {
