@@ -124,7 +124,12 @@ func (f *fake) start(t *testing.T, filter ToolFilter) map[string]tools.Tool {
 
 func (f *fake) startOn(t *testing.T, db *sql.DB, filter ToolFilter, accept bool) (*Server, map[string]tools.Tool) {
 	t.Helper()
-	s := newServer("fake", ServerConfig{Tools: filter}, t.TempDir(), newStore(db, time.Now), quiet)
+	return f.startWith(t, db, ServerConfig{Tools: filter}, accept)
+}
+
+func (f *fake) startWith(t *testing.T, db *sql.DB, c ServerConfig, accept bool) (*Server, map[string]tools.Tool) {
+	t.Helper()
+	s := newServer("fake", c, t.TempDir(), newStore(db, time.Now), quiet)
 	s.pinTTL = 0
 	s.connect = func(ctx context.Context) (mcp.Transport, error) {
 		client, server := mcp.NewInMemoryTransports()
@@ -1141,19 +1146,45 @@ func TestAnOlderListingNeverReplacesANewerOne(t *testing.T) {
 }
 
 func TestCloseDoesNotWaitForAnUnansweredListing(t *testing.T) {
-	w := newWorld(t, ToolFilter{}, policy.Policy{})
-	w.server.config.CallTimeout = policy.Duration{Duration: 100 * time.Millisecond}
-	arrived, _ := holdListing(t, w.fake)
-	w.fake.add("fresh", "A new tool.", noop) // list_changed: the server's own refresh asks for the list
+	f := newFake()
+	s, _ := f.startWith(t, testutil.Open(t, testutil.DBPath(t)), ServerConfig{CallTimeout: policy.Duration{Duration: time.Minute}}, true)
+	arrived, _ := holdListing(t, f)
+	f.add("fresh", "A new tool.", noop) // list_changed: the server's own refresh asks for the list
 	<-arrived
 	closed := make(chan struct{})
 	go func() {
-		w.server.close()
+		s.close()
 		close(closed)
 	}()
 	select {
 	case <-closed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("close still waits for a tools/list the server never answers")
+	case <-time.After(5 * time.Second):
+		t.Fatal("close waits for a tools/list the server never answers")
+	}
+}
+
+func TestStartGivesUpOnAnUnansweredInitialize(t *testing.T) {
+	db := testutil.Open(t, testutil.DBPath(t))
+	s := newServer("mute", ServerConfig{CallTimeout: policy.Duration{Duration: 100 * time.Millisecond}}, t.TempDir(), newStore(db, time.Now), quiet)
+	s.connect = func(context.Context) (mcp.Transport, error) {
+		client, server := mcp.NewInMemoryTransports()
+		conn, err := server.Connect(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		t.Cleanup(func() { _ = conn.Close() }) // the peer is gone with the test; its close error does not matter
+		go func() {
+			for { // reads initialize and never answers
+				if _, err := conn.Read(context.Background()); err != nil {
+					return
+				}
+			}
+		}()
+		return client, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := s.start(ctx); err == nil || ctx.Err() != nil {
+		t.Fatalf("start = %v after the caller's context ended (%v), want it to give up after call_timeout", err, ctx.Err())
 	}
 }
