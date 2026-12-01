@@ -279,7 +279,11 @@ func (s *Server) start(ctx context.Context) ([]tools.Tool, error) {
 	return found, nil
 }
 
+// discover is bounded by the call timeout: a server that never answers tools/list would
+// otherwise hold the listing and keep its session from closing.
 func (s *Server) discover(ctx context.Context, cs *mcp.ClientSession) ([]tools.Tool, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout())
+	defer cancel()
 	var found []tools.Tool
 	listed := map[string]listed{}
 	var offered []string

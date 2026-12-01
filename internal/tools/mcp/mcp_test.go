@@ -1088,3 +1088,72 @@ func TestRefusalReasonCannotForgeOutput(t *testing.T) {
 		t.Fatalf("reason = %q, want it cut between escapes", why)
 	}
 }
+
+// holdListing makes the fake server hold its next tools/list answer, taken when the request
+// arrives, until release is called. arrived receives once that request is held.
+func holdListing(t *testing.T, f *fake) (arrived <-chan struct{}, release func()) {
+	t.Helper()
+	held := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	release = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	var armed atomic.Bool
+	armed.Store(true)
+	f.srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			res, err := next(ctx, method, req)
+			if method == "tools/list" && armed.CompareAndSwap(true, false) {
+				held <- struct{}{}
+				select {
+				case <-gate:
+				case <-ctx.Done():
+				}
+			}
+			return res, err
+		}
+	})
+	return held, release
+}
+
+func TestAnOlderListingNeverReplacesANewerOne(t *testing.T) {
+	w := newWorld(t, ToolFilter{}, policy.Policy{})
+	arrived, release := holdListing(t, w.fake)
+	first := make(chan error, 1)
+	go func() { first <- w.server.refresh(context.Background()) }()
+	<-arrived
+	if w.server.listing.TryLock() {
+		w.server.listing.Unlock()
+		release()
+		t.Fatalf("a refresh in flight does not hold the listing, so a newer listing can land before it (refresh: %v)", <-first)
+	}
+	w.fake.add("fresh", "A new tool.", noop)
+	second := make(chan error, 1)
+	go func() { second <- w.server.refresh(context.Background()) }()
+	release()
+	for _, done := range []chan error{first, second} {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := w.server.listedHash("fresh"); !ok {
+		t.Fatal("the older listing replaced the newer one")
+	}
+}
+
+func TestCloseDoesNotWaitForAnUnansweredListing(t *testing.T) {
+	w := newWorld(t, ToolFilter{}, policy.Policy{})
+	w.server.config.CallTimeout = policy.Duration{Duration: 100 * time.Millisecond}
+	arrived, _ := holdListing(t, w.fake)
+	w.fake.add("fresh", "A new tool.", noop) // list_changed: the server's own refresh asks for the list
+	<-arrived
+	closed := make(chan struct{})
+	go func() {
+		w.server.close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("close still waits for a tools/list the server never answers")
+	}
+}
