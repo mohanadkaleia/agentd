@@ -797,7 +797,11 @@ func TestStoredChatTextIsScrubbedWhenRead(t *testing.T) {
 			[]string{"EXAMPLE4", "EXAMPLE5"}, []string{`"severity":"action"`}},
 		{chat.System, chat.KindError, "", `{"text":"failed: token=EXAMPLE6","failed":true}`,
 			[]string{"EXAMPLE6"}, []string{`"failed":true`}},
-		{chat.Owner, chat.KindText, "", `{"text":"token=OWNER1"}`, nil, []string{"token=OWNER1"}},
+		// The owner's and the agent's own words and the cards the owner decides on are kept byte for byte.
+		{chat.Owner, chat.KindText, "", `{"text":"token=OWNER1"}`, nil, nil},
+		{chat.Agent, chat.KindText, "", `{"text":"token=KEEP2"}`, nil, nil},
+		{chat.System, chat.KindApproval, "", `{"n":1,"title":"send token=KEEP1","text":"token=KEEP1","arguments":{"body":"token=KEEP1"}}`, nil, nil},
+		{chat.System, chat.KindProposal, "", `{"n":2,"title":"token=KEEP3","spec":"token=KEEP3"}`, nil, nil},
 	}
 	for i, r := range rows {
 		w.exec(`INSERT INTO conversation_messages (id, conversation_id, seq, author, kind, body_json, ref_kind, ref_id, channel, created_at)
@@ -807,6 +811,9 @@ func TestStoredChatTextIsScrubbedWhenRead(t *testing.T) {
 	thread := w.thread()
 	for i, r := range rows {
 		got := string(thread[i].Body)
+		if len(r.hidden) == 0 && got != r.body {
+			t.Errorf("%s %s body = %s, want it as stored: %s", r.author, r.kind, got, r.body)
+		}
 		for _, h := range r.hidden {
 			if strings.Contains(got, h) || !strings.Contains(got, "[redacted]") {
 				t.Errorf("%s %s body = %s, want %s redacted", r.author, r.kind, got, h)

@@ -507,13 +507,14 @@ func scan(row interface{ Scan(...any) error }) (Message, error) {
 
 // scrubStored redacts secrets again in text agentd wrote from what a task, tool or command
 // said, so a message stored before that text was scrubbed is shown scrubbed. The owner's
-// and the agent's messages and the cards the owner decides on are shown as stored.
+// and the agent's messages, approval and proposal cards and a question's choices, which
+// are sent back word for word as the answer, are shown as stored.
 func scrubStored(m Message) json.RawMessage {
 	var fields []string
 	switch {
 	case m.Author != System:
 		return m.Body
-	case m.Kind == KindNotification, m.Kind == KindReport:
+	case m.Kind == KindNotification, m.Kind == KindReport, m.Kind == KindQuestion:
 		fields = []string{"title", "text"}
 	case m.Kind == KindCommandResult, m.Kind == KindError, m.Kind == KindNotice:
 		fields = []string{"text"}
