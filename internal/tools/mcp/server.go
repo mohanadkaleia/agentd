@@ -54,8 +54,10 @@ type Server struct {
 
 	mu sync.Mutex
 	// offered is every tool name the server listed on the last discovery.
-	offered     []string
-	session     *mcp.ClientSession
+	offered []string
+	session *mcp.ClientSession
+	// closing is closed by close(), so a listing in flight on this session gives up.
+	closing     chan struct{}
 	state       string
 	stateError  string
 	failures    []time.Time
@@ -236,7 +238,10 @@ func (s *Server) start(ctx context.Context) ([]tools.Tool, error) {
 			}()
 		},
 	})
-	cs, err := client.Connect(ctx, t, nil)
+	// The SDK does not tie the session's lifetime to this context, only the handshake.
+	initCtx, cancel := context.WithTimeout(ctx, s.timeout())
+	cs, err := client.Connect(initCtx, t, nil)
+	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("initialize: %w", err)
 	}
@@ -256,7 +261,7 @@ func (s *Server) start(ctx context.Context) ([]tools.Tool, error) {
 		return nil, err
 	}
 	s.mu.Lock()
-	s.session = cs
+	s.session, s.closing = cs, make(chan struct{})
 	s.authProblem = ""
 	s.mu.Unlock()
 	go func() {
@@ -264,7 +269,7 @@ func (s *Server) start(ctx context.Context) ([]tools.Tool, error) {
 		s.mu.Lock()
 		dropped := s.session == cs
 		if dropped {
-			s.session = nil
+			s.session, s.closing = nil, nil
 		}
 		s.mu.Unlock()
 		if dropped {
@@ -318,11 +323,23 @@ func (s *Server) discover(ctx context.Context, cs *mcp.ClientSession) ([]tools.T
 func (s *Server) refresh(ctx context.Context) error {
 	s.listing.Lock()
 	defer s.listing.Unlock()
-	cs := s.live()
+	s.mu.Lock()
+	cs, closing := s.session, s.closing
+	s.mu.Unlock()
 	if cs == nil {
 		return nil
 	}
-	if _, err := s.discover(ctx, cs); err != nil {
+	// close gives up the listing first: the session cannot close while a request is in flight.
+	listCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-closing:
+			cancel()
+		case <-listCtx.Done():
+		}
+	}()
+	if _, err := s.discover(listCtx, cs); err != nil {
 		return err
 	}
 	return s.record(ctx, cs.InitializeResult().Instructions)
@@ -506,10 +523,11 @@ func (s *Server) timeout() time.Duration {
 
 func (s *Server) close() {
 	s.mu.Lock()
-	cs := s.session
-	s.session = nil
+	cs, closing := s.session, s.closing
+	s.session, s.closing = nil, nil
 	s.mu.Unlock()
 	if cs != nil {
+		close(closing)
 		if err := cs.Close(); err != nil {
 			s.log.Warn("mcp server close", "err", err)
 		}

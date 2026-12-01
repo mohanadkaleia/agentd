@@ -206,7 +206,10 @@ func (h *tokens) reload() error {
 		if !ok {
 			return fmt.Errorf("%w: run agentd mcp auth %s", errNeedsAuth, s.Name)
 		}
-		h.source = &saving{base: c.config().TokenSource(context.Background(), c.Token), last: c.Token.AccessToken, save: func(t *oauth2.Token) {
+		// A refresh runs inside a request's write, which no context bounds, so its client must.
+		// oauth2 may try a second auth style, so a silent endpoint holds it up to twice as long.
+		refresher := context.WithValue(context.Background(), oauth2.HTTPClient, &http.Client{Timeout: s.timeout()})
+		h.source = &saving{base: c.config().TokenSource(refresher, c.Token), last: c.Token.AccessToken, save: func(t *oauth2.Token) {
 			c.Token = t
 			if err := s.vault.saveCredential(s.Name, c); err != nil {
 				s.log.Error("mcp token store", "err", err)
