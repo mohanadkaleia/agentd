@@ -367,7 +367,8 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   variable ending in `_KEY=` or `_PAT=`; a key may be quoted with `'`, `"`, `%22`, `%27`
   (also encoded twice, `%2522`), `&quot;`, `&apos;`, `&#34;`, `&#39;`, `&#x22;` or `&#x27;`, or end
   a PHP array key (`$a['api_key'] =`); a `:` or `=` may be URL-encoded once or twice, `=>` counts
-  too, a list value is hidden to its `]` or the end of its line, and a value that opens an object
+  too, a list value is hidden to its `]` or the end of its line, text stuck to
+  the end of a value is hidden with it, and a value that opens an object
   hides the rest of its line, or the lines up to the first `}` and the rest of that line when the
   `{` ends the line. The password in a URL's
   `user:password@` (even one holding `@`), in a curl command's `-u user:password` and in a mysql,

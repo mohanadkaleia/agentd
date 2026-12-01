@@ -139,6 +139,10 @@ func TestScrubIsStable(t *testing.T) {
 		{`"password": ["SECRET1", "SECRET2"], "a": 1`, `"password": [redacted], "a": 1`},
 		{"password: [SECRET1, SECRET2\nnext", "password: [redacted]\nnext"},
 		{"$headers['Authorization'] = 'Bearer SECRET';", "$headers['Authorization'] = [redacted]"},
+		{`"token": ["a]b", "c"]`, `"token": [redacted]`},
+		{"password: [x](https://h)", "password: [redacted])"},
+		{`token: "abc"def`, "token: [redacted]"},
+		{"Bearer [SECRET]tail", "Bearer [redacted]"},
 		// Readable.
 		{"gh auth login --with-token < mytoken.txt", "gh auth login --with-token < mytoken.txt"},
 		{"x --token | tee log", "x --token | tee log"},
