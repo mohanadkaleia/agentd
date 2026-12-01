@@ -63,12 +63,23 @@ type Pinned interface {
 	Pin() (hash, unavailable string)
 }
 
-func Ready(t Tool) bool {
-	if p, ok := t.(Pinned); ok {
-		_, unavailable := p.Pin()
-		return unavailable == ""
+// Offered pinned tools return the definition to show the model, read under the same check
+// as Pin, and false when the tool cannot run now.
+type Offered interface {
+	Pinned
+	Offer() (llm.ToolDefinition, bool)
+}
+
+// Offer returns the definition to show a model and whether the tool can run now. A pinned
+// tool that cannot read its definition under its pin check is never offered.
+func Offer(t Tool) (llm.ToolDefinition, bool) {
+	if o, ok := t.(Offered); ok {
+		return o.Offer()
 	}
-	return t != nil
+	if _, ok := t.(Pinned); ok {
+		return llm.ToolDefinition{}, false
+	}
+	return t.Definition(), true
 }
 
 type Untargeted interface {
@@ -139,11 +150,15 @@ func (r Registry) Lookup(name string) (Tool, bool) {
 	return t, ok
 }
 
+// Definitions leaves out a pinned tool that cannot run now.
 func (r Registry) Definitions(allowed func(name string) bool) []llm.ToolDefinition {
 	defs := make([]llm.ToolDefinition, 0, len(r))
 	for name, t := range r {
-		if allowed(name) {
-			defs = append(defs, t.Definition())
+		if !allowed(name) {
+			continue
+		}
+		if d, ok := Offer(t); ok {
+			defs = append(defs, d)
 		}
 	}
 	sort.Slice(defs, func(i, j int) bool { return defs[i].Name < defs[j].Name })

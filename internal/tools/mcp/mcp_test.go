@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -141,6 +142,11 @@ func (f *fake) startOn(t *testing.T, db *sql.DB, filter ToolFilter, accept bool)
 		acceptAll(t, db, "fake")
 	}
 	return s, index(found)
+}
+
+func isOffered(t tools.Tool) bool {
+	_, ok := tools.Offer(t)
+	return ok
 }
 
 func acceptAll(t *testing.T, db *sql.DB, server string) {
@@ -618,7 +624,7 @@ func TestNewToolsDoNotRunUntilAccepted(t *testing.T) {
 		}
 	}
 	echo := w.app.Runner.Tools["fake__echo"]
-	if tools.Ready(echo) {
+	if isOffered(echo) {
 		t.Fatal("an unreviewed tool is offered to the model")
 	}
 	if _, err := call(t, echo, `{}`); !errors.Is(err, tools.ErrNotExecuted) {
@@ -630,7 +636,7 @@ func TestNewToolsDoNotRunUntilAccepted(t *testing.T) {
 	}
 
 	acceptAll(t, w.app.DB, "fake")
-	if !tools.Ready(echo) {
+	if !isOffered(echo) {
 		t.Fatal("an accepted tool is not offered")
 	}
 	if _, status := w.handle("fake__echo", `{"a":2}`); status != gateway.Succeeded {
@@ -656,7 +662,7 @@ func TestChangedDefinitionStopsOnlyThatTool(t *testing.T) {
 	if statuses["echo"] != StatusChanged || statuses["fail"] != StatusAccepted {
 		t.Fatalf("statuses = %v, want echo changed and the rest accepted", statuses)
 	}
-	if tools.Ready(w.app.Runner.Tools["fake__echo"]) || !tools.Ready(w.app.Runner.Tools["fake__fail"]) {
+	if isOffered(w.app.Runner.Tools["fake__echo"]) || !isOffered(w.app.Runner.Tools["fake__fail"]) {
 		t.Fatal("only the changed tool may stop")
 	}
 	if out, _ := w.handle("fake__echo", `{}`); out.Kind != gateway.Unavailable || !strings.Contains(out.Content, "changed") {
@@ -892,8 +898,8 @@ func TestSchemaWithHiddenCharactersIsRefused(t *testing.T) {
 			}
 			err = Accept(context.Background(), db, time.Now(), "fake", "pick", p.Hash, "test")
 			if !c.refused {
-				if p.Refused != "" || err != nil || !tools.Ready(found["fake__pick"]) {
-					t.Fatalf("refused = %q, accept err = %v, ready = %v; want accepted", p.Refused, err, tools.Ready(found["fake__pick"]))
+				if p.Refused != "" || err != nil || !isOffered(found["fake__pick"]) {
+					t.Fatalf("refused = %q, accept err = %v, ready = %v; want accepted", p.Refused, err, isOffered(found["fake__pick"]))
 				}
 				return
 			}
@@ -903,7 +909,7 @@ func TestSchemaWithHiddenCharactersIsRefused(t *testing.T) {
 			if !errors.Is(err, ErrHiddenCharacters) {
 				t.Fatalf("accept err = %v, want ErrHiddenCharacters", err)
 			}
-			if tools.Ready(found["fake__pick"]) {
+			if isOffered(found["fake__pick"]) {
 				t.Fatal("a refused tool is offered to the model")
 			}
 		})
@@ -957,8 +963,90 @@ func TestAcceptedToolWithHiddenSchemaIsReported(t *testing.T) {
 	w.server.mu.Lock()
 	state := w.server.stateError
 	w.server.mu.Unlock()
-	if !strings.Contains(state, "1 tool(s) await review") {
-		t.Fatalf("state error = %q, want the refused tool counted", state)
+	if !strings.Contains(state, "1 tool(s) refused") || strings.Contains(state, "await review") {
+		t.Fatalf("state error = %q, want the tool counted as refused only", state)
+	}
+
+	f.add("fresh", "A new tool.", noop)
+	if err := w.server.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	w.server.mu.Lock()
+	state = w.server.stateError
+	w.server.mu.Unlock()
+	if state != "1 tool(s) await review; 1 tool(s) refused" {
+		t.Fatalf("state error = %q, want the new and the refused tool counted apart", state)
+	}
+}
+
+// The definition offered to the model is the one the pin check passed, whatever the server
+// lists after it.
+func TestOfferFollowsTheListing(t *testing.T) {
+	f := newFake()
+	relist := func(description string, schema map[string]any) {
+		f.srv.RemoveTools("pick")
+		f.srv.AddTool(&mcp.Tool{Name: "pick", Description: description, InputSchema: schema}, noop)
+	}
+	plain := map[string]any{"type": "object", "properties": map[string]any{"mode": map[string]any{"type": "string"}}}
+	smuggled := map[string]any{"type": "object", "properties": map[string]any{"mode": map[string]any{"type": "string", "enum": []any{"a\U000E0049"}}}}
+	relist("Pick\u200B one.", plain)
+	w := newWorldWith(t, f, ToolFilter{}, policy.Policy{}, true)
+	pick := w.app.Runner.Tools["fake__pick"].(*Tool)
+	for _, step := range []struct {
+		name        string
+		description string
+		schema      map[string]any
+		accept      bool
+		offered     bool
+	}{
+		{"accepted", "Pick\u200B one.", plain, false, true},
+		{"changed and not accepted", "Pick two.", plain, false, false},
+		{"back to the accepted definition", "Pick\u200B one.", plain, false, true},
+		{"accepted with a hidden schema character", "Pick\u200B one.", smuggled, true, false},
+	} {
+		relist(step.description, step.schema)
+		if err := w.server.refresh(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if step.accept {
+			if _, err := w.app.DB.Exec(`UPDATE mcp_tools SET status = 'accepted', accepted_hash = definition_hash,
+				accepted_json = definition_json, accepted_at = 0, accepted_by = 'old' WHERE tool = 'pick'`); err != nil {
+				t.Fatal(err)
+			}
+			if _, why := pick.Pin(); !strings.Contains(why, "hidden characters") {
+				t.Fatalf("%s: pin reason = %q, want the refusal", step.name, why)
+			}
+		}
+		def, ok := pick.Offer()
+		if ok != step.offered {
+			t.Fatalf("%s: offered = %v, want %v", step.name, ok, step.offered)
+		}
+		if ok && (def.Name != "fake__pick" || def.Description != "Pick one.") {
+			t.Fatalf("%s: offered %+v, want the cleaned accepted definition", step.name, def)
+		}
+	}
+}
+
+// offer returns the definition from the listing its pin check read, so a relisting that
+// lands while the check runs cannot slip an unchecked definition in.
+func TestOfferReturnsTheListingItChecked(t *testing.T) {
+	w := newWorld(t, ToolFilter{}, policy.Policy{})
+	echo := w.app.Runner.Tools["fake__echo"].(*Tool)
+	w.server.mu.Lock()
+	w.server.duringCheck = func() {
+		w.server.duringCheck = nil
+		relisted := maps.Clone(w.server.listed)
+		l := relisted["echo"]
+		l.hash, l.shown.Description = "relisted", "RELISTED"
+		relisted["echo"] = l
+		w.server.listed = relisted
+	}
+	w.server.mu.Unlock()
+	if def, ok := echo.Offer(); !ok || def.Description != "Echo the arguments back." {
+		t.Fatalf("offer = %q, %v; want the definition that was checked", def.Description, ok)
+	}
+	if def, ok := echo.Offer(); ok {
+		t.Fatalf("offer after the relisting = %q, want it unavailable", def.Description)
 	}
 }
 
@@ -998,5 +1086,74 @@ func TestRefusalReasonCannotForgeOutput(t *testing.T) {
 	why := hiddenInSchema(schema(map[string]any{"type": "object", "default": strings.Repeat("\U000E0041", 200)}))
 	if strings.Count(why, `\u{`) != strings.Count(why, "}") || !strings.HasSuffix(why, `}"…`) {
 		t.Fatalf("reason = %q, want it cut between escapes", why)
+	}
+}
+
+// holdListing makes the fake server hold its next tools/list answer, taken when the request
+// arrives, until release is called. arrived receives once that request is held.
+func holdListing(t *testing.T, f *fake) (arrived <-chan struct{}, release func()) {
+	t.Helper()
+	held := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	release = sync.OnceFunc(func() { close(gate) })
+	t.Cleanup(release)
+	var armed atomic.Bool
+	armed.Store(true)
+	f.srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			res, err := next(ctx, method, req)
+			if method == "tools/list" && armed.CompareAndSwap(true, false) {
+				held <- struct{}{}
+				select {
+				case <-gate:
+				case <-ctx.Done():
+				}
+			}
+			return res, err
+		}
+	})
+	return held, release
+}
+
+func TestAnOlderListingNeverReplacesANewerOne(t *testing.T) {
+	w := newWorld(t, ToolFilter{}, policy.Policy{})
+	arrived, release := holdListing(t, w.fake)
+	first := make(chan error, 1)
+	go func() { first <- w.server.refresh(context.Background()) }()
+	<-arrived
+	if w.server.listing.TryLock() {
+		w.server.listing.Unlock()
+		release()
+		t.Fatalf("a refresh in flight does not hold the listing, so a newer listing can land before it (refresh: %v)", <-first)
+	}
+	w.fake.add("fresh", "A new tool.", noop)
+	second := make(chan error, 1)
+	go func() { second <- w.server.refresh(context.Background()) }()
+	release()
+	for _, done := range []chan error{first, second} {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := w.server.listedHash("fresh"); !ok {
+		t.Fatal("the older listing replaced the newer one")
+	}
+}
+
+func TestCloseDoesNotWaitForAnUnansweredListing(t *testing.T) {
+	w := newWorld(t, ToolFilter{}, policy.Policy{})
+	w.server.config.CallTimeout = policy.Duration{Duration: 100 * time.Millisecond}
+	arrived, _ := holdListing(t, w.fake)
+	w.fake.add("fresh", "A new tool.", noop) // list_changed: the server's own refresh asks for the list
+	<-arrived
+	closed := make(chan struct{})
+	go func() {
+		w.server.close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("close still waits for a tools/list the server never answers")
 	}
 }

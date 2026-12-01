@@ -33,8 +33,6 @@ const (
 var toolName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 type Server struct {
-	// offered is every tool name the server listed on the last discovery.
-	offered []string
 	Name    string
 	config  ServerConfig
 	log     *slog.Logger
@@ -50,7 +48,13 @@ type Server struct {
 	sem     chan struct{}
 	dropped chan struct{}
 
-	mu          sync.Mutex
+	// listing is held for a whole discovery and its recording, so an older listing never
+	// lands after a newer one. It is taken before mu, never while holding it.
+	listing sync.Mutex
+
+	mu sync.Mutex
+	// offered is every tool name the server listed on the last discovery.
+	offered     []string
 	session     *mcp.ClientSession
 	state       string
 	stateError  string
@@ -58,9 +62,11 @@ type Server struct {
 	authProblem string
 	failedWith  string
 	listed      map[string]listed
-	defs        map[string]llm.ToolDefinition
 	accepted    map[string]string
 	loadedAt    time.Time
+	// duringCheck, set only by tests, runs with s.mu held while a pin is checked, after the
+	// listing is read.
+	duringCheck func()
 }
 
 type Manager struct {
@@ -239,10 +245,12 @@ func (s *Server) start(ctx context.Context) ([]tools.Tool, error) {
 		cs.Close()
 		return nil, fmt.Errorf("server does not offer tools")
 	}
+	s.listing.Lock()
 	found, err := s.discover(ctx, cs)
 	if err == nil {
 		err = s.record(ctx, init.Instructions)
 	}
+	s.listing.Unlock()
 	if err != nil {
 		cs.Close()
 		return nil, err
@@ -271,11 +279,14 @@ func (s *Server) start(ctx context.Context) ([]tools.Tool, error) {
 	return found, nil
 }
 
+// discover is bounded by the call timeout: a server that never answers tools/list would
+// otherwise hold the listing and keep its session from closing.
 func (s *Server) discover(ctx context.Context, cs *mcp.ClientSession) ([]tools.Tool, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.timeout())
+	defer cancel()
 	var found []tools.Tool
 	listed := map[string]listed{}
-	defs := map[string]llm.ToolDefinition{}
-	s.offered = nil
+	var offered []string
 	for remote, err := range cs.Tools(ctx, nil) {
 		if err != nil {
 			return nil, fmt.Errorf("tools/list: %w", err)
@@ -283,7 +294,7 @@ func (s *Server) discover(ctx context.Context, cs *mcp.ClientSession) ([]tools.T
 		if !s.config.Tools.allows(remote.Name) {
 			continue
 		}
-		s.offered = append(s.offered, remote.Name)
+		offered = append(offered, remote.Name)
 		if len(listed) == maxToolsPerServer {
 			s.log.Warn("mcp server offers too many tools; ignoring the rest", "limit", maxToolsPerServer)
 			break
@@ -293,11 +304,11 @@ func (s *Server) discover(ctx context.Context, cs *mcp.ClientSession) ([]tools.T
 			s.log.Warn("mcp tool skipped", "tool", remote.Name, "err", err)
 			continue
 		}
-		listed[remote.Name], defs[remote.Name] = l, t.def
+		listed[remote.Name] = l
 		found = append(found, t)
 	}
 	s.mu.Lock()
-	s.listed, s.defs = listed, defs
+	s.listed, s.offered = listed, offered
 	s.mu.Unlock()
 	return found, nil
 }
@@ -305,6 +316,8 @@ func (s *Server) discover(ctx context.Context, cs *mcp.ClientSession) ([]tools.T
 // refresh re-reads the tool list after the server announces a change. Tools that are new
 // since startup are recorded for review and registered on the next restart.
 func (s *Server) refresh(ctx context.Context) error {
+	s.listing.Lock()
+	defer s.listing.Unlock()
 	cs := s.live()
 	if cs == nil {
 		return nil
@@ -324,14 +337,29 @@ func (s *Server) record(ctx context.Context, instructions string) error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
-	s.stateError = ""
-	if len(review) > 0 {
-		s.stateError = fmt.Sprintf("%d tool(s) await review", len(review))
+	var waiting, refused []string
+	for _, remote := range review {
+		if listed[remote].refused != "" {
+			refused = append(refused, remote)
+		} else {
+			waiting = append(waiting, remote)
+		}
 	}
+	var problems []string
+	if len(waiting) > 0 {
+		problems = append(problems, fmt.Sprintf("%d tool(s) await review", len(waiting)))
+	}
+	if len(refused) > 0 {
+		problems = append(problems, fmt.Sprintf("%d tool(s) refused", len(refused)))
+	}
+	s.mu.Lock()
+	s.stateError = strings.Join(problems, "; ")
 	s.mu.Unlock()
-	if len(review) > 0 {
-		s.log.Warn("mcp tools await review; they will not run until accepted", "tools", review, "review", "agentd mcp review "+s.Name)
+	if len(waiting) > 0 {
+		s.log.Warn("mcp tools await review; they will not run until accepted", "tools", waiting, "review", "agentd mcp review "+s.Name)
+	}
+	if len(refused) > 0 {
+		s.log.Warn("mcp tools refused: their input schema holds hidden characters; they will not run", "tools", refused, "review", "agentd mcp review "+s.Name)
 	}
 	local := make([]string, len(review))
 	for i, remote := range review {
@@ -379,11 +407,9 @@ func (s *Server) wrap(remote *mcp.Tool) (*Tool, listed, error) {
 	if meta.Resource != "" {
 		resource = strings.Split(meta.Resource, ".")
 	}
-	return &Tool{server: s, remote: remote.Name, effect: effect, resource: resource, idempotent: meta.Idempotent, rule: meta.Reconcile, def: llm.ToolDefinition{
-		Name:        name,
-		Description: clean(remote.Description, maxDescription),
-		InputSchema: schema,
-	}}, listed{def: def, hash: hash, refused: hiddenInSchema(def.InputSchema)}, nil
+	shown := llm.ToolDefinition{Name: name, Description: clean(remote.Description, maxDescription), InputSchema: schema}
+	return &Tool{server: s, remote: remote.Name, effect: effect, resource: resource, idempotent: meta.Idempotent, rule: meta.Reconcile, def: shown},
+		listed{def: def, shown: shown, hash: hash, refused: hiddenInSchema(def.InputSchema)}, nil
 }
 
 func (s *Server) localName(remote string) string {
@@ -396,8 +422,8 @@ func (s *Server) localName(remote string) string {
 func (s *Server) definition(remote string, fallback llm.ToolDefinition) llm.ToolDefinition {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if d, ok := s.defs[remote]; ok {
-		return d
+	if l, ok := s.listed[remote]; ok {
+		return l.shown
 	}
 	return fallback
 }
@@ -412,10 +438,28 @@ func (s *Server) listedHash(remote string) (string, bool) {
 func (s *Server) pin(remote string) (string, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_, accepted, unavailable := s.check(remote)
+	return accepted, unavailable
+}
+
+// offer returns the definition from the very listing the pin check passed.
+func (s *Server) offer(remote string) (llm.ToolDefinition, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current, _, unavailable := s.check(remote)
+	if unavailable != "" {
+		return llm.ToolDefinition{}, false
+	}
+	return current.shown, true
+}
+
+// check is the pin check, for a caller that holds s.mu. It returns the listing it checked,
+// the accepted hash, and why the tool cannot run now.
+func (s *Server) check(remote string) (listed, string, string) {
 	if s.loadedAt.IsZero() || time.Since(s.loadedAt) >= s.pinTTL {
 		accepted, err := s.store.accepted(context.Background(), s.Name)
 		if err != nil {
-			return "", "cannot read its review status: " + err.Error()
+			return listed{}, "", "cannot read its review status: " + err.Error()
 		}
 		s.accepted, s.loadedAt = accepted, time.Now()
 		if s.authProblem != "" {
@@ -426,22 +470,25 @@ func (s *Server) pin(remote string) (string, string) {
 	}
 	review := "run: agentd mcp review " + s.Name
 	current, offered := s.listed[remote]
+	if s.duringCheck != nil {
+		s.duringCheck()
+	}
 	accepted := s.accepted[remote]
 	switch {
 	case s.authProblem != "":
-		return accepted, s.authProblem
+		return current, accepted, s.authProblem
 	case s.session == nil:
-		return accepted, fmt.Sprintf("server %q is %s%s", s.Name, s.state, suffix(s.stateError))
+		return current, accepted, fmt.Sprintf("server %q is %s%s", s.Name, s.state, suffix(s.stateError))
 	case !offered:
-		return accepted, "the server no longer offers it"
+		return current, accepted, "the server no longer offers it"
 	case current.refused != "":
-		return accepted, "its input schema holds hidden characters (" + current.refused + "); " + review
+		return current, accepted, "its input schema holds hidden characters (" + current.refused + "); " + review
 	case accepted == "":
-		return "", "not reviewed yet; " + review
+		return current, "", "not reviewed yet; " + review
 	case accepted != current.hash:
-		return accepted, "its definition changed since it was accepted; " + review
+		return current, accepted, "its definition changed since it was accepted; " + review
 	}
-	return accepted, ""
+	return current, accepted, ""
 }
 
 func (s *Server) live() *mcp.ClientSession {
@@ -778,7 +825,9 @@ func Survey(ctx context.Context, name string, c ServerConfig, o Options) ([]Pin,
 	if _, err := s.start(ctx); err != nil {
 		return nil, nil, err
 	}
+	s.mu.Lock()
 	offered := s.offered
+	s.mu.Unlock()
 	s.close()
 	pins, err := ListPins(ctx, o.DB, name)
 	return pins, offered, err

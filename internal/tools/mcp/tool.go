@@ -36,7 +36,14 @@ type Tool struct {
 
 func (t *Tool) Definition() llm.ToolDefinition { return t.server.definition(t.remote, t.def) }
 
+var (
+	_ tools.Pinned  = (*Tool)(nil)
+	_ tools.Offered = (*Tool)(nil)
+)
+
 func (t *Tool) Pin() (string, string) { return t.server.pin(t.remote) }
+
+func (t *Tool) Offer() (llm.ToolDefinition, bool) { return t.server.offer(t.remote) }
 
 func (t *Tool) Effect() tools.Effect { return t.effect }
 

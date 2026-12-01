@@ -19,6 +19,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"agentd/internal/assignments"
+	"agentd/internal/llm"
 	"agentd/internal/logs"
 	"agentd/internal/notify"
 	"agentd/internal/tools"
@@ -244,8 +245,11 @@ func newStore(db *sql.DB, now func() time.Time) *store {
 	return &store{db: db, now: now, outbox: &notify.Outbox{DB: db, Assignments: a, Now: now}}
 }
 
+// listed is one tool as the server lists it: def as sent, which hash covers, and shown,
+// the cleaned definition a model may see.
 type listed struct {
 	def     Definition
+	shown   llm.ToolDefinition
 	hash    string
 	refused string
 }

@@ -290,7 +290,7 @@ func (r *Runner) execute(parent context.Context, lease tasks.Lease) error {
 			return r.block(ctx, lease, rn.ID, map[string]string{"error": err.Error()})
 		}
 		offered := func(name string) bool {
-			return task.Allows(name) && a.Policy.Offers(name) && tools.Ready(r.Tools[name]) && tools.Permits(r.Tools[name], a.Builtin)
+			return task.Allows(name) && a.Policy.Offers(name) && tools.Permits(r.Tools[name], a.Builtin)
 		}
 		req := llm.Request{Tools: r.Tools.Definitions(offered)}
 		// A run offered no tools answers in one call, so a summary would only add a second.
