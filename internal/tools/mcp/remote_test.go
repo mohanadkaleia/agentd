@@ -83,15 +83,17 @@ type remote struct {
 	nextTTL   int
 	scope     string
 	// stall, while set, makes the token endpoint accept a request and never answer it; each
-	// stalled request is signalled on stalled.
+	// stalled request is signalled on stalled. unstall ends every stalled request.
 	stall   atomic.Bool
 	stalled chan struct{}
 	release chan struct{}
+	unstall func()
 }
 
 func newRemote(t *testing.T, jsonResponse bool) *remote {
 	r := &remote{t: t, fake: newFake(), valid: map[string]bool{}, refresh: map[string]bool{}, codes: map[string]string{}, firstTTL: 3600, nextTTL: 3600, scope: "read",
 		stalled: make(chan struct{}, 16), release: make(chan struct{})}
+	r.unstall = sync.OnceFunc(func() { close(r.release) })
 	r.fake.add("slow", "Takes a while.", func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		time.Sleep(300 * time.Millisecond)
 		return text("late"), nil
@@ -145,7 +147,7 @@ func (r *remote) withOAuth() *remote {
 	r.oauth = true
 	r.as = httptest.NewServer(http.HandlerFunc(r.serveAS))
 	r.t.Cleanup(r.as.Close)
-	r.t.Cleanup(func() { close(r.release) }) // runs first, so Close does not wait on a stalled request
+	r.t.Cleanup(r.unstall) // runs first, so Close does not wait on a stalled request
 	return r
 }
 
@@ -555,8 +557,15 @@ func TestCloseDoesNotWaitForAnUnansweredTokenRefresh(t *testing.T) {
 		_, _ = call(t, all["remote__echo"], `{}`) // fails once the refresh gives up
 		close(called)
 	}()
-	defer func() { <-called }()
-	<-r.stalled
+	defer func() {
+		r.unstall() // a failed check leaves the call waiting on the stalled refresh
+		<-called
+	}()
+	select {
+	case <-r.stalled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call never asked for a token refresh")
+	}
 	closed := make(chan struct{})
 	go func() {
 		s.close()
