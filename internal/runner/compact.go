@@ -378,7 +378,7 @@ func (r *Runner) compact(ctx context.Context, lease tasks.Lease, task tasks.Task
 	}
 	resp, err := provider.Complete(ctx, req)
 	if err != nil {
-		if merr := r.markReservation(context.WithoutCancel(ctx), r.DB, res.id, "unknown"); merr != nil {
+		if merr := r.markFailed(context.WithoutCancel(ctx), r.DB, res.id, err); merr != nil {
 			err = errors.Join(err, merr)
 		}
 		return false, true, r.fail(ctx, lease, task, fmt.Errorf("summarise earlier steps: %w", err))

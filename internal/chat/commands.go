@@ -239,20 +239,25 @@ func (s *Service) liveAssignments(ctx context.Context) ([]string, error) {
 }
 
 func (s *Service) waitingCounts(ctx context.Context) (string, error) {
-	var approvals, unresolved, blocked int
+	var approvals, unresolved, blocked, budget int
 	if err := s.DB.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM approvals WHERE status = 'pending'),
 		(SELECT COUNT(*) FROM actions WHERE status = 'needs_reconciliation'),
 		(SELECT COUNT(*) FROM tasks t JOIN assignments a ON a.id = t.assignment_id
-			WHERE t.status = 'blocked' AND a.builtin IS NULL AND a.status IN ('active', 'paused'))`).
-		Scan(&approvals, &unresolved, &blocked); err != nil {
+			WHERE t.status = 'blocked' AND a.builtin IS NULL AND a.status IN ('active', 'paused')),
+		(SELECT COUNT(*) FROM assignments WHERE status = 'paused' AND paused_by = 'budget')`).
+		Scan(&approvals, &unresolved, &blocked, &budget); err != nil {
 		return "", err
 	}
-	if approvals+unresolved+blocked == 0 {
+	if approvals+unresolved+blocked+budget == 0 {
 		return "Nothing is waiting on you.\n", nil
 	}
-	return fmt.Sprintf("Waiting on you: %d approval(s), %d unknown outcome(s), %d blocked task(s). /waiting lists them.\n",
-		approvals, unresolved, blocked), nil
+	paused := ""
+	if budget > 0 {
+		paused = fmt.Sprintf(", %d paused by budget", budget)
+	}
+	return fmt.Sprintf("Waiting on you: %d approval(s), %d unknown outcome(s), %d blocked task(s)%s. /waiting lists them.\n",
+		approvals, unresolved, blocked, paused), nil
 }
 
 func (s *Service) cmdShow(ctx context.Context, c call) (string, error) {
@@ -339,10 +344,35 @@ func (s *Service) cmdWaiting(ctx context.Context, c call) (string, error) {
 		c.from(assignment)
 		fmt.Fprintf(&b, "%s blocked: %s (%s) /retry %s\n", id, tools.Flat(title), excerpt(tools.Flat(tools.Scrub(cause)), 200), id)
 	}
-	if b.Len() == 0 {
-		return "Nothing is waiting on you.", rows.Err()
+	if err := rows.Err(); err != nil {
+		return "", err
 	}
-	return b.String(), rows.Err()
+	if err := s.budgetPaused(ctx, c, &b); err != nil {
+		return "", err
+	}
+	if b.Len() == 0 {
+		return "Nothing is waiting on you.", nil
+	}
+	return b.String(), nil
+}
+
+// budgetPaused writes one line per assignment, the chat included, that its budget paused.
+func (s *Service) budgetPaused(ctx context.Context, c call, b *strings.Builder) error {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, name, COALESCE(status_reason, '') FROM assignments
+		WHERE status = 'paused' AND paused_by = 'budget' ORDER BY created_at, id`)
+	if err != nil {
+		return fmt.Errorf("list assignments paused by budget: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, name, reason string
+		if err := rows.Scan(&id, &name, &reason); err != nil {
+			return fmt.Errorf("list assignments paused by budget: %w", err)
+		}
+		c.from(id)
+		fmt.Fprintf(b, "%s paused by budget: %s\n", tools.Flat(name), excerpt(tools.Flat(tools.Scrub(reason)), 200))
+	}
+	return rows.Err()
 }
 
 func decideWith(approve bool) func(*Service, context.Context, call) (string, error) {

@@ -326,8 +326,14 @@ func (r *Runner) reserve(ctx context.Context, t tasks.Task, runID string, provid
 	if b.exhausted() {
 		return reservation{exhausted: exhaustedReason(a, b)}, nil
 	}
-	if b.ReservedMicros > 0 && b.SpentMicros+b.ReservedMicros+estimate > b.LimitMicros {
-		return reservation{wait: true}, nil
+	if b.SpentMicros+b.ReservedMicros+estimate > b.LimitMicros {
+		inFlight, err := r.inFlightMicros(ctx, tx, a, t.ID)
+		if err != nil {
+			return reservation{}, err
+		}
+		if inFlight > 0 {
+			return reservation{wait: true}, nil
+		}
 	}
 	var res reservation
 	if err := tx.QueryRowContext(ctx, `INSERT INTO model_reservations (assignment_id, task_id, run_id, estimate_micros, status, created_at)
@@ -335,6 +341,40 @@ func (r *Runner) reserve(ctx context.Context, t tasks.Task, runID string, provid
 		return reservation{}, err
 	}
 	return res, tx.Commit()
+}
+
+// inFlightMicros is what the assignment's other tasks have reserved for calls still in
+// progress: reservations not yet settled or failed, of tasks whose lease is live. A call
+// that would not fit waits only for these, as they settle soon; a reservation of a task
+// that is no longer running would never be settled, so waiting for it would never end.
+func (r *Runner) inFlightMicros(ctx context.Context, q queryer, a assignments.Assignment, taskID string) (int64, error) {
+	since := int64(0)
+	if p := a.Policy.Limits.BudgetPeriod.Duration; p > 0 {
+		since = r.Now().Add(-p).UnixMilli()
+	}
+	var micros int64
+	err := q.QueryRowContext(ctx, `SELECT COALESCE(SUM(estimate_micros), 0) FROM model_reservations
+		WHERE assignment_id = ? AND status = 'reserved' AND created_at > ? AND task_id != ?
+		  AND task_id IN (SELECT id FROM tasks WHERE status = 'running' AND lease_until > ?)`,
+		a.ID, since, taskID, r.Now().UnixMilli()).Scan(&micros)
+	if err != nil {
+		return 0, fmt.Errorf("sum reservations in flight for assignment %s: %w", a.ID, err)
+	}
+	return micros, nil
+}
+
+// markFailed closes the reservation of a call that failed. A call that provably cost
+// nothing is settled at $0 (no usage row); any other keeps its estimate as spend (status
+// unknown), because the provider may have billed it.
+func (r *Runner) markFailed(ctx context.Context, ex logs.Execer, id int64, callErr error) error {
+	status := "unknown"
+	if errors.Is(callErr, llm.ErrNotBilled) {
+		status = "settled"
+	}
+	if err := r.markReservation(ctx, ex, id, status); err != nil {
+		return fmt.Errorf("mark reservation %d %s: %w", id, status, err)
+	}
+	return nil
 }
 
 func (r *Runner) markReservation(ctx context.Context, ex logs.Execer, id int64, status string) error {

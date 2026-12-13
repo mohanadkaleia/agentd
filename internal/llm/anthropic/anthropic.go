@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	sdk "github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -25,7 +28,9 @@ type Config struct {
 	Model     string
 	MaxTokens int64
 	Effort    string
-	Options   []option.RequestOption
+	// Options are applied after the API key. An option.WithHTTPClient here has no effect:
+	// New appends its own HTTP client last, which tells a free failure from a billed one.
+	Options []option.RequestOption
 }
 
 type Provider struct {
@@ -40,14 +45,65 @@ func New(cfg Config) *Provider {
 	if cfg.MaxTokens == 0 {
 		cfg.MaxTokens = defaultMaxTokens
 	}
-	opts := cfg.Options
+	var opts []option.RequestOption
 	if cfg.APIKey != "" {
-		opts = append([]option.RequestOption{option.WithAPIKey(cfg.APIKey)}, opts...)
+		opts = append(opts, option.WithAPIKey(cfg.APIKey))
 	}
+	opts = append(opts, cfg.Options...)
+	opts = append(opts, option.WithHTTPClient(meteredDoer{client: defaultHTTPClient()}))
 	return &Provider{client: sdk.NewClient(opts...), cfg: cfg}
 }
 
+// defaultHTTPClient is the client the SDK uses when given none: the default transport with a
+// bound on the wait for response headers, so a server that never answers does not hang a call.
+func defaultHTTPClient() *http.Client {
+	t, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return &http.Client{Transport: http.DefaultTransport}
+	}
+	t = t.Clone()
+	t.ResponseHeaderTimeout = 10 * time.Minute
+	return &http.Client{Transport: t}
+}
+
+type maybeBilledKey struct{}
+
+// meteredDoer sends each attempt of a call and records in the call's context whether the
+// attempt may have been billed: any response but a 4xx, or a request that failed after it
+// may have been sent. A 4xx is a rejection before the model runs, which costs nothing.
+type meteredDoer struct{ client *http.Client }
+
+func (d meteredDoer) Do(req *http.Request) (*http.Response, error) {
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
+	res, err := d.client.Do(req) //nolint:gosec // G704: the SDK builds req for its configured Anthropic base URL; no URL comes from model or tool data
+	if flag, ok := req.Context().Value(maybeBilledKey{}).(*atomic.Bool); ok &&
+		(err != nil || res.StatusCode < 400 || res.StatusCode >= 500) {
+		flag.Store(true)
+	}
+	return res, err
+}
+
+// metered returns ctx carrying a flag the doer sets once an attempt of the call may have
+// been billed, and a function that marks a failed call's error llm.NotBilled when none was.
+func metered(ctx context.Context) (context.Context, func(error) error) {
+	billed := new(atomic.Bool)
+	return context.WithValue(ctx, maybeBilledKey{}, billed), func(err error) error {
+		if err == nil || billed.Load() {
+			return err
+		}
+		return llm.NotBilled(err)
+	}
+}
+
 func (p *Provider) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	ctx, settle := metered(ctx)
+	resp, err := p.complete(ctx, req)
+	return resp, settle(err)
+}
+
+func (p *Provider) complete(ctx context.Context, req llm.Request) (llm.Response, error) {
 	params, err := p.params(req)
 	if err != nil {
 		return llm.Response{}, err
@@ -63,6 +119,12 @@ func (p *Provider) Complete(ctx context.Context, req llm.Request) (llm.Response,
 // built from the accumulated message. Text from separate blocks is separated by a newline,
 // as Complete joins them.
 func (p *Provider) Stream(ctx context.Context, req llm.Request, emit func(llm.Delta)) (llm.Response, error) {
+	ctx, settle := metered(ctx)
+	resp, err := p.stream(ctx, req, emit)
+	return resp, settle(err)
+}
+
+func (p *Provider) stream(ctx context.Context, req llm.Request, emit func(llm.Delta)) (llm.Response, error) {
 	params, err := p.params(req)
 	if err != nil {
 		return llm.Response{}, err
