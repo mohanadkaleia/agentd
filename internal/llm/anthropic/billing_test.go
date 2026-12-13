@@ -49,6 +49,32 @@ func hijack(t *testing.T, write string) http.HandlerFunc {
 	}
 }
 
+// keyless answers 401, as the API does, to a request that carries no credentials.
+func keyless(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "" || r.Header.Get("Authorization") != "" {
+			t.Errorf("a request without configured credentials carried some")
+		}
+		apiError(401)(w, r)
+	}
+}
+
+// readThenDrop reads the whole request, then closes the connection without answering.
+func readThenDrop(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // the request must be fully written before the drop
+		hijack(t, "")(w, r)
+	}
+}
+
+// countingTransport counts the requests a caller-supplied HTTP client sends.
+type countingTransport struct{ n atomic.Int32 }
+
+func (c *countingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	c.n.Add(1)
+	return http.DefaultTransport.RoundTrip(req)
+}
+
 func TestFailedCallIsNotBilledOnlyWhenItProvablyCostNothing(t *testing.T) {
 	cut := "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{\"id\":"
 	brokenStream := "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n" +
@@ -58,13 +84,17 @@ func TestFailedCallIsNotBilledOnlyWhenItProvablyCostNothing(t *testing.T) {
 		name      string
 		handler   http.HandlerFunc
 		noKey     bool
+		refused   bool // the server is closed before the call, so the connection is refused
+		ownClient bool // the caller supplies its own HTTP client
 		stream    bool
 		retries   int
 		timeout   time.Duration
 		notBilled bool
 	}{
-		{name: "no credentials", noKey: true, notBilled: true},
-		{name: "no credentials, streamed", noKey: true, stream: true, notBilled: true},
+		{name: "no credentials", handler: keyless(t), noKey: true, notBilled: true},
+		{name: "no credentials, streamed", handler: keyless(t), noKey: true, stream: true, notBilled: true},
+		{name: "connection refused", refused: true, notBilled: true},
+		{name: "connection refused, streamed", refused: true, stream: true, notBilled: true},
 		{name: "400", handler: apiError(400), notBilled: true},
 		{name: "401", handler: apiError(401), notBilled: true},
 		{name: "401, streamed", handler: apiError(401), stream: true, notBilled: true},
@@ -84,6 +114,10 @@ func TestFailedCallIsNotBilledOnlyWhenItProvablyCostNothing(t *testing.T) {
 			}
 		}(), retries: 1},
 		{name: "connection dropped with no response", handler: hijack(t, "")},
+		{name: "connection dropped after the request is written", handler: readThenDrop(t)},
+		{name: "own client, 400", handler: apiError(400), ownClient: true, notBilled: true},
+		{name: "own client, 500", handler: apiError(500), ownClient: true},
+		{name: "own client, 200 cut short", handler: hijack(t, cut), ownClient: true},
 		{name: "connection closed after headers", handler: hijack(t, cut)},
 		{name: "timeout mid-request", timeout: 50 * time.Millisecond, handler: func(_ http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body) // once the body is read, the server notices the client leaving
@@ -105,16 +139,19 @@ func TestFailedCallIsNotBilledOnlyWhenItProvablyCostNothing(t *testing.T) {
 			var sent atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				sent.Add(1)
-				if tc.handler == nil {
-					t.Error("a request was sent without credentials")
-					return
-				}
 				tc.handler(w, r)
 			}))
 			defer srv.Close()
 			opts := []option.RequestOption{option.WithBaseURL(srv.URL), option.WithMaxRetries(tc.retries)}
 			if !tc.noKey {
 				opts = append(opts, option.WithAPIKey("test"))
+			}
+			client := &countingTransport{}
+			if tc.ownClient {
+				opts = append(opts, option.WithHTTPClient(&http.Client{Transport: client}))
+			}
+			if tc.refused {
+				srv.Close()
 			}
 			p := New(Config{Options: opts})
 			ctx := context.Background()
@@ -142,11 +179,12 @@ func TestFailedCallIsNotBilledOnlyWhenItProvablyCostNothing(t *testing.T) {
 			if tc.notBilled && errors.Unwrap(err).Error() != err.Error() {
 				t.Fatalf("marking the error changed its text: %q vs %q", err, errors.Unwrap(err))
 			}
-			if tc.noKey && !strings.Contains(err.Error(), "no Anthropic credentials found") {
-				t.Fatalf("error = %q, want the SDK's no-credentials error", err)
-			}
-			if want := int32(tc.retries + 1); tc.handler != nil && tc.timeout == 0 && sent.Load() != want {
+			want := int32(tc.retries + 1)
+			if tc.handler != nil && tc.timeout == 0 && sent.Load() != want {
 				t.Fatalf("requests sent = %d, want %d", sent.Load(), want)
+			}
+			if tc.ownClient && client.n.Load() != want {
+				t.Fatalf("requests through the caller's client = %d, want %d", client.n.Load(), want)
 			}
 		})
 	}

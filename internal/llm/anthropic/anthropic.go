@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync/atomic"
-	"time"
 
 	sdk "github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -28,8 +28,7 @@ type Config struct {
 	Model     string
 	MaxTokens int64
 	Effort    string
-	// Options are applied after the API key. An option.WithHTTPClient here has no effect:
-	// New appends its own HTTP client last, which tells a free failure from a billed one.
+	// Options are applied after the API key.
 	Options []option.RequestOption
 }
 
@@ -50,42 +49,34 @@ func New(cfg Config) *Provider {
 		opts = append(opts, option.WithAPIKey(cfg.APIKey))
 	}
 	opts = append(opts, cfg.Options...)
-	opts = append(opts, option.WithHTTPClient(meteredDoer{client: defaultHTTPClient()}))
+	opts = append(opts, option.WithMiddleware(meter))
 	return &Provider{client: sdk.NewClient(opts...), cfg: cfg}
-}
-
-// defaultHTTPClient is the client the SDK uses when given none: the default transport with a
-// bound on the wait for response headers, so a server that never answers does not hang a call.
-func defaultHTTPClient() *http.Client {
-	t, ok := http.DefaultTransport.(*http.Transport)
-	if !ok {
-		return &http.Client{Transport: http.DefaultTransport}
-	}
-	t = t.Clone()
-	t.ResponseHeaderTimeout = 10 * time.Minute
-	return &http.Client{Transport: t}
 }
 
 type maybeBilledKey struct{}
 
-// meteredDoer sends each attempt of a call and records in the call's context whether the
-// attempt may have been billed: any response but a 4xx, or a request that failed after it
-// may have been sent. A 4xx is a rejection before the model runs, which costs nothing.
-type meteredDoer struct{ client *http.Client }
-
-func (d meteredDoer) Do(req *http.Request) (*http.Response, error) {
-	if err := req.Context().Err(); err != nil {
-		return nil, err
+// meter records in the call's context whether an attempt of the call may have been billed:
+// any response but a 4xx, or a failure after the request was written. A 4xx is a rejection
+// before the model runs, and a request never written never reached the provider; both cost nothing.
+func meter(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+	billed, ok := req.Context().Value(maybeBilledKey{}).(*atomic.Bool)
+	if !ok {
+		return next(req)
 	}
-	res, err := d.client.Do(req) //nolint:gosec // G704: the SDK builds req for its configured Anthropic base URL; no URL comes from model or tool data
-	if flag, ok := req.Context().Value(maybeBilledKey{}).(*atomic.Bool); ok &&
-		(err != nil || res.StatusCode < 400 || res.StatusCode >= 500) {
-		flag.Store(true)
+	var wrote atomic.Bool
+	trace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+		if info.Err == nil {
+			wrote.Store(true)
+		}
+	}}
+	res, err := next(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	if (err != nil && wrote.Load()) || (err == nil && (res.StatusCode < 400 || res.StatusCode >= 500)) {
+		billed.Store(true)
 	}
 	return res, err
 }
 
-// metered returns ctx carrying a flag the doer sets once an attempt of the call may have
+// metered returns ctx carrying a flag meter sets once an attempt of the call may have
 // been billed, and a function that marks a failed call's error llm.NotBilled when none was.
 func metered(ctx context.Context) (context.Context, func(error) error) {
 	billed := new(atomic.Bool)
