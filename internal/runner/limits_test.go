@@ -186,24 +186,27 @@ func TestPeriodicBudgetPausesThenAutoResumes(t *testing.T) {
 	}
 }
 
+// estimated is a model with a fixed cost estimate. Its n-th call fails with errs[n-1], if
+// there is one, and succeeds after that.
 type estimated struct {
 	estimate int64
 	cost     int64
 	entered  chan struct{}
 	release  chan struct{}
-	fail     bool
+	errs     []error
 	calls    atomic.Int32
 }
 
 func (e *estimated) MaxCostMicros(llm.Request) int64 { return e.estimate }
 
 func (e *estimated) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
-	if e.calls.Add(1) == 1 && e.entered != nil {
+	n := int(e.calls.Add(1))
+	if n == 1 && e.entered != nil {
 		e.entered <- struct{}{}
 		<-e.release
 	}
-	if e.fail {
-		return llm.Response{}, errors.New("connection reset after the request was sent")
+	if n <= len(e.errs) {
+		return llm.Response{}, e.errs[n-1]
 	}
 	return llm.Response{Model: "test-model", Message: llm.Message{Content: "done"},
 		Usage: llm.Usage{CostMicros: e.cost}}, nil
@@ -266,7 +269,7 @@ func TestFailedModelCallKeepsItsReservation(t *testing.T) {
 	h := newHarness(t, airline.Script)
 	ctx := context.Background()
 	budgeted(t, h, 1)
-	h.app.Runner.Model = &estimated{estimate: 400_000, fail: true}
+	h.app.Runner.Model = &estimated{estimate: 400_000, errs: []error{errAmbiguous}}
 	if _, err := h.app.Runner.RunOnce(ctx, "w"); err == nil {
 		t.Fatal("want the model error")
 	}
@@ -276,5 +279,139 @@ func TestFailedModelCallKeepsItsReservation(t *testing.T) {
 	a, _ := h.app.Assignments.Get(ctx, h.assignmentID)
 	if b, _ := h.app.Runner.Budget(ctx, a); b.ReservedMicros != 400_000 {
 		t.Fatalf("reserved = %d, want 400000 still counted", b.ReservedMicros)
+	}
+}
+
+var errAmbiguous = errors.New("connection reset after the request was sent")
+
+func repeat(err error, n int) []error {
+	errs := make([]error, n)
+	for i := range errs {
+		errs[i] = err
+	}
+	return errs
+}
+
+// failOnce creates a task and runs one attempt, which must make one model call.
+func failOnce(t *testing.T, h *harness, provider *estimated) {
+	t.Helper()
+	ctx := context.Background()
+	h.clock.Advance(time.Hour)
+	if _, err := h.app.Tasks.Create(ctx, tasks.NewTask{AssignmentID: h.assignmentID, Title: "message", Objective: "o"}); err != nil {
+		t.Fatal(err)
+	}
+	before := provider.calls.Load()
+	if _, err := h.app.Runner.RunOnce(ctx, "w"); err == nil {
+		t.Fatal("want the model error")
+	}
+	if got := provider.calls.Load(); got != before+1 {
+		t.Fatalf("model calls = %d, want %d", got, before+1)
+	}
+}
+
+func TestFreeFailuresReleaseReservation(t *testing.T) {
+	h := newHarness(t, airline.Script)
+	ctx := context.Background()
+	budgeted(t, h, 5)
+	free := llm.NotBilled(errors.New("401 invalid x-api-key"))
+	provider := &estimated{estimate: 350_000, cost: 1000, errs: repeat(free, 14)}
+	h.app.Runner.Model = provider
+	for range 14 {
+		failOnce(t, h, provider)
+	}
+	if got := h.count(`SELECT COUNT(*) FROM model_reservations WHERE status != 'settled'`); got != 0 {
+		t.Fatalf("open or unknown reservations = %d after calls that cost nothing, want 0", got)
+	}
+	a, _ := h.app.Assignments.Get(ctx, h.assignmentID)
+	if b, _ := h.app.Runner.Budget(ctx, a); b.ReservedMicros != 0 || b.SpentMicros != 0 {
+		t.Fatalf("budget = %+v, want nothing held or spent", b)
+	}
+
+	h.clock.Advance(time.Hour)
+	next, err := h.app.Tasks.Create(ctx, tasks.NewTask{AssignmentID: h.assignmentID, Title: "next", Objective: "o", Priority: tasks.PriorityInteractive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.app.Runner.RunOnce(ctx, "w"); err != nil {
+		t.Fatal(err)
+	}
+	if task, _ := h.app.Tasks.Get(ctx, next); task.Status != tasks.Completed {
+		t.Fatalf("next task = %s, want it to make its call and finish", task.Status)
+	}
+	if got := provider.calls.Load(); got != 15 {
+		t.Fatalf("model calls = %d, want 15", got)
+	}
+}
+
+func TestUnknownHoldDoesNotWaitForever(t *testing.T) {
+	h := newHarness(t, airline.Script)
+	ctx := context.Background()
+	budgeted(t, h, 1)
+	provider := &estimated{estimate: 400_000, cost: 300_000, errs: repeat(errAmbiguous, 2)}
+	h.app.Runner.Model = provider
+	failOnce(t, h, provider)
+	failOnce(t, h, provider)
+	if got := h.count(`SELECT COUNT(*) FROM model_reservations WHERE status = 'unknown'`); got != 2 {
+		t.Fatalf("unknown reservations = %d, want 2", got)
+	}
+
+	// $0.80 is held and nothing is in flight, so one call may start although it may not fit.
+	h.clock.Advance(time.Hour)
+	if _, err := h.app.Runner.RunOnce(ctx, "w"); err != nil {
+		t.Fatal(err)
+	}
+	if got := provider.calls.Load(); got != 3 {
+		t.Fatalf("model calls = %d, want the third call made instead of waiting on unknown holds", got)
+	}
+
+	// Spend plus holds now reach the limit: the assignment pauses and says why.
+	h.clock.Advance(time.Hour)
+	for range 5 {
+		if _, err := h.app.Runner.RunOnce(ctx, "w"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, _ := h.app.Assignments.Get(ctx, h.assignmentID)
+	if a.PausedBy != "budget" || !strings.Contains(a.StatusReason, "held for calls whose cost is not yet known") {
+		t.Fatalf("assignment = %s by %q (%q), want paused by budget naming the held amount", a.Status, a.PausedBy, a.StatusReason)
+	}
+	if got := provider.calls.Load(); got != 3 {
+		t.Fatalf("model calls = %d after the budget ran out, want 3", got)
+	}
+	if got := h.count(`SELECT COUNT(*) FROM tasks WHERE status = 'ready' AND next_run_at > ?`, h.clock.Now().UnixMilli()); got != 0 {
+		t.Fatalf("tasks deferred to wait for budget = %d, want none", got)
+	}
+}
+
+func TestOrphanedReservationDoesNotBlock(t *testing.T) {
+	h := newHarness(t, airline.Script)
+	ctx := context.Background()
+	budgeted(t, h, 1)
+	h.clock.Advance(time.Second) // the seed task stays first in line
+	orphan, err := h.app.Tasks.Create(ctx, tasks.NewTask{AssignmentID: h.assignmentID, Title: "crashed", Objective: "o"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := h.clock.Now().UnixMilli()
+	for _, q := range []string{
+		`UPDATE tasks SET status = 'running', lease_owner = 'gone', lease_until = ? WHERE id = ?`,
+		`INSERT INTO runs (id, task_id, model_id, status, started_at) VALUES ('run_orphan', ?2, 'test-model', 'running', ?1)`,
+		`INSERT INTO model_reservations (assignment_id, task_id, run_id, estimate_micros, status, created_at)
+			VALUES ((SELECT assignment_id FROM tasks WHERE id = ?2), ?2, 'run_orphan', 600000, 'reserved', ?1)`,
+	} {
+		if _, err := h.db.Exec(q, now-1, orphan); err != nil {
+			t.Fatal(err)
+		}
+	}
+	provider := &estimated{estimate: 600_000, cost: 1000}
+	h.app.Runner.Model = provider
+	if _, err := h.app.Runner.RunOnce(ctx, "w"); err != nil {
+		t.Fatal(err)
+	}
+	if got := provider.calls.Load(); got == 0 {
+		t.Fatal("no model call: the task waited on a reservation whose task is no longer running")
+	}
+	if got := h.count(`SELECT COUNT(*) FROM runs WHERE task_id = ?`, h.taskID); got != 1 {
+		t.Fatalf("runs of the seed task = %d, want the seed task to have run", got)
 	}
 }

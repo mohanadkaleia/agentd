@@ -3,8 +3,12 @@ package anthropic
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 
 	sdk "github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -25,7 +29,8 @@ type Config struct {
 	Model     string
 	MaxTokens int64
 	Effort    string
-	Options   []option.RequestOption
+	// Options are applied after the API key.
+	Options []option.RequestOption
 }
 
 type Provider struct {
@@ -40,14 +45,65 @@ func New(cfg Config) *Provider {
 	if cfg.MaxTokens == 0 {
 		cfg.MaxTokens = defaultMaxTokens
 	}
-	opts := cfg.Options
+	var opts []option.RequestOption
 	if cfg.APIKey != "" {
-		opts = append([]option.RequestOption{option.WithAPIKey(cfg.APIKey)}, opts...)
+		opts = append(opts, option.WithAPIKey(cfg.APIKey))
 	}
+	opts = append(opts, cfg.Options...)
+	opts = append(opts, option.WithMiddleware(meter))
 	return &Provider{client: sdk.NewClient(opts...), cfg: cfg}
 }
 
+type maybeBilledKey struct{}
+
+// meter records in the call's context whether an attempt of the call may have been billed:
+// any response but a 4xx, or a failure after the request was written. A 4xx is a rejection
+// before the model runs, and a request never written never reached the provider; both cost nothing.
+//
+// meter also refuses to send a request that carries no credentials: adding any middleware
+// disables the SDK's own no-credentials check. It runs innermost, after any credential
+// middleware, so it must stay the last option in New. A caller transport that adds
+// credentials below the middleware layer is not supported; agentd does not do that.
+func meter(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+	if req.Header.Get("X-Api-Key") == "" && req.Header.Get("Authorization") == "" {
+		return nil, errors.New("no API key or auth token is configured")
+	}
+	billed, ok := req.Context().Value(maybeBilledKey{}).(*atomic.Bool)
+	if !ok {
+		return next(req)
+	}
+	var wrote atomic.Bool
+	trace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+		if info.Err == nil {
+			wrote.Store(true)
+		}
+	}}
+	res, err := next(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+	if (err != nil && wrote.Load()) || (err == nil && (res.StatusCode < 400 || res.StatusCode >= 500)) {
+		billed.Store(true)
+	}
+	return res, err
+}
+
+// metered returns ctx carrying a flag meter sets once an attempt of the call may have
+// been billed, and a function that marks a failed call's error llm.NotBilled when none was.
+func metered(ctx context.Context) (context.Context, func(error) error) {
+	billed := new(atomic.Bool)
+	return context.WithValue(ctx, maybeBilledKey{}, billed), func(err error) error {
+		if err == nil || billed.Load() {
+			return err
+		}
+		return llm.NotBilled(err)
+	}
+}
+
 func (p *Provider) Complete(ctx context.Context, req llm.Request) (llm.Response, error) {
+	ctx, settle := metered(ctx)
+	resp, err := p.complete(ctx, req)
+	return resp, settle(err)
+}
+
+func (p *Provider) complete(ctx context.Context, req llm.Request) (llm.Response, error) {
 	params, err := p.params(req)
 	if err != nil {
 		return llm.Response{}, err
@@ -63,6 +119,12 @@ func (p *Provider) Complete(ctx context.Context, req llm.Request) (llm.Response,
 // built from the accumulated message. Text from separate blocks is separated by a newline,
 // as Complete joins them.
 func (p *Provider) Stream(ctx context.Context, req llm.Request, emit func(llm.Delta)) (llm.Response, error) {
+	ctx, settle := metered(ctx)
+	resp, err := p.stream(ctx, req, emit)
+	return resp, settle(err)
+}
+
+func (p *Provider) stream(ctx context.Context, req llm.Request, emit func(llm.Delta)) (llm.Response, error) {
 	params, err := p.params(req)
 	if err != nil {
 		return llm.Response{}, err

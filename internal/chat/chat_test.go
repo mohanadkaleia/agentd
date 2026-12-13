@@ -303,6 +303,41 @@ func TestUsedUpChatBudgetStopsRepliesButNotOtherWork(t *testing.T) {
 	}
 }
 
+func TestBudgetHeldByUnknownCallsPausesTheChatAndSaysWhy(t *testing.T) {
+	w := newWorld(t)
+	w.say("hello")
+	w.drain()
+	a, err := w.app.Assignments.Get(w.ctx, w.chatAsg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Calls whose cost is not known hold the whole budget, as failed calls that may have
+	// been billed do.
+	w.exec(`INSERT INTO model_reservations (assignment_id, task_id, run_id, estimate_micros, status, created_at)
+		SELECT t.assignment_id, t.id, r.id, ?, 'unknown', ? FROM runs r JOIN tasks t ON t.id = r.task_id
+		WHERE t.assignment_id = ? LIMIT 1`, a.Policy.Limits.MaxLLMSpendMicros(), w.clock.Now().UnixMilli(), w.chatAsg)
+	w.say("and again")
+	w.drain()
+	if err := w.app.Chat.Tick(w.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if w.model.count() != 1 {
+		t.Fatalf("model calls = %d, want none while the budget is held", w.model.count())
+	}
+	const held = "held for calls whose cost is not yet known"
+	notices := w.by(chat.System, chat.KindNotice)
+	if len(notices) != 1 || !strings.Contains(notices[0].Text(), "Replies are paused") || !strings.Contains(notices[0].Text(), held) {
+		t.Fatalf("notices = %+v, want one saying replies are paused for money held by unknown calls", notices)
+	}
+	waiting := w.command("/waiting").Text()
+	if !strings.Contains(waiting, "chat paused by budget: LLM budget exhausted") || !strings.Contains(waiting, held) {
+		t.Fatalf("/waiting = %q, want a line for the chat paused by budget", waiting)
+	}
+	if status := w.command("/status").Text(); !strings.Contains(status, "1 paused by budget") {
+		t.Fatalf("/status = %q, want the budget pause counted", status)
+	}
+}
+
 func TestFailedTurnSaysWhatHappened(t *testing.T) {
 	w := newWorld(t)
 	w.model.reply = func(llm.Request) (llm.Message, error) { return llm.Message{}, errors.New("connection refused") }

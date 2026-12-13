@@ -15,7 +15,7 @@ the chat budget is used up:
 | Command | |
 |---|---|
 | `/jobs`, `/jobs recurring`, `/jobs projects` | your jobs by name: how often each runs, what it does next and when |
-| `/approvals` (or `/waiting`) | what waits for your decision, each with the command that decides it |
+| `/approvals` (or `/waiting`) | what waits for your decision, each with the command that decides it, and any job (the chat included) paused because its budget is used up |
 | `/status`, `/show <job>`, `/usage` | what is going on, one job in detail, spend |
 | `/approve <n>`, `/reject <n>` | decide a card (the number shown on it) |
 | `/answer <n> <text>` | answer a question a task asked you |
@@ -28,7 +28,10 @@ the chat budget is used up:
 
 The conversation is answered by a built-in assignment, the **chat** (`agentd status` shows it
 as built in). It has its own budget, 5 USD per 30 days, so talking never spends a project's money;
-change it with `agentd policy <chat-id> policy.md`. By default it may only read agentd's
+change it with `agentd policy <chat-id> policy.md`. A model call that fails without being billed
+(no API key, or a request the provider rejects) holds none of it; one that fails in a way that may
+have been billed (a timeout, a dropped connection, a server error) holds its worst-case cost until
+the 30 days pass it. When the budget is used up, replies pause with a notice saying why. By default it may only read agentd's
 records, draft proposals, pass on your messages and pause; giving it more tools (mail, web, MCP)
 means text it reads in projects could reach those tools, so do that deliberately.
 

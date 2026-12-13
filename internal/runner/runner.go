@@ -310,7 +310,7 @@ func (r *Runner) execute(parent context.Context, lease tasks.Lease) error {
 		}
 		resp, streamed, err := r.complete(ctx, task, provider, req)
 		if err != nil {
-			if merr := r.markReservation(context.WithoutCancel(ctx), r.DB, res.id, "unknown"); merr != nil {
+			if merr := r.markFailed(context.WithoutCancel(ctx), r.DB, res.id, err); merr != nil {
 				err = errors.Join(err, merr)
 			}
 			if ctx.Err() == nil && !streamed {

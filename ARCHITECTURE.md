@@ -586,12 +586,16 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   that never ends) stays blocked until a person resolves it. Safer than a duplicate, but it needs
   attention: `agentd status` lists it.
 - **Budget overshoot is one call.** Before each model call the runner reserves the provider's
-  worst-case cost (prompt bytes / 2 as input tokens, plus the full max-tokens output). While another
-  call's reservation is open, a call that would not fit waits. When nothing is in flight, one call
-  may start as long as spend is under the cap, so the cap can be exceeded by at most that one call.
-  A call that errors keeps its reservation (status `unknown`) until the budget window rolls past
-  it, because the provider may have billed it. A server-side fallback to a pricier model is not in
-  the estimate. Ollama reports no cost and reserves nothing.
+  worst-case cost (prompt bytes / 2 as input tokens, plus the full max-tokens output). A call that
+  would not fit waits only while another task's call is in progress (a `reserved` row of a task
+  that holds a live lease), because that reservation settles soon. Otherwise one call may start as
+  long as spend plus held reservations is under the cap, so the cap can be exceeded by at most that
+  one call; at the cap the assignment is paused by budget with the reason. A call that provably
+  cost nothing (never sent, or rejected by the provider with a 4xx) is settled at $0 with no usage
+  row. Any other call that errors keeps its reservation (status `unknown`) until the budget window
+  rolls past it, because the provider may have billed it, and `unknown` counts as spend. A
+  server-side fallback to a pricier model is not in the estimate. Ollama reports no cost and
+  reserves nothing.
 - **In-flight model calls.** An emergency stop does not cancel a model request already in progress;
   its tool calls will not run.
 - **Long runs are summarised, not unbounded.** Past 200 KB of request (one threshold for every

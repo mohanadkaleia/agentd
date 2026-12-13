@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 )
 
 type Role string
@@ -95,3 +96,22 @@ type Delta struct {
 type Streamer interface {
 	Stream(ctx context.Context, req Request, emit func(Delta)) (Response, error)
 }
+
+// ErrNotBilled matches an error from a model call that provably cost nothing: the request
+// was never sent, or the provider rejected it without running the model.
+var ErrNotBilled = errors.New("model call not billed")
+
+// NotBilled marks err as from a call that cost nothing. Its text is err's, unchanged, and
+// errors.Is matches both err's chain and ErrNotBilled.
+func NotBilled(err error) error {
+	if err == nil {
+		return nil
+	}
+	return notBilled{err}
+}
+
+type notBilled struct{ err error }
+
+func (e notBilled) Error() string        { return e.err.Error() }
+func (e notBilled) Unwrap() error        { return e.err }
+func (e notBilled) Is(target error) bool { return target == ErrNotBilled }
