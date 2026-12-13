@@ -3,6 +3,7 @@ package anthropic
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptrace"
@@ -58,7 +59,15 @@ type maybeBilledKey struct{}
 // meter records in the call's context whether an attempt of the call may have been billed:
 // any response but a 4xx, or a failure after the request was written. A 4xx is a rejection
 // before the model runs, and a request never written never reached the provider; both cost nothing.
+//
+// meter also refuses to send a request that carries no credentials: adding any middleware
+// disables the SDK's own no-credentials check. It runs innermost, after any credential
+// middleware, so it must stay the last option in New. A caller transport that adds
+// credentials below the middleware layer is not supported; agentd does not do that.
 func meter(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+	if req.Header.Get("X-Api-Key") == "" && req.Header.Get("Authorization") == "" {
+		return nil, errors.New("no API key or auth token is configured")
+	}
 	billed, ok := req.Context().Value(maybeBilledKey{}).(*atomic.Bool)
 	if !ok {
 		return next(req)

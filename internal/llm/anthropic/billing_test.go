@@ -49,13 +49,10 @@ func hijack(t *testing.T, write string) http.HandlerFunc {
 	}
 }
 
-// keyless answers 401, as the API does, to a request that carries no credentials.
-func keyless(t *testing.T) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Api-Key") != "" || r.Header.Get("Authorization") != "" {
-			t.Errorf("a request without configured credentials carried some")
-		}
-		apiError(401)(w, r)
+// unreachable fails the test if a request reaches the server.
+func unreachable(t *testing.T) http.HandlerFunc {
+	return func(http.ResponseWriter, *http.Request) {
+		t.Errorf("a request without credentials was sent")
 	}
 }
 
@@ -90,9 +87,10 @@ func TestFailedCallIsNotBilledOnlyWhenItProvablyCostNothing(t *testing.T) {
 		retries   int
 		timeout   time.Duration
 		notBilled bool
+		unsent    bool // the adapter refuses the call before sending it
 	}{
-		{name: "no credentials", handler: keyless(t), noKey: true, notBilled: true},
-		{name: "no credentials, streamed", handler: keyless(t), noKey: true, stream: true, notBilled: true},
+		{name: "no credentials", handler: unreachable(t), noKey: true, notBilled: true, unsent: true},
+		{name: "no credentials, streamed", handler: unreachable(t), noKey: true, stream: true, notBilled: true, unsent: true},
 		{name: "connection refused", refused: true, notBilled: true},
 		{name: "connection refused, streamed", refused: true, stream: true, notBilled: true},
 		{name: "400", handler: apiError(400), notBilled: true},
@@ -180,6 +178,12 @@ func TestFailedCallIsNotBilledOnlyWhenItProvablyCostNothing(t *testing.T) {
 				t.Fatalf("marking the error changed its text: %q vs %q", err, errors.Unwrap(err))
 			}
 			want := int32(tc.retries + 1)
+			if tc.unsent {
+				want = 0
+				if !strings.Contains(err.Error(), "no API key or auth token") {
+					t.Fatalf("err = %q, want it to name the missing credentials", err)
+				}
+			}
 			if tc.handler != nil && tc.timeout == 0 && sent.Load() != want {
 				t.Fatalf("requests sent = %d, want %d", sent.Load(), want)
 			}
@@ -201,5 +205,55 @@ func TestCallCancelledBeforeSendingIsNotBilled(t *testing.T) {
 	_, err := p.Complete(ctx, llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}}})
 	if !errors.Is(err, llm.ErrNotBilled) || !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want a cancelled call marked not billed", err)
+	}
+}
+
+func TestRequestWithOtherCredentialsIsSent(t *testing.T) {
+	cases := []struct {
+		name string
+		env  bool
+		opt  option.RequestOption
+	}{
+		{name: "auth token option", opt: option.WithAuthToken("t")},
+		{name: "auth token in the environment", env: true},
+		{name: "outer credential middleware", opt: option.WithMiddleware(
+			func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+				req.Header.Set("Authorization", "Bearer t")
+				return next(req)
+			})},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_PROFILE",
+				"ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_IDENTITY_TOKEN_FILE",
+				"ANTHROPIC_IDENTITY_TOKEN", "ANTHROPIC_BASE_URL"} {
+				unsetenv(t, k)
+			}
+			t.Setenv("ANTHROPIC_CONFIG_DIR", t.TempDir())
+			if tc.env {
+				t.Setenv("ANTHROPIC_AUTH_TOKEN", "t")
+			}
+			var sent atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sent.Add(1)
+				if r.Header.Get("Authorization") != "Bearer t" {
+					t.Errorf("Authorization = %q, want the configured token", r.Header.Get("Authorization"))
+				}
+				apiError(401)(w, r)
+			}))
+			defer srv.Close()
+			opts := []option.RequestOption{option.WithBaseURL(srv.URL), option.WithMaxRetries(0)}
+			if tc.opt != nil {
+				opts = append(opts, tc.opt)
+			}
+			_, err := New(Config{Options: opts}).Complete(context.Background(),
+				llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: "hi"}}})
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if sent.Load() != 1 {
+				t.Fatalf("requests sent = %d, want 1 (err: %v)", sent.Load(), err)
+			}
+		})
 	}
 }
