@@ -71,6 +71,12 @@ func (c *clock) now() time.Time {
 	return time.Now().Add(c.offset)
 }
 
+func (c *clock) skip(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.offset += d
+}
+
 // phone records the notifications delivered to the owner's phone.
 type phone struct {
 	mu  sync.Mutex
@@ -236,9 +242,11 @@ func (j *journey) until(what string, done func() bool) {
 
 // skip moves agentd's clock forward, as if d passed.
 func (j *journey) skip(d time.Duration) {
-	j.clock.mu.Lock()
-	defer j.clock.mu.Unlock()
-	j.clock.offset += d
+	j.t.Helper()
+	j.until("no task running", func() bool {
+		return j.count(`SELECT COUNT(*) FROM tasks WHERE status = 'running'`) == 0
+	})
+	j.clock.skip(d)
 }
 
 // decide approves or rejects a card from the thread, as its buttons do.

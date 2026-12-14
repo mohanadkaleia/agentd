@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,13 +104,12 @@ func reminderTurn(owner string, req llm.Request) llm.Message {
 // pauses it from the chat, and is not reminded again however many days pass.
 func TestReminder(t *testing.T) {
 	t.Parallel()
-	var fired atomic.Int64
 	j := start(t, reminderTurn, func(req llm.Request) llm.Message {
 		if _, afterTool := chattest.LastTool(req); afterTool {
 			return llm.Message{Content: "Reminded the owner."}
 		}
 		return chattest.Call("n", "notify", map[string]any{"severity": "attention", "title": "Water the plants",
-			"body": "Time to water the plants.", "dedup_key": fmt.Sprintf("plants-%d", fired.Add(1))})
+			"body": "Time to water the plants.", "dedup_key": "plants"})
 	})
 	sent := j.say("Please remind me every day to water the plants.")
 	card := j.await("the reminder's proposal card", func(m chat.Message) bool {
