@@ -553,7 +553,7 @@ func (a *App) describeProfile(args json.RawMessage) (string, string) {
 	if err != nil {
 		now = "(could not be read)"
 	}
-	return "Owner profile", "Replaces your owner profile. Used from the next conversation on.\nNow: " + quoted(now) + "\nAfter: " + quoted(in.Profile)
+	return "Owner profile", "Replaces your owner profile. Used from the next reply on.\nNow: " + quoted(now) + "\nAfter: " + quoted(in.Profile)
 }
 
 // profileChangedSince reports whether the owner profile was set after an action was

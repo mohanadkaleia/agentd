@@ -338,15 +338,12 @@ func quotedJob(name string) string {
 
 const situationLimit = 6 << 10
 
-// situation says what this agentd is connected to and which model replies, then lists each
-// live assignment with its next expected step, what is waiting on the owner, and whether the
-// emergency stop is set. Assignments that keep their data on this machine show only their
+// situation says whether the emergency stop is set, what is waiting on the owner, which
+// model replies and what this agentd is connected to, then lists each live assignment with
+// its next expected step. Assignments that keep their data on this machine show only their
 // name and status when the turn's model is not local.
 func (s *Service) situation(ctx context.Context, local bool, model string, chat policy.Policy) (string, error) {
 	var b strings.Builder
-	if err := s.about(ctx, &b, local, model, chat); err != nil {
-		return "", err
-	}
 	var reason sql.NullString
 	err := s.DB.QueryRowContext(ctx, `SELECT value FROM system_state WHERE key = 'halted'`).Scan(&reason)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -372,6 +369,9 @@ func (s *Service) situation(ctx context.Context, local bool, model string, chat 
 		return "", err
 	}
 	b.WriteString(decided)
+	if err := s.about(ctx, &b, local, model, chat); err != nil {
+		return "", err
+	}
 	rows, err := s.DB.QueryContext(ctx, `SELECT id, kind, name, status, policy_json FROM assignments
 		WHERE builtin IS NULL AND status IN ('active', 'paused') ORDER BY created_at, id`)
 	if err != nil {
@@ -424,8 +424,9 @@ func (s *Service) situation(ctx context.Context, local bool, model string, chat 
 }
 
 // about writes the "About this agentd" lines: the turn's model, what is connected, and the
-// tools jobs can be given and this conversation may call. Every name is a registered tool
-// name or a stored MCP server name, printed through tools.Flat.
+// tools jobs can be given and this conversation may call. MCP tools are counted per server,
+// not named, so the block grows with servers rather than tools. Every name is a registered
+// tool name or a stored MCP server name, printed through tools.Flat.
 func (s *Service) about(ctx context.Context, b *strings.Builder, local bool, model string, chat policy.Policy) error {
 	where := "cloud"
 	if local {
@@ -434,9 +435,21 @@ func (s *Service) about(ctx context.Context, b *strings.Builder, local bool, mod
 	fmt.Fprintf(b, "About this agentd:\n- Model for this reply: %s (%s)\n", tools.Flat(model), where)
 	var jobTools, chatTools []string
 	gmail := false
+	type count struct{ all, unaccepted int }
+	mcpTools := map[string]count{}
 	for name, t := range s.Runner.Tools {
 		gmail = gmail || strings.HasPrefix(name, "gmail_")
-		if _, restricted := t.(tools.Restricted); !restricted {
+		_, pinned := t.(tools.Pinned)
+		_, restricted := t.(tools.Restricted)
+		switch server, _, remote := strings.Cut(name, "__"); {
+		case pinned && remote:
+			c := mcpTools[server]
+			c.all++
+			if _, ok := tools.Offer(t); !ok {
+				c.unaccepted++
+			}
+			mcpTools[server] = c
+		case !restricted:
 			jobTools = append(jobTools, tools.Flat(name))
 		}
 		if chat.Offers(name) && tools.Permits(t, ChatKey) {
@@ -464,7 +477,14 @@ func (s *Service) about(ctx context.Context, b *strings.Builder, local bool, mod
 			rows.Close()
 			return fmt.Errorf("read MCP servers: %w", err)
 		}
-		servers = append(servers, fmt.Sprintf("%s (%s)", tools.Flat(name), tools.Flat(state)))
+		detail := "no tools"
+		if c := mcpTools[name]; c.all > 0 {
+			detail = fmt.Sprintf("%d tools", c.all)
+			if c.unaccepted > 0 {
+				detail += fmt.Sprintf(", %d not accepted", c.unaccepted)
+			}
+		}
+		servers = append(servers, fmt.Sprintf("%s (%s; %s)", tools.Flat(name), tools.Flat(state), detail))
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -473,7 +493,11 @@ func (s *Service) about(ctx context.Context, b *strings.Builder, local bool, mod
 	if len(servers) == 0 {
 		servers = []string{"none (owner adds one with `agentd mcp add`)"}
 	}
-	fmt.Fprintf(b, "- MCP servers: %s\n", strings.Join(servers, ", "))
+	names := ""
+	if len(mcpTools) > 0 {
+		names = "; list_tools names them"
+	}
+	fmt.Fprintf(b, "- MCP servers: %s%s\n", strings.Join(servers, ", "), names)
 	slices.Sort(jobTools)
 	slices.Sort(chatTools)
 	fmt.Fprintf(b, "- Tools jobs can be given: %s\n", orNone(jobTools))

@@ -47,7 +47,7 @@ func profileCommand(ctx context.Context, db *sql.DB, args []string, in io.Reader
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("save owner profile: %w", err)
 	}
-	_, err = fmt.Fprintln(out, "Profile saved. The chat uses it from the next conversation on.")
+	_, err = fmt.Fprintln(out, "Profile saved. The chat uses it from its next reply.")
 	return err
 }
 

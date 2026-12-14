@@ -3,6 +3,7 @@ package chat_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -25,6 +26,17 @@ func (n namedTool) Execute(context.Context, tools.Invocation) (tools.Result, err
 }
 func (n namedTool) Reconcile(context.Context, tools.Invocation) (tools.Result, tools.Finding, error) {
 	return tools.Result{}, tools.NotHappened, nil
+}
+
+// mcpTool stands in for an MCP server's tool: pinned, and offered only once accepted.
+type mcpTool struct {
+	namedTool
+	accepted bool
+}
+
+func (m mcpTool) Pin() (string, string) { return "hash", "" }
+func (m mcpTool) Offer() (llm.ToolDefinition, bool) {
+	return m.Definition(), m.accepted
 }
 
 // opening runs one turn and returns what the model was sent.
@@ -54,7 +66,8 @@ func TestOpeningNamesModelAndConnections(t *testing.T) {
 		name    string
 		tools   []string
 		phone   bool
-		mcp     bool
+		mcp     []mcpTool
+		project bool
 		want    []string
 		notWant []string
 	}{
@@ -64,10 +77,15 @@ func TestOpeningNamesModelAndConnections(t *testing.T) {
 				"Phone notifications: off (owner sets it up with `agentd ntfy setup`)",
 				"MCP servers: none (owner adds one with `agentd mcp add`)"},
 			notWant: []string{"Gmail: connected", "web_read"}},
-		{name: "gmail, web, phone and an MCP server", tools: []string{"gmail_search", "web_read"}, phone: true, mcp: true,
-			want: []string{"Gmail: connected", "Phone notifications: on", "MCP servers: notes (connected)",
+		{name: "gmail, web, phone and an MCP server", tools: []string{"gmail_search", "web_read"}, phone: true,
+			mcp: []mcpTool{{namedTool{"notes__a"}, true}, {namedTool{"notes__b"}, false}},
+			want: []string{"Gmail: connected", "Phone notifications: on",
+				"MCP servers: notes (connected; 2 tools, 1 not accepted); list_tools names them\n",
 				"Tools jobs can be given: ask_owner, await_workers, delegate, gmail_search, notify, schedule_followup, send, task_events, update_state, web_read\n"},
-			notWant: []string{"not connected", "MCP servers: none"}},
+			notWant: []string{"not connected", "MCP servers: none", "notes__"}},
+		{name: "many MCP tools leave room for the assignments", mcp: manyTools(400), project: true,
+			want:    []string{"MCP servers: notes (connected; 400 tools); list_tools names them\n", `project "refund"`},
+			notWant: []string{"(more assignments not shown)", "notes__"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -75,10 +93,19 @@ func TestOpeningNamesModelAndConnections(t *testing.T) {
 				w.app.Runner.Tools[name] = namedTool{name}
 			}
 			w.app.Chat.Phone = c.phone
-			if c.mcp {
+			for _, m := range c.mcp {
+				w.app.Runner.Tools[m.name] = m
+			}
+			if len(c.mcp) > 0 {
 				w.exec(`INSERT INTO mcp_servers (server, seen_at, state) VALUES ('notes', 1, 'connected')`)
 			}
+			if c.project {
+				w.project("refund", policy.Policy{})
+			}
 			system, situation, _ := w.opening("connect my gmail")
+			if waiting, about := strings.Index(situation, "Waiting on the owner"), strings.Index(situation, "About this agentd"); waiting < 0 || about < waiting {
+				t.Errorf("the About block comes before what waits on the owner:\n%s", situation)
+			}
 			if !strings.Contains(system, "agentd gmail auth") {
 				t.Fatalf("system prompt has no reference:\n%s", system)
 			}
@@ -100,6 +127,14 @@ func TestOpeningNamesModelAndConnections(t *testing.T) {
 			}
 		})
 	}
+}
+
+func manyTools(n int) []mcpTool {
+	out := make([]mcpTool, n)
+	for i := range out {
+		out[i] = mcpTool{namedTool{fmt.Sprintf("notes__a_tool_with_a_rather_long_descriptive_name_%03d", i)}, true}
+	}
+	return out
 }
 
 func TestCallMeBossBecomesAProfileThatANewConversationUses(t *testing.T) {

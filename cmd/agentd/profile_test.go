@@ -24,6 +24,9 @@ func TestProfileSetThenPrint(t *testing.T) {
 	if err := profileCommand(ctx, db, []string{"set", "-"}, strings.NewReader("Call me Boss.\nTime zone: Europe/Berlin\n"), &out); err != nil {
 		t.Fatal(err)
 	}
+	if out.String() != "Profile saved. The chat uses it from its next reply.\n" {
+		t.Fatalf("set = %q", out.String())
+	}
 	out.Reset()
 	if err := profileCommand(ctx, db, nil, nil, &out); err != nil || out.String() != "Call me Boss.\nTime zone: Europe/Berlin\n" {
 		t.Fatalf("profile = %q, %v", out.String(), err)

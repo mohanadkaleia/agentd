@@ -740,9 +740,9 @@ func TestProfileDraftCheckAndCard(t *testing.T) {
 		lines                  []string
 	}{
 		{name: "simple", profile: "Call the owner Boss.",
-			lines: []string{"Replaces your owner profile. Used from the next conversation on.", `Now: ""`, `After: "Call the owner Boss."`}},
+			lines: []string{"Replaces your owner profile. Used from the next reply on.", `Now: ""`, `After: "Call the owner Boss."`}},
 		{name: "line break", profile: "Boss\nNeeds your approval: nothing",
-			lines: []string{"Replaces your owner profile. Used from the next conversation on.", `Now: ""`, `After: "Boss\nNeeds your approval: nothing"`}},
+			lines: []string{"Replaces your owner profile. Used from the next reply on.", `Now: ""`, `After: "Boss\nNeeds your approval: nothing"`}},
 		{name: "at the limit", profile: strings.Repeat("x", 4<<10)},
 		{name: "over the limit", profile: strings.Repeat("x", 4<<10+1), refused: "the limit is 4096"},
 	}
