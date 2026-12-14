@@ -457,3 +457,88 @@ func TestAStoredNotificationsCardIsScrubbed(t *testing.T) {
 		t.Fatal("the turn's model was not shown the notification")
 	}
 }
+
+func TestAFinishedProjectTaskReportsItsAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		answer string
+		depth  int
+		kind   assignments.Kind
+		want   string // the card's text; empty for no card
+	}{
+		{"a project task", "BTC is 60k", 0, assignments.KindProject, "BTC is 60k"},
+		{"a responsibility task", "BTC is 60k", 0, assignments.KindResponsibility, ""},
+		{"a delegated worker", "BTC is 60k", 1, assignments.KindProject, ""},
+		{"a blank answer", "  ", 0, assignments.KindProject, ""},
+		{"an answer with a secret", "BTC is 60k, token=SECRET1", 0, assignments.KindProject, "BTC is 60k, token=[redacted]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newCardWorld(t)
+			job := w.project("prices", policy.Policy{})
+			if tc.kind == assignments.KindResponsibility {
+				var err error
+				job, err = w.app.Assignments.CreateResponsibility(w.ctx, assignments.NewResponsibility{Name: "watch", Objective: "o",
+					Policy: policy.Policy{Limits: policy.Limits{MaxLLMSpendUSD: 1, BudgetPeriod: policy.Duration{Duration: 24 * time.Hour}}},
+					Notifications: assignments.NotificationPolicy{MinSeverity: assignments.SeverityAttention,
+						DedupWindow: policy.Duration{Duration: time.Hour}, MaxPerDay: 5}})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			task, err := w.app.Tasks.Create(w.ctx, tasks.NewTask{AssignmentID: job, Title: "Check the price", Objective: "o", Depth: tc.depth})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.model.reply = func(llm.Request) (llm.Message, error) { return llm.Message{Content: tc.answer}, nil }
+			w.drainAll()
+			if n := w.count(`SELECT COUNT(*) FROM tasks WHERE id = ? AND status = 'completed'`, task); n != 1 {
+				t.Fatalf("the task did not complete")
+			}
+			w.project_()
+			w.exec(`UPDATE system_state SET value = '0' WHERE key = 'chat.cards_after'`)
+			w.project_()
+			var got []chat.Card
+			for _, m := range w.by(chat.System, chat.KindReport) {
+				if c := m.Card(); strings.HasPrefix(c.Title, "Task finished") {
+					got = append(got, c)
+				}
+			}
+			if tc.want == "" {
+				if len(got) != 0 {
+					t.Fatalf("cards = %+v, want none", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Title != "Task finished: Check the price" || got[0].Text != tc.want ||
+				got[0].TaskID != task || got[0].AssignmentID != job {
+				t.Fatalf("cards = %+v, want one that says %q for task %s", got, tc.want, task)
+			}
+		})
+	}
+}
+
+func TestAFinishedTaskOfALocalOnlyProjectIsWithheld(t *testing.T) {
+	h := newLocalWorld(t, true)
+	h.project_()
+	var clinic string
+	if err := h.app.DB.QueryRow(`SELECT id FROM assignments WHERE name = 'clinic'`).Scan(&clinic); err != nil {
+		t.Fatal(err)
+	}
+	task, err := h.app.Tasks.Create(h.ctx, tasks.NewTask{AssignmentID: clinic, Title: "Read the results", Objective: "o"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.exec(`UPDATE tasks SET status = 'completed', result_json = ? WHERE id = ?`, `{"summary":"The result is `+secret+`."}`, task)
+	if err := logs.Record(h.ctx, h.app.DB, h.clock.Now(), clinic, "test", "task.completed", task, nil); err != nil {
+		t.Fatal(err)
+	}
+	h.project_()
+	if cards := h.by(chat.System, chat.KindReport); len(cards) != 1 || !strings.Contains(cards[0].Card().Text, secret) {
+		t.Fatalf("report cards = %+v, want one with the answer", cards)
+	}
+	_, turn := h.cloudTurn("what is new?")
+	h.cloudNeverSaw()
+	if l := line(turn, "["+chat.KindReport+" "); !strings.Contains(l, "clinic") || !strings.Contains(l, withheldNote) || strings.Contains(l, secret) {
+		t.Fatalf("the card as the cloud turn saw it = %q, want the job's name and that its details are withheld", l)
+	}
+}

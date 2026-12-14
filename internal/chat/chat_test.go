@@ -930,3 +930,25 @@ func TestStoredSummaryIsScrubbed(t *testing.T) {
 		}
 	}
 }
+
+func TestAnEmptyReplyLeavesANotice(t *testing.T) {
+	w := newWorld(t)
+	w.model.reply = func(llm.Request) (llm.Message, error) { return llm.Message{Content: " "}, nil }
+	w.say("what is the BTC price?")
+	w.drain()
+	if replies := w.by(chat.Agent, chat.KindText); len(replies) != 0 {
+		t.Fatalf("an empty reply was stored as a reply: %+v", replies)
+	}
+	notices := w.by(chat.System, chat.KindNotice)
+	if len(notices) != 1 || !strings.Contains(notices[0].Text(), "without a reply") {
+		t.Fatalf("notices = %+v", notices)
+	}
+	w.model.reply = nil
+	w.say("hello?")
+	w.drain()
+	for _, m := range w.model.last().Messages {
+		if m.Role == llm.RoleAssistant && strings.TrimSpace(m.Content) == "" && len(m.ToolCalls) == 0 {
+			t.Fatalf("the next turn sent the model an empty assistant message: %+v", w.model.last().Messages)
+		}
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -682,5 +683,49 @@ func TestPolicyDraftWithALineBreakReachesNoCard(t *testing.T) {
 	}
 	if got := w.assignment(clinic); got.Policy.Limits.MaxLLMSpendUSD != 0.1 || len(got.Policy.Models.Allowed) != 0 {
 		t.Fatalf("policy after a refused edit = %+v, want it unchanged", got.Policy)
+	}
+}
+
+func TestFailedDraftsBeforeOneThatWorkedAreCounted(t *testing.T) {
+	w := newCardWorld(t)
+	bad := refundSpec()
+	delete(bad["spec"].(map[string]any), "completion")
+	badArgs, _ := json.Marshal(bad)
+	goodArgs, _ := json.Marshal(refundSpec())
+	w.model.reply = func(req llm.Request) (llm.Message, error) {
+		results := 0
+		for _, m := range req.Messages {
+			if m.Role == llm.RoleTool {
+				results++
+			}
+		}
+		switch {
+		case results < 2:
+			return llm.Message{ToolCalls: []llm.ToolCall{{ID: "p" + strconv.Itoa(results), Name: "propose_assignment", Arguments: badArgs}}}, nil
+		case results == 2:
+			return llm.Message{ToolCalls: []llm.ToolCall{{ID: "p2", Name: "propose_assignment", Arguments: goodArgs}}}, nil
+		}
+		return llm.Message{Content: "The proposal is ready."}, nil
+	}
+	w.say("refund please")
+	w.drain()
+	w.project_()
+	if cards := w.by(chat.System, chat.KindProposal); len(cards) != 1 {
+		t.Fatalf("proposal cards = %+v", cards)
+	}
+	notices := w.by(chat.System, chat.KindNotice)
+	if len(notices) != 1 || !strings.Contains(notices[0].Text(), "2 draft attempt(s) failed") ||
+		!strings.Contains(notices[0].Text(), "completion criterion") {
+		t.Fatalf("notices = %+v", notices)
+	}
+	if r := w.command("/approve 1"); w.failed(r) {
+		t.Fatal(r.Text())
+	}
+	w.drain()
+	if replies := w.by(chat.Agent, chat.KindText); len(replies) != 1 {
+		t.Fatalf("the turn did not finish after the approval: %+v", replies)
+	}
+	if n := len(w.by(chat.System, chat.KindNotice)); n != 1 {
+		t.Fatalf("the finished turn counted its failed drafts again: %d notices", n)
 	}
 }

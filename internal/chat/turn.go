@@ -514,29 +514,38 @@ func orNone(names []string) string {
 
 // Released records the end of a turn in the conversation, in the transaction that ends
 // the task: the reply when it completed, a plain explanation when it failed or was
-// stopped. The next queued turn starts. It is installed as tasks.Store.OnRelease.
+// stopped. The next queued turn starts. A turn that parks on a draft it made says how many
+// drafts failed before it. It is installed as tasks.Store.OnRelease.
 func (s *Service) Released(ctx context.Context, tx *sql.Tx, r tasks.Released) error {
-	if !tasks.Terminal(r.Status) {
+	if !tasks.Terminal(r.Status) && r.Status != tasks.WaitingApproval {
 		return nil
 	}
 	var conv string
 	err := tx.QueryRowContext(ctx, `SELECT conversation_id FROM conversation_messages WHERE turn_task_id = ? LIMIT 1`, r.TaskID).Scan(&conv)
-	if errors.Is(err, sql.ErrNoRows) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows) && r.Status == tasks.WaitingApproval:
+		return nil
+	case errors.Is(err, sql.ErrNoRows):
 		return s.summaryReleased(ctx, tx, r)
-	}
-	if err != nil {
+	case err != nil:
 		return err
+	case r.Status == tasks.WaitingApproval:
+		defer s.changed()
+		return s.checkDrafts(ctx, tx, conv, r.TaskID, "", false)
 	}
 	now := s.Now()
 	m := Message{ID: newID(), ConversationID: conv, TurnTaskID: r.TaskID, CreatedAt: now}
 	operation := "chat.turn_completed"
+	var res struct {
+		Summary string `json:"summary"`
+	}
 	switch r.Status {
 	case tasks.Completed:
-		var res struct {
-			Summary string `json:"summary"`
-		}
-		_ = json.Unmarshal(r.Result, &res) // a result without a summary posts an empty reply rather than losing the turn
+		_ = json.Unmarshal(r.Result, &res) // a result without a summary gets the empty-reply notice rather than losing the turn
 		m.Author, m.Kind, m.Body = Agent, KindText, body(res.Summary)
+		if strings.TrimSpace(res.Summary) == "" {
+			m.Author, m.Kind, m.Body = System, KindNotice, body(emptyReply)
+		}
 	case tasks.Cancelled:
 		m.Author, m.Kind, m.Body = System, KindNotice, body("Stopped. Your messages are kept; send another when you are ready.")
 		operation = "chat.turn_cancelled"
@@ -565,7 +574,7 @@ func (s *Service) Released(ctx context.Context, tx *sql.Tx, r tasks.Released) er
 	}
 	defer s.changed()
 	if r.Status == tasks.Completed {
-		if err := s.checkDrafts(ctx, tx, conv, r.TaskID, m.Text()); err != nil {
+		if err := s.checkDrafts(ctx, tx, conv, r.TaskID, res.Summary, true); err != nil {
 			return err
 		}
 		return s.maybeSummarize(ctx, tx, r.AssignmentID, conv)
@@ -573,9 +582,13 @@ func (s *Service) Released(ctx context.Context, tx *sql.Tx, r tasks.Released) er
 	return nil
 }
 
-// checkDrafts adds a notice when every draft a turn tried failed, so a reply that talks
-// about a proposal cannot leave the owner looking for a card that does not exist.
-func (s *Service) checkDrafts(ctx context.Context, tx *sql.Tx, conv, turn, reply string) error {
+const emptyReply = "The model finished without a reply. Ask again."
+
+// checkDrafts adds a notice when drafts a turn tried failed: when some failed before one
+// worked, so the failed attempts leave a trace, and, once the turn is done, when every one
+// failed, so a reply that talks about a proposal cannot leave the owner looking for a card
+// that does not exist. A turn gets one such notice: the notice's reference is the turn.
+func (s *Service) checkDrafts(ctx context.Context, tx *sql.Tx, conv, turn, reply string, done bool) error {
 	rows, err := tx.QueryContext(ctx, `SELECT tool_name, status, COALESCE(json_extract(result_json, '$.error'), '')
 		FROM actions WHERE task_id = ? AND tool_name LIKE 'propose\_%' ESCAPE '\' ORDER BY created_at`, turn)
 	if err != nil {
@@ -596,15 +609,25 @@ func (s *Service) checkDrafts(ctx context.Context, tx *sql.Tx, conv, turn, reply
 		}
 	}
 	rows.Close()
-	if err := rows.Err(); err != nil || drafted {
+	if err := rows.Err(); err != nil {
 		return err
 	}
-	if len(failures) == 0 {
+	var text string
+	switch {
+	case drafted && len(failures) == 0:
+		return nil
+	case drafted:
+		text = fmt.Sprintf("%d draft attempt(s) failed before this proposal; the last: %s.", len(failures), failures[len(failures)-1])
+	case !done:
+		return nil
+	case len(failures) == 0:
 		return s.checkClaims(ctx, tx, conv, turn, reply)
+	default:
+		text = "No proposal was created, so there is nothing to approve. " + strings.Join(failures, "; ") +
+			". Ask again, or describe the change differently."
 	}
 	_, err = insert(ctx, tx, Message{ID: newID(), ConversationID: conv, Author: System, Kind: KindNotice, TurnTaskID: turn,
-		Body: body("No proposal was created, so there is nothing to approve. " + strings.Join(failures, "; ") +
-			". Ask again, or describe the change differently."), RefKind: "drafts", RefID: turn, CreatedAt: s.Now()})
+		Body: body(text), RefKind: "drafts", RefID: turn, CreatedAt: s.Now()})
 	return err
 }
 

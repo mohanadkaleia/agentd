@@ -212,6 +212,21 @@ func (s *Service) cardFor(ctx context.Context, e logs.Entry) (string, Card, stri
 		kind, c, conv, ok, err := report("Task blocked: "+title, tools.Scrub(cause), "retry")
 		c.TaskID = e.ObjectID
 		return kind, c, conv, ok, err
+	case e.Operation == "task.completed" && a.Kind == assignments.KindProject:
+		// A responsibility reports through notify under its notification policy; a delegated
+		// worker's answer goes to its parent, which reports.
+		var title, summary string
+		var depth int
+		if err := s.DB.QueryRowContext(ctx, `SELECT title, depth, COALESCE(json_extract(result_json, '$.summary'), '') FROM tasks WHERE id = ?`,
+			e.ObjectID).Scan(&title, &depth, &summary); err != nil {
+			return "", Card{}, "", false, err
+		}
+		if depth > 0 || strings.TrimSpace(summary) == "" {
+			return "", Card{}, "", false, nil
+		}
+		kind, c, conv, ok, err := report("Task finished: "+title, tools.Scrub(summary))
+		c.TaskID = e.ObjectID
+		return kind, c, conv, ok, err
 	case e.Operation == "action.needs_reconciliation":
 		var tool, resource, task string
 		if err := s.DB.QueryRowContext(ctx, `SELECT tool_name, resource, task_id FROM actions WHERE id = ?`, e.ObjectID).

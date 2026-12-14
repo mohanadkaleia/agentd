@@ -10,7 +10,8 @@ and JSON output.
 
 - **Cards** bring everything that needs you into the conversation: approvals, proposals,
   questions from tasks, notifications, blocked tasks, actions with an unknown outcome, completed
-  projects, and the emergency stop. Each decision card has a fixed number for `/approve <n>`.
+  projects, and the emergency stop. When a project's task finishes, its answer appears as a "Task
+  finished" card. Each decision card has a fixed number for `/approve <n>`.
 - **Notes**: `/tell <task or job> <text>` (or `agentd tell`) gives running work your words; it
   reads them at its next step.
 - **Questions**: a job whose policy allows `ask_owner` can ask you something and wait, using no

@@ -526,8 +526,9 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   stored, no model is called, and the conversation gets one notice saying why and what to run.
 - **Cards.** A projector in housekeeping reads the audit log after a saved cursor and writes cards
   into the conversation: approvals (numbered per conversation, with the exact arguments and hash),
-  notifications that were not suppressed, blocked tasks, actions with an unknown outcome, completed
-  projects, budget pauses, the emergency stop, and MCP servers that need sign-in or failed. It is
+  notifications that were not suppressed, blocked tasks, actions with an unknown outcome, finished
+  tasks of projects (a top-level task's summary, never a delegated worker's or a responsibility's,
+  which reports through `notify`), completed projects, budget pauses, the emergency stop, and MCP servers that need sign-in or failed. It is
   code only, so it works while halted and costs nothing, and replaying it adds no card. A card's
   status is read from its source each time the card is read, so a decided or expired approval never
   looks open. `Away` lists the cards a client has not seen, decisions first.
@@ -549,7 +550,9 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   a budget period added or shortened, a rate limit removed, raised or given a shorter window); a changed preference or tier is shown unmarked (invariant 29). The card compares the draft with the policy the job had when the draft was made, so an approved policy draft is refused, and nothing is applied, when that job's policy changed after it (by `agentd policy`, the API, another approved draft or an edit); the owner asks for a new draft. A profile draft replaces the whole profile, so it is refused the same way when the profile changed after the draft. Text a model wrote can add no line to a card, `/show` or the situation block: a string that is one line by nature (a job's name, a title, a description, a resource, a model id, a route or event source and kind, a criterion id, a pause reason) is refused where it enters (a draft's check, and `agentd create`, the API and an edit, which share the spec's validation; a worker's `delegate` and `notify` title; `agentd schedule -title` and `agentd route -title`) if it holds a control character, a line or paragraph separator or a bidi control (a route's match keys and values too). A job's name also cannot start or end with a space or have two in a row; one printed unquoted and compared exactly (a resource, model id, rate-limit key, source, kind or id) also cannot hold an invisible format character (a zero-width space, joiner or direction mark) or any space but one ordinary space between words. Text that may hold line breaks (an objective, a task or schedule instruction) is stored as written and shown on a card only inside quotes, after every line code wrote, with only quotes, backslashes and what could break or reorder a line escaped; resources, sources and kinds are quoted too. `/show`, `/jobs`, `/status`, `/waiting`, `agentd show`, the situation block and a new card's title print stored names, reasons, titles, questions and a task's waiting reason with line breaks, control characters and bidi controls replaced by spaces, so a title stored before it was refused still runs and prints on one line. `agentd notifications` and a task's step notes in `agentd show` print each notification and step on one line the same way, and the outbox flattens a notification title code built from model text (a blocked task's reason, a question) before it stores it; a phone alert's title is sent flattened too, and the chat model reads a notification's or report's text quoted. An `ask_owner` question and a `schedule_followup` reason are flattened this way rather than refused, and the follow-up's instruction keeps the reason as written. `/edit <n> <json>` (or `e` in the terminal) replaces a draft with the owner's
   own version, which takes effect at once, as `agentd create` would. An edited policy applies at once, and the reply lists what it changed with the marks a card shows, compared with the policy just before it applied; `agentd policy` prints the same lines. The reply is a detail of the edited job, so it is withheld from cloud turns while that job is local-only. `/approvals` names a draft by its card's title and number; from the CLI it says the card is in `agentd chat` or the web app. A turn that waits for a
   decision does not hold up the conversation, and when every draft in a turn failed, or a reply
-  talks about approving something that does not exist, the thread says so.
+  talks about approving something that does not exist, the thread says so. A turn whose drafts
+  failed before one worked says how many failed and the last cause once it waits on that draft, and
+  a turn that completes with no reply leaves a notice instead of an empty message.
 - **Talking to running work.** `/tell <task or assignment> <text>` gives a task the owner's words:
   a running or ready task reads them at its next step, a task waiting for an event is woken, one
   waiting for an approval reads them after the decision, a blocked one continues through `retry`,
@@ -576,8 +579,9 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   exactly approve/yes/reject/no to a card decide; "yes, send it" in a sentence is an ordinary message.
 - **`agentd chat` needs a running `serve`.** It writes the message to the database; nothing answers
   until agentd runs. The terminal shows whole replies; only the web app streams.
-- **Small local models draft poorly.** A turn whose drafts all failed, or that claims a proposal
-  that does not exist, gets a notice saying so, but the draft itself still depends on the model.
+- **Small local models draft poorly.** A turn whose drafts all failed, whose drafts failed before
+  one worked, that claims a proposal that does not exist, or that ends with no reply gets a notice
+  saying so, but the draft itself still depends on the model.
 
 - **Keychain scope.** Secrets (Gmail refresh token, optional Anthropic key) are stored with
   `/usr/bin/security`, which makes that tool their trusted reader. Any process running as the same
