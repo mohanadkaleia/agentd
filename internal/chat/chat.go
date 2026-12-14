@@ -56,6 +56,8 @@ type Service struct {
 	Now         func() time.Time
 	// PromptDir holds the owner's identity.md, which replaces the default identity; empty uses the default.
 	PromptDir string
+	// Phone is whether notifications reach the owner's phone; set once at startup.
+	Phone bool
 	// Wake tells the interactive worker in this process that a turn is ready.
 	Wake func()
 	// Edit applies an owner-edited version of a pending proposal (approval id, new arguments).
@@ -134,7 +136,7 @@ func (m Message) Text() string {
 }
 
 // ProposeTools draft changes the owner must approve; PauseTool narrows and runs at once.
-var ProposeTools = []string{"propose_assignment", "propose_policy", "propose_schedule", "propose_route", "propose_task", "propose_resume"}
+var ProposeTools = []string{"propose_assignment", "propose_policy", "propose_schedule", "propose_route", "propose_task", "propose_resume", "propose_profile"}
 
 const PauseTool = "pause_assignment"
 

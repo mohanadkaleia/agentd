@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"agentd/internal/policy"
+	"agentd/internal/runner"
 	"agentd/internal/state/system"
 	"agentd/internal/testutil"
 )
@@ -44,7 +46,7 @@ func TestSituationScrubsTheHaltReason(t *testing.T) {
 	if err := system.Halt(ctx, db, time.Now(), "owner", "token=EXAMPLE1"); err != nil {
 		t.Fatal(err)
 	}
-	got, err := (&Service{DB: db, Now: time.Now}).situation(ctx, false)
+	got, err := (&Service{DB: db, Now: time.Now, Runner: &runner.Runner{}}).situation(ctx, false, "m", policy.Policy{})
 	if err != nil {
 		t.Fatal(err)
 	}
