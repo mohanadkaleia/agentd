@@ -204,7 +204,7 @@ finished.
 | 0 | reply received, or message stored with `-no-wait` |
 | 1 | usage or local error, or a slash command refused |
 | 2 | agentd is not running |
-| 3 | the turn failed, was stopped, or is waiting (emergency stop, paused, out of budget) |
+| 3 | the turn failed, ended without a reply, was stopped, or is waiting (emergency stop, paused, out of budget) |
 | 4 | timed out waiting; the reply still arrives in the conversation |
 
 ## JSON lines (`-json`)
