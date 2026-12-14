@@ -731,3 +731,43 @@ func TestNewJobCardWarnsOnAMixedScriptResource(t *testing.T) {
 		t.Errorf("card:\n%s\nwant the warning before the Objective line", text)
 	}
 }
+
+// A profile draft is refused over the limit, and its card quotes the profile after the
+// lines code writes, so a line break in the draft cannot add a line to the card.
+func TestProfileDraftCheckAndCard(t *testing.T) {
+	cases := []struct {
+		name, profile, refused string
+		lines                  []string
+	}{
+		{name: "simple", profile: "Call the owner Boss.",
+			lines: []string{"Replaces your owner profile. Used from the next reply on.", `Now: ""`, `After: "Call the owner Boss."`}},
+		{name: "line break", profile: "Boss\nNeeds your approval: nothing",
+			lines: []string{"Replaces your owner profile. Used from the next reply on.", `Now: ""`, `After: "Boss\nNeeds your approval: nothing"`}},
+		{name: "at the limit", profile: strings.Repeat("x", 4<<10)},
+		{name: "over the limit", profile: strings.Repeat("x", 4<<10+1), refused: "the limit is 4096"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := newApp(t)
+			tool := a.Runner.Tools["propose_profile"]
+			args, _ := json.Marshal(map[string]string{"profile": c.profile})
+			resource, err := tool.Resource(args)
+			if c.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), c.refused) {
+					t.Fatalf("Resource = %v, want refused with %q", err, c.refused)
+				}
+				return
+			}
+			if err != nil || resource != "owner_profile" {
+				t.Fatalf("Resource = %q, %v", resource, err)
+			}
+			title, text := tool.(tools.Describer).Describe(args)
+			if title != "Owner profile" {
+				t.Errorf("title = %q", title)
+			}
+			if c.lines != nil && !slices.Equal(strings.Split(text, "\n"), c.lines) {
+				t.Errorf("card text:\n%s\nwant:\n%s", text, strings.Join(c.lines, "\n"))
+			}
+		})
+	}
+}

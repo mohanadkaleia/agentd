@@ -108,3 +108,47 @@ func TestOpenRefusesADatabaseANewerBuildMigrated(t *testing.T) {
 		t.Fatalf("Open error = %v", err)
 	}
 }
+
+func TestChatPolicyGainsProposeProfile(t *testing.T) {
+	cases := []struct {
+		name, tools, want string
+		version           int
+	}{
+		{"missing rule gains approval", `{"propose_assignment":{"mode":"approval"},"propose_policy":{"mode":"approval"}}`, `{"mode":"approval"}`, 4},
+		{"owner's deny is kept", `{"propose_assignment":{"mode":"approval"},"propose_profile":{"mode":"deny"}}`, `{"mode":"deny"}`, 3},
+		{"no proposing stays without it", `{"propose_policy":{"mode":"approval"}}`, "", 3},
+		{"denied proposing stays without it", `{"propose_assignment":{"mode":"deny"}}`, "", 3},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			ctx := context.Background()
+			db, err := sql.Open("sqlite", "file:"+filepath.Join(t.TempDir(), "old.db")+"?_pragma=foreign_keys(1)&_txlock=immediate")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			db.SetMaxOpenConns(1)
+			if err := migrateThrough(ctx, db, "021_chat_rename.sql"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.ExecContext(ctx, `INSERT INTO assignments (id, kind, name, objective, status, policy_version, policy_json,
+				notification_json, builtin, created_at, updated_at)
+				VALUES ('chat1', 'responsibility', 'chat', 'o', 'active', 3, ?, '{}', 'chat', 1, 1)`,
+				`{"tools":`+c.tools+`}`); err != nil {
+				t.Fatal(err)
+			}
+			if err := Migrate(ctx, db); err != nil {
+				t.Fatal(err)
+			}
+			var rule sql.NullString
+			var version int
+			if err := db.QueryRowContext(ctx, `SELECT json_extract(policy_json, '$.tools.propose_profile'), policy_version
+				FROM assignments WHERE id = 'chat1'`).Scan(&rule, &version); err != nil {
+				t.Fatal(err)
+			}
+			if rule.String != c.want || version != c.version {
+				t.Fatalf("propose_profile = %v, policy_version = %d; want %q, %d", rule, version, c.want, c.version)
+			}
+		})
+	}
+}

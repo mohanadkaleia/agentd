@@ -12,6 +12,15 @@ func LineBreaker(r rune) bool {
 	return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' || (r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069')
 }
 
+// Hidden reports whether a rune can change what a model reads without showing on a card or a terminal.
+func Hidden(r rune) bool {
+	if r == '\n' || r == '\t' {
+		return false
+	}
+	return LineBreaker(r) || unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) ||
+		r >= 0xE0000 && r <= 0xE0FFF
+}
+
 // BreaksLine reports whether a string holds a rune LineBreaker matches.
 func BreaksLine(s string) bool {
 	return strings.ContainsFunc(s, LineBreaker)

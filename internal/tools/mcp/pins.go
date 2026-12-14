@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -103,7 +102,7 @@ func canonical(v any) (json.RawMessage, error) {
 // hide text from a human reviewer but not from a model.
 func clean(s string, limit int) string {
 	s = strings.Map(func(r rune) rune {
-		if hidden(r) {
+		if tools.Hidden(r) {
 			return -1
 		}
 		return r
@@ -115,21 +114,13 @@ func clean(s string, limit int) string {
 func Visible(s string) string {
 	var b strings.Builder
 	for _, r := range s {
-		if hidden(r) {
+		if tools.Hidden(r) {
 			fmt.Fprintf(&b, "\\u{%X}", r)
 		} else {
 			b.WriteRune(r)
 		}
 	}
 	return b.String()
-}
-
-func hidden(r rune) bool {
-	if r == '\n' || r == '\t' {
-		return false
-	}
-	return tools.LineBreaker(r) || unicode.In(r, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) ||
-		r >= 0xE0000 && r <= 0xE0FFF
 }
 
 func cleanSchema(raw json.RawMessage) (json.RawMessage, error) {
@@ -222,7 +213,7 @@ var quoted = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "
 // hiddenInSchemaText is hidden, except that a carriage return is ordinary in a schema (a
 // pattern such as ^[^\r\n]*$, or a default with Windows line endings).
 func hiddenInSchemaText(r rune) bool {
-	return r != '\r' && hidden(r)
+	return r != '\r' && tools.Hidden(r)
 }
 
 // refusal says where a stored definition's input schema holds a hidden character.

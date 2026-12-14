@@ -344,6 +344,7 @@ var toolWords = map[string]string{
 	"portfolio_positions": "reading your holdings", "ask_owner": "asking you a question",
 	"propose_policy": "drafting a policy change", "propose_resume": "proposing to resume a job",
 	"propose_route": "drafting an event rule", "propose_schedule": "drafting a schedule",
+	"propose_profile": "proposing a change to your profile",
 }
 
 type toolCall struct{ id, tool, status string }

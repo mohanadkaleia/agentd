@@ -516,8 +516,64 @@ func (a *App) proposals() []tools.Tool {
 				}
 				return in.AssignmentID, a.Assignments.ResumeTx(ctx, tx, in.AssignmentID, "owner")
 			}},
+		&proposal{app: a, name: "propose_profile",
+			desc: "Draft a replacement for the owner profile, the owner's preferences for how you talk with them " +
+				"(what to call them, time zone, how they like to be told things). Send the whole new profile, not a change.",
+			schema: `{"type":"object","properties":{"profile":{"type":"string"}},"required":["profile"]}`,
+			check: func(_ context.Context, args json.RawMessage) (string, error) {
+				in, err := decode[profileDraft](args)
+				if err != nil {
+					return "", err
+				}
+				return "owner_profile", chat.CheckProfile(in.Profile)
+			},
+			describe: a.describeProfile,
+			current:  profileUnchanged,
+			apply: func(ctx context.Context, tx *sql.Tx, args json.RawMessage, _ string) (string, error) {
+				var in profileDraft
+				if err := json.Unmarshal(args, &in); err != nil {
+					return "", err
+				}
+				return "owner_profile", chat.SetProfileTx(ctx, tx, a.Runner.Now(), in.Profile, "owner")
+			}},
 		&pauser{app: a},
 	}
+}
+
+type profileDraft struct {
+	Profile string `json:"profile"`
+}
+
+// describeProfile shows the profile now and after, each quoted on its own line after the
+// lines code writes, so nothing in either can pass for a line of the card.
+func (a *App) describeProfile(args json.RawMessage) (string, string) {
+	var in profileDraft
+	_ = json.Unmarshal(args, &in) // check already validated these arguments; a description is best effort
+	now, err := chat.Profile(context.Background(), a.DB)
+	if err != nil {
+		now = "(could not be read)"
+	}
+	return "Owner profile", "Replaces your owner profile. Used from the next reply on.\nNow: " + quoted(now) + "\nAfter: " + quoted(in.Profile)
+}
+
+// profileChangedSince reports whether the owner profile was set after an action was
+// prepared, anchored as policyChangedSince is.
+const profileChangedSince = `SELECT EXISTS (SELECT 1 FROM audit_log WHERE operation = 'owner_profile.updated'
+	AND id > COALESCE((SELECT MIN(id) FROM audit_log WHERE object_id = ? AND operation = 'action.prepared'), 0))`
+
+// profileUnchanged refuses an approved profile draft when the profile changed after the
+// draft was made: approving replaces the whole profile, so it would undo a change the card
+// never showed. It reads only through tx.
+func profileUnchanged(ctx context.Context, tx *sql.Tx, actionID string, _ json.RawMessage) error {
+	var changed bool
+	if err := tx.QueryRowContext(ctx, profileChangedSince, actionID).Scan(&changed); err != nil {
+		return fmt.Errorf("profile changes since action %s: %w", actionID, err)
+	}
+	if changed {
+		return errors.New("the owner profile changed after this draft was written, so its card no longer shows what approving would change. " +
+			"Nothing was applied. Draft the change again from the current profile")
+	}
+	return nil
 }
 
 // modelToday is the card line that says where work under a policy would run now, ending

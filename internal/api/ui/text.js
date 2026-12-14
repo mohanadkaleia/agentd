@@ -71,6 +71,7 @@ const toolPhrases = {
   propose_route: "Drafting a route for you to approve",
   propose_task: "Drafting a task for you to approve",
   propose_resume: "Asking you to resume",
+  propose_profile: "Asking to change your profile",
   pause_assignment: "Pausing",
   forward_owner_message: "Passing your message on",
 };

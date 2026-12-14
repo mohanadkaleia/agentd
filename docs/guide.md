@@ -21,6 +21,13 @@ and JSON output.
   your own `identity.md` next to the database (`~/.local/share/agentd/identity.md` by default).
   It applies from the next reply, with no rebuild or restart. The safety rules in
   [`prompts/rules.md`](../internal/chat/prompts/rules.md) are always sent and cannot be replaced.
+- **Your profile**: a short text with your preferences, such as what to call you, your time zone
+  and how you like to be told things. The chat reads it at the start of every reply; it changes
+  how agentd talks to you, never what it may do. `agentd profile` prints it and
+  `agentd profile set FILE` (or `-` for standard input) replaces it, up to 4 KB. When you tell the
+  chat "call me Boss" for later conversations, it proposes the new profile on a card and nothing
+  changes until you approve it (or `/edit` it). The profile is sent to whichever model the chat
+  uses, cloud models included, so keep anything private out of it.
 
 ## Choosing a model
 

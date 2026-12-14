@@ -44,6 +44,7 @@ const help = `agentd runs your standing jobs in the background and asks before i
 
   agentd                       open the chat; starts the server when none is running
   agentd chat "message"        send one message, print the reply, exit
+  agentd profile [set FILE|-]  your preferences the chat uses: what to call you, time zone
 
 Server
   agentd start | stop | restart   the background server; jobs resume where they stopped
@@ -99,6 +100,8 @@ commands:
   mcp auth | test | check [-config FILE] [server]
                                        sign in (OAuth), connect and list without calling, or validate the config
   mcp restart <server>                 ask the running agentd to reconnect a server and forget its failures
+  profile                              print your profile
+  profile set FILE|-                   your preferences the chat uses: what to call you, time zone, how to notify you
   halt [reason]                        emergency stop: no task starts, no tool runs, no model call is made
   unhalt                               lift the emergency stop
   create [-dry-run] <job.md|job.json>  create a project or responsibility, with its routes and schedules
@@ -265,6 +268,9 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 	if args[0] == "open" {
 		return openCommand(ctx, db, os.Stdout, launchBrowser())
 	}
+	if args[0] == "profile" {
+		return profileCommand(ctx, db, args[1:], os.Stdin, os.Stdout)
+	}
 	if args[0] == "mcp" {
 		return mcpCommand(ctx, db, filepath.Dir(*dbPath), args[1:])
 	}
@@ -367,6 +373,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 		}
 		if ch, ok := loadNtfy(); ok {
 			a.Deliverer.Channel = ch
+			a.Chat.Phone = true
 			log.Info("notifications deliver via ntfy")
 		}
 		if _, err := a.Chat.ChatAssignment(ctx); err != nil {
@@ -607,7 +614,7 @@ func run() error { //nolint:gocyclo // the top-level command dispatch: one case 
 // commands is every command name, to tell a typing mistake from a real command.
 var commands = strings.Fields(`chat serve start stop restart logs open jobs approvals gmail ntfy mcp halt unhalt create export show status
 	retry resolve models task tell answer approve reject policy pause resume confirm complete cancel revoke
-	notifications event route schedule`)
+	notifications event route schedule profile`)
 
 func knownCommand(name string) bool {
 	for _, c := range commands {
