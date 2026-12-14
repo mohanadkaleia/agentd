@@ -584,28 +584,34 @@ func (s *Service) Released(ctx context.Context, tx *sql.Tx, r tasks.Released) er
 
 const emptyReply = "The model finished without a reply. Ask again."
 
-// checkDrafts adds a notice when drafts a turn tried failed: when some failed before one
-// worked, so the failed attempts leave a trace, and, once the turn is done, when every one
-// failed, so a reply that talks about a proposal cannot leave the owner looking for a card
-// that does not exist. A turn gets one such notice: the notice's reference is the turn.
+// checkDrafts adds a notice when drafts a turn tried failed, that is, were refused before
+// they reached the owner or failed when applied after the owner approved them (a draft the
+// owner rejected, or whose card expired, is a draft, not a failure): when some
+// failed before the turn's latest draft, so the failed attempts leave a trace, and, once the
+// turn is done, when every one failed, so a reply that talks about a proposal cannot leave
+// the owner looking for a card that does not exist. Failures after the latest draft are not
+// counted: a card exists and the reply speaks for the rest. A turn gets one such notice: the
+// notice's reference is the turn.
 func (s *Service) checkDrafts(ctx context.Context, tx *sql.Tx, conv, turn, reply string, done bool) error {
-	rows, err := tx.QueryContext(ctx, `SELECT tool_name, status, COALESCE(json_extract(result_json, '$.error'), '')
-		FROM actions WHERE task_id = ? AND tool_name LIKE 'propose\_%' ESCAPE '\' ORDER BY created_at`, turn)
+	rows, err := tx.QueryContext(ctx, `SELECT tool_name, status, COALESCE(json_extract(result_json, '$.error'), ''),
+		EXISTS (SELECT 1 FROM approvals ap WHERE ap.action_id = actions.id)
+		FROM actions WHERE task_id = ? AND tool_name LIKE 'propose\_%' ESCAPE '\' ORDER BY created_at, rowid`, turn)
 	if err != nil {
 		return err
 	}
 	var failures []string
-	drafted := false
+	drafted, before := false, 0
 	for rows.Next() {
 		var tool, status, cause string
-		if err := rows.Scan(&tool, &status, &cause); err != nil {
+		var carded bool
+		if err := rows.Scan(&tool, &status, &cause, &carded); err != nil {
 			rows.Close()
 			return err
 		}
-		if status == "failed" || status == "denied" {
+		if status == "failed" || !carded && status == "denied" {
 			failures = append(failures, tool+": "+excerpt(tools.Scrub(cause), 300))
 		} else {
-			drafted = true
+			drafted, before = true, len(failures)
 		}
 	}
 	rows.Close()
@@ -614,10 +620,10 @@ func (s *Service) checkDrafts(ctx context.Context, tx *sql.Tx, conv, turn, reply
 	}
 	var text string
 	switch {
-	case drafted && len(failures) == 0:
+	case drafted && before == 0:
 		return nil
 	case drafted:
-		text = fmt.Sprintf("%d draft attempt(s) failed before this proposal; the last: %s.", len(failures), failures[len(failures)-1])
+		text = fmt.Sprintf("%d draft attempt(s) failed before this proposal; the last: %s.", before, failures[before-1])
 	case !done:
 		return nil
 	case len(failures) == 0:

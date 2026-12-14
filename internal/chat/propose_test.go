@@ -213,6 +213,11 @@ func TestRejectedProposalCreatesNothingAndTheNextTurnKnows(t *testing.T) {
 	if !strings.Contains(situation, `propose_assignment "lh123-refund" was rejected`) {
 		t.Fatalf("situation:\n%s", situation)
 	}
+	for _, n := range w.by(chat.System, chat.KindNotice) {
+		if strings.Contains(n.Text(), "No proposal was created") {
+			t.Fatalf("a rejected draft was reported as never made: %s", n.Text())
+		}
+	}
 }
 
 func TestExpiredProposalCreatesNothing(t *testing.T) {
@@ -686,12 +691,9 @@ func TestPolicyDraftWithALineBreakReachesNoCard(t *testing.T) {
 	}
 }
 
-func TestFailedDraftsBeforeOneThatWorkedAreCounted(t *testing.T) {
-	w := newCardWorld(t)
-	bad := refundSpec()
-	delete(bad["spec"].(map[string]any), "completion")
-	badArgs, _ := json.Marshal(bad)
-	goodArgs, _ := json.Marshal(refundSpec())
+// drafts scripts a turn that calls propose_assignment once per argument set, one step at a
+// time, and then replies.
+func (w *world) drafts(args ...any) {
 	w.model.reply = func(req llm.Request) (llm.Message, error) {
 		results := 0
 		for _, m := range req.Messages {
@@ -699,14 +701,26 @@ func TestFailedDraftsBeforeOneThatWorkedAreCounted(t *testing.T) {
 				results++
 			}
 		}
-		switch {
-		case results < 2:
-			return llm.Message{ToolCalls: []llm.ToolCall{{ID: "p" + strconv.Itoa(results), Name: "propose_assignment", Arguments: badArgs}}}, nil
-		case results == 2:
-			return llm.Message{ToolCalls: []llm.ToolCall{{ID: "p2", Name: "propose_assignment", Arguments: goodArgs}}}, nil
+		if results >= len(args) {
+			return llm.Message{Content: "The proposal is ready."}, nil
 		}
-		return llm.Message{Content: "The proposal is ready."}, nil
+		b, err := json.Marshal(args[results])
+		if err != nil {
+			return llm.Message{}, err
+		}
+		return llm.Message{ToolCalls: []llm.ToolCall{{ID: "p" + strconv.Itoa(results), Name: "propose_assignment", Arguments: b}}}, nil
 	}
+}
+
+func incompleteSpec() map[string]any {
+	bad := refundSpec()
+	delete(bad["spec"].(map[string]any), "completion")
+	return bad
+}
+
+func TestFailedDraftsBeforeOneThatWorkedAreCounted(t *testing.T) {
+	w := newCardWorld(t)
+	w.drafts(incompleteSpec(), incompleteSpec(), refundSpec())
 	w.say("refund please")
 	w.drain()
 	w.project_()
@@ -727,5 +741,61 @@ func TestFailedDraftsBeforeOneThatWorkedAreCounted(t *testing.T) {
 	}
 	if n := len(w.by(chat.System, chat.KindNotice)); n != 1 {
 		t.Fatalf("the finished turn counted its failed drafts again: %d notices", n)
+	}
+}
+
+func TestARejectedDraftRedraftedInTheSameTurnIsNotAFailure(t *testing.T) {
+	w := newCardWorld(t)
+	renamed := refundSpec()
+	renamed["spec"].(map[string]any)["name"] = "lh123-refund-again"
+	w.drafts(refundSpec(), renamed)
+	w.say("refund please")
+	w.drain()
+	w.project_()
+	if r := w.command("/reject 1"); w.failed(r) {
+		t.Fatal(r.Text())
+	}
+	w.drain()
+	w.project_()
+	if cards := w.by(chat.System, chat.KindProposal); len(cards) != 2 {
+		t.Fatalf("proposal cards = %+v", cards)
+	}
+	if notices := w.by(chat.System, chat.KindNotice); len(notices) != 0 {
+		t.Fatalf("a rejected draft was counted as a failure: %+v", notices)
+	}
+	if r := w.command("/approve 2"); w.failed(r) {
+		t.Fatal(r.Text())
+	}
+	w.drain()
+	if replies := w.by(chat.Agent, chat.KindText); len(replies) != 1 {
+		t.Fatalf("the turn did not finish after the approval: %+v", replies)
+	}
+	if notices := w.by(chat.System, chat.KindNotice); len(notices) != 0 {
+		t.Fatalf("the finished turn counted a rejected draft as a failure: %+v", notices)
+	}
+}
+
+func TestAFailedDraftAfterOneThatWorkedIsNotCountedBeforeIt(t *testing.T) {
+	w := newCardWorld(t)
+	w.drafts(refundSpec(), incompleteSpec())
+	w.say("refund please")
+	w.drain()
+	w.project_()
+	if r := w.command("/approve 1"); w.failed(r) {
+		t.Fatal(r.Text())
+	}
+	w.drain()
+	w.project_()
+	if cards := w.by(chat.System, chat.KindProposal); len(cards) != 1 {
+		t.Fatalf("proposal cards = %+v", cards)
+	}
+	if replies := w.by(chat.Agent, chat.KindText); len(replies) != 1 {
+		t.Fatalf("the turn did not finish: %+v", replies)
+	}
+	if n := w.count(`SELECT COUNT(*) FROM actions WHERE tool_name = 'propose_assignment' AND status = 'failed'`); n != 1 {
+		t.Fatalf("failed drafts = %d, want the one after the approved draft", n)
+	}
+	if notices := w.by(chat.System, chat.KindNotice); len(notices) != 0 {
+		t.Fatalf("a failure after the draft was reported before it: %+v", notices)
 	}
 }
