@@ -67,6 +67,7 @@ func TestOpeningNamesModelAndConnections(t *testing.T) {
 		tools   []string
 		phone   bool
 		mcp     []mcpTool
+		state   string
 		project bool
 		want    []string
 		notWant []string
@@ -78,13 +79,16 @@ func TestOpeningNamesModelAndConnections(t *testing.T) {
 				"MCP servers: none (owner adds one with `agentd mcp add`)"},
 			notWant: []string{"Gmail: connected", "web_read"}},
 		{name: "gmail, web, phone and an MCP server", tools: []string{"gmail_search", "web_read"}, phone: true,
-			mcp: []mcpTool{{namedTool{"notes__a"}, true}, {namedTool{"notes__b"}, false}},
+			mcp: []mcpTool{{namedTool{"notes__a"}, true}, {namedTool{"notes__b"}, false}}, state: "ready",
 			want: []string{"Gmail: connected", "Phone notifications: on",
-				"MCP servers: notes (connected; 2 tools, 1 not accepted); list_tools names them\n",
+				"MCP servers: notes (ready; 2 tools, 1 not available now); list_tools names them\n",
 				"Tools jobs can be given: ask_owner, await_workers, delegate, gmail_search, notify, schedule_followup, send, task_events, update_state, web_read\n"},
 			notWant: []string{"not connected", "MCP servers: none", "notes__"}},
-		{name: "many MCP tools leave room for the assignments", mcp: manyTools(400), project: true,
-			want:    []string{"MCP servers: notes (connected; 400 tools); list_tools names them\n", `project "refund"`},
+		{name: "disconnected server with accepted tools", state: "failed",
+			mcp:  []mcpTool{{namedTool{"notes__a"}, false}, {namedTool{"notes__b"}, false}},
+			want: []string{"MCP servers: notes (failed; 2 tools, 2 not available now); list_tools names them\n"}},
+		{name: "many MCP tools leave room for the assignments", mcp: manyTools(400), state: "ready", project: true,
+			want:    []string{"MCP servers: notes (ready; 400 tools); list_tools names them\n", `project "refund"`},
 			notWant: []string{"(more assignments not shown)", "notes__"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -97,7 +101,7 @@ func TestOpeningNamesModelAndConnections(t *testing.T) {
 				w.app.Runner.Tools[m.name] = m
 			}
 			if len(c.mcp) > 0 {
-				w.exec(`INSERT INTO mcp_servers (server, seen_at, state) VALUES ('notes', 1, 'connected')`)
+				w.exec(`INSERT INTO mcp_servers (server, seen_at, state) VALUES ('notes', 1, ?)`, c.state)
 			}
 			if c.project {
 				w.project("refund", policy.Policy{})
@@ -114,7 +118,7 @@ func TestOpeningNamesModelAndConnections(t *testing.T) {
 					t.Errorf("situation lacks %q:\n%s", s, situation)
 				}
 			}
-			for _, s := range c.notWant {
+			for _, s := range append(c.notWant, "not accepted") {
 				if strings.Contains(situation, s) {
 					t.Errorf("situation has %q:\n%s", s, situation)
 				}

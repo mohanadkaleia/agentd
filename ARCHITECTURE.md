@@ -339,8 +339,8 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   connection), a situation block (the emergency stop, what waits on the owner and recent drafts; then
   an "About this agentd" part naming the turn's model and whether it is local, whether Gmail and
   phone notifications are connected, each MCP server with its state and how many of its tools there
-  are and how many are not accepted (`list_tools` names them, so many MCP tools cannot crowd out
-  the assignments), the other tools jobs can be given and the tools this conversation may call;
+  are and how many are not available now, which its state explains (`list_tools` names them, so
+  many MCP tools cannot crowd out the assignments), the other tools jobs can be given and the tools this conversation may call;
   then live assignments with their next expected step), the owner profile when there is one,
   the rolling summary of older conversation, and the most recent 30 messages capped at 32 KB. Only
   the owner's own messages are presented as the owner speaking; the rest is labelled data. The

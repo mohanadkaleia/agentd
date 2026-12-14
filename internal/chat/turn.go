@@ -435,7 +435,7 @@ func (s *Service) about(ctx context.Context, b *strings.Builder, local bool, mod
 	fmt.Fprintf(b, "About this agentd:\n- Model for this reply: %s (%s)\n", tools.Flat(model), where)
 	var jobTools, chatTools []string
 	gmail := false
-	type count struct{ all, unaccepted int }
+	type count struct{ all, unavailable int }
 	mcpTools := map[string]count{}
 	for name, t := range s.Runner.Tools {
 		gmail = gmail || strings.HasPrefix(name, "gmail_")
@@ -446,7 +446,7 @@ func (s *Service) about(ctx context.Context, b *strings.Builder, local bool, mod
 			c := mcpTools[server]
 			c.all++
 			if _, ok := tools.Offer(t); !ok {
-				c.unaccepted++
+				c.unavailable++
 			}
 			mcpTools[server] = c
 		case !restricted:
@@ -480,8 +480,8 @@ func (s *Service) about(ctx context.Context, b *strings.Builder, local bool, mod
 		detail := "no tools"
 		if c := mcpTools[name]; c.all > 0 {
 			detail = fmt.Sprintf("%d tools", c.all)
-			if c.unaccepted > 0 {
-				detail += fmt.Sprintf(", %d not accepted", c.unaccepted)
+			if c.unavailable > 0 {
+				detail += fmt.Sprintf(", %d not available now", c.unavailable)
 			}
 		}
 		servers = append(servers, fmt.Sprintf("%s (%s; %s)", tools.Flat(name), tools.Flat(state), detail))

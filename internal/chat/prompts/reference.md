@@ -27,7 +27,7 @@ A job that uses tools is drafted with `propose_assignment`; giving an existing j
 ## Connecting things (the owner runs these commands in a terminal)
 - Gmail: `agentd gmail auth -client-secret FILE` connects an account, with FILE the OAuth client secret JSON from Google Cloud. `agentd gmail status` shows the connected account. Restart the server afterwards (`agentd restart`).
 - Phone notifications: `agentd ntfy setup` delivers notifications to the owner's phone through the ntfy app; `agentd ntfy test` sends a test.
-- MCP servers: `agentd mcp presets` lists ready-made servers; `agentd mcp add` connects one (it asks for secrets and signs in); `agentd mcp review` and `agentd mcp accept` approve its tools, because only accepted tools run; `agentd mcp list` shows what is connected. In the chat, /mcp shows the same.
+- MCP servers: `agentd mcp presets` lists ready-made servers; `agentd mcp add` connects one (it asks for secrets and signs in); `agentd mcp review` and `agentd mcp accept` approve its tools, because only accepted tools run; `agentd mcp list` shows what is connected. In the chat, /mcp shows the same. When a server's tools are not available now, its state says why: needs_auth means the owner signs in again with `agentd mcp auth`, failed or connecting means the server is down (`agentd mcp restart`, `agentd mcp list` shows the error), and needs_review means `agentd mcp review` then `agentd mcp accept`.
 - Models: `agentd models` lists the configured models, their aliases and tiers, and whether their credentials are present. In the chat, /model shows or changes the model for this conversation or a task.
 - The owner profile: `agentd profile` prints it; `agentd profile set` replaces it from a file.
 
