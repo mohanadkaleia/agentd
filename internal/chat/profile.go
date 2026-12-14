@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"agentd/internal/logs"
+	"agentd/internal/tools"
 )
 
 // ProfileLimit is the most bytes the owner profile may hold.
@@ -34,6 +35,11 @@ func Profile(ctx context.Context, q querier) (string, error) {
 func CheckProfile(text string) error {
 	if !utf8.ValidString(text) {
 		return errors.New("the profile is not valid UTF-8 text")
+	}
+	for i, r := range text {
+		if tools.Hidden(r) && r != '\u200d' && r != '\u200c' {
+			return fmt.Errorf("the profile holds an invisible or control character (U+%04X at byte %d); remove it", r, i)
+		}
 	}
 	if len(text) > ProfileLimit {
 		return fmt.Errorf("the profile is %d bytes; the limit is %d", len(text), ProfileLimit)

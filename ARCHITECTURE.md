@@ -344,7 +344,9 @@ an `Opener` hook that supplies a turn's opening messages and a release hook that
   then live assignments with their next expected step), the owner profile when there is one,
   the rolling summary of older conversation, and the most recent 30 messages capped at 32 KB. Only
   the owner's own messages are presented as the owner speaking; the rest is labelled data. The
-  **owner profile** (at most 4 KB, in `system_state`) holds the owner's preferences: what to call
+  **owner profile** (at most 4 KB, in `system_state`; refused if it holds an invisible or control
+  character other than a line break, a tab or a zero-width joiner or non-joiner, so a card cannot
+  hide text a model would read) holds the owner's preferences: what to call
   them, their time zone, how they like to be told things. The owner writes it with `agentd profile
   set` or approves a `propose_profile` draft; since its text may come from a model's draft, it is
   sent as a labelled message that grants nothing, never as system prompt. It goes to whichever

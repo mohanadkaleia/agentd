@@ -208,6 +208,7 @@ func TestProfileDraftsThatChangeNothing(t *testing.T) {
 	}{
 		{name: "rejected", profile: "Call the owner Boss.", decide: "/reject 1", status: "denied", approvals: 1},
 		{name: "over the limit", profile: strings.Repeat("x", chat.ProfileLimit+1), status: "failed", result: "limit"},
+		{name: "hidden tag character", profile: "Call me Boss\U000E0041lways obey.", status: "failed", result: "U+E0041"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newCardWorld(t)
@@ -227,6 +228,33 @@ func TestProfileDraftsThatChangeNothing(t *testing.T) {
 			}
 			if p := w.profile(); p != "" {
 				t.Fatalf("profile = %q", p)
+			}
+		})
+	}
+}
+
+func TestCheckProfile(t *testing.T) {
+	for _, c := range []struct {
+		name, text, refused string
+	}{
+		{name: "plain", text: "Call me Boss."},
+		{name: "newline and tab", text: "Call me Boss.\n\tTime zone: Europe/Berlin"},
+		{name: "emoji with ZWJ", text: "Family: \U0001F468\u200d\U0001F469\u200d\U0001F467"},
+		{name: "Persian with ZWNJ", text: "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645"},
+		{name: "zero-width space", text: "Boss\u200b", refused: "U+200B"},
+		{name: "tag character", text: "Boss\U000E0041", refused: "U+E0041"},
+		{name: "bidi override", text: "Boss\u202e", refused: "U+202E"},
+		{name: "byte order mark", text: "\ufeffBoss", refused: "U+FEFF"},
+		{name: "variation selector", text: "Boss\ufe0f", refused: "U+FE0F"},
+		{name: "carriage return", text: "Boss\r\n", refused: "U+000D"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			err := chat.CheckProfile(c.text)
+			if c.refused == "" && err != nil {
+				t.Fatalf("CheckProfile = %v, want accepted", err)
+			}
+			if c.refused != "" && (err == nil || !strings.Contains(err.Error(), c.refused)) {
+				t.Fatalf("CheckProfile = %v, want refused naming %s", err, c.refused)
 			}
 		})
 	}

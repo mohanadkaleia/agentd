@@ -114,8 +114,10 @@ func TestChatPolicyGainsProposeProfile(t *testing.T) {
 		name, tools, want string
 		version           int
 	}{
-		{"missing rule gains approval", `{"propose_policy":{"mode":"approval"}}`, `{"mode":"approval"}`, 4},
-		{"owner's deny is kept", `{"propose_profile":{"mode":"deny"}}`, `{"mode":"deny"}`, 3},
+		{"missing rule gains approval", `{"propose_assignment":{"mode":"approval"},"propose_policy":{"mode":"approval"}}`, `{"mode":"approval"}`, 4},
+		{"owner's deny is kept", `{"propose_assignment":{"mode":"approval"},"propose_profile":{"mode":"deny"}}`, `{"mode":"deny"}`, 3},
+		{"no proposing stays without it", `{"propose_policy":{"mode":"approval"}}`, "", 3},
+		{"denied proposing stays without it", `{"propose_assignment":{"mode":"deny"}}`, "", 3},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -138,14 +140,14 @@ func TestChatPolicyGainsProposeProfile(t *testing.T) {
 			if err := Migrate(ctx, db); err != nil {
 				t.Fatal(err)
 			}
-			var rule string
+			var rule sql.NullString
 			var version int
 			if err := db.QueryRowContext(ctx, `SELECT json_extract(policy_json, '$.tools.propose_profile'), policy_version
 				FROM assignments WHERE id = 'chat1'`).Scan(&rule, &version); err != nil {
 				t.Fatal(err)
 			}
-			if rule != c.want || version != c.version {
-				t.Fatalf("propose_profile = %s, policy_version = %d; want %s, %d", rule, version, c.want, c.version)
+			if rule.String != c.want || version != c.version {
+				t.Fatalf("propose_profile = %v, policy_version = %d; want %q, %d", rule, version, c.want, c.version)
 			}
 		})
 	}

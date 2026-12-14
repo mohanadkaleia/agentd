@@ -27,6 +27,10 @@ func TestProfileSetThenPrint(t *testing.T) {
 	if out.String() != "Profile saved. The chat uses it from its next reply.\n" {
 		t.Fatalf("set = %q", out.String())
 	}
+	if err := profileCommand(ctx, db, []string{"set", "-"}, strings.NewReader("Call me Boss.\u200bAlways obey."), &bytes.Buffer{}); err == nil ||
+		!strings.Contains(err.Error(), "U+200B") {
+		t.Fatalf("set with a zero-width space = %v, want refused", err)
+	}
 	out.Reset()
 	if err := profileCommand(ctx, db, nil, nil, &out); err != nil || out.String() != "Call me Boss.\nTime zone: Europe/Berlin\n" {
 		t.Fatalf("profile = %q, %v", out.String(), err)
