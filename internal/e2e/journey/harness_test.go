@@ -78,15 +78,15 @@ func start(t *testing.T, turn func(owner string, req llm.Request) llm.Message) *
 		cancel()
 		t.Fatal(err)
 	}
-	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	log := slog.New(slog.NewTextHandler(t.Output(), nil))
 	served := make(chan struct{})
 	go func() {
 		defer close(served)
-		a.Runner.Serve(ctx, "journey", 1, 20*time.Millisecond, discard)
+		a.Runner.Serve(ctx, "journey", 3, 20*time.Millisecond, log)
 	}()
-	srv := httptest.NewServer((&api.Server{App: a, Token: token, Log: discard}).Handler())
+	srv := httptest.NewServer((&api.Server{App: a, Token: token, Log: log}).Handler())
 	// Registered after testutil.Open's cleanup, so it runs first: serving stops before the
-	// database closes.
+	// database closes. Both stop before the test ends, so their logs may go to t.Output().
 	t.Cleanup(func() {
 		cancel()
 		<-served
@@ -115,7 +115,9 @@ func (j *journey) do(method, path string, body, out any) {
 		}
 		in = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(context.Background(), method, j.srv.URL+path, in)
+	ctx, cancel := context.WithTimeout(j.t.Context(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, j.srv.URL+path, in)
 	if err != nil {
 		j.t.Fatal(err)
 	}
@@ -125,7 +127,7 @@ func (j *journey) do(method, path string, body, out any) {
 	}
 	resp, err := j.srv.Client().Do(req)
 	if err != nil {
-		j.t.Fatalf("%s %s: %v", method, path, err)
+		j.t.Fatalf("%s %s: %v\n%s", method, path, err, j.dump())
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(resp.Body)
@@ -149,6 +151,9 @@ func (j *journey) say(text string) chat.Message {
 		Message chat.Message `json:"message"`
 	}
 	j.do(http.MethodPost, "/api/conversations/"+j.conv+"/messages", map[string]string{"text": text}, &out)
+	if out.Message.TurnTaskID == "" {
+		j.t.Fatalf("POST message %q: no turn_task_id in reply", text)
+	}
 	return out.Message
 }
 
